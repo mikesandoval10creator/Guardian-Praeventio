@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
@@ -11,6 +11,21 @@ export interface Toast {
 export function useToast(durationMs = 3000) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  // Al desmontar se cancelan los timers de auto-cierre pendientes. Sin
+  // esto, cada toast mostrado deja un `setTimeout` vivo despues del unmount
+  // (el detector de leaks del repo lo reporta: `detectAsyncLeaks: true` en
+  // vitest.config.ts) y ademas el callback intentaria setear estado sobre
+  // un componente ya desmontado.
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      for (const id of Object.keys(pending)) {
+        clearTimeout(pending[id]);
+        delete pending[id];
+      }
+    };
+  }, []);
 
   const show = useCallback((message: string, type: ToastType = 'success') => {
     const id = globalThis.crypto.randomUUID();

@@ -5706,4 +5706,10 @@
     "title": "Mapa del sitio",
     "subtitle": "Inteligencia operativa"
   }
+,
+  "inbox": {
+    "page": {
+      "action_not_recorded": "El Inbox no registra esta acción. Te llevamos a la pantalla donde sí se registra; la obligación sigue pendiente hasta que la completes allí."
+    }
+  }
 }
