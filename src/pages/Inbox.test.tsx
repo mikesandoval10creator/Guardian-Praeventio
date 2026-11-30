@@ -11,10 +11,11 @@
 
 import type { ReactElement } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Inbox } from './Inbox';
 import type { InboxResponse } from '../hooks/useInbox';
+import type { InboxItem } from '../services/inbox/inboxAggregator';
 
 // Codex P2 PR #309: page now uses useNavigate() for the onOpenDetail
 // handler. Wrap each render in a MemoryRouter so the hook resolves.
@@ -38,6 +39,15 @@ vi.mock('react-i18next', () => ({
       return _k;
     },
   }),
+}));
+
+// El ToastContainer anima sus toasts con framer-motion; en jsdom esas
+// promesas de animacion quedan vivas y el detector de leaks del repo
+// (`detectAsyncLeaks: true`) las reporta. Se mockea con el mismo patron
+// que ya usan otros tests del repo (p.ej. WeatherBulletin.test.tsx).
+vi.mock('framer-motion', () => ({
+  motion: { section: 'section', div: 'div', span: 'span', p: 'p' },
+  AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
 }));
 
 let mockSelectedProject: { id: string; name: string } | null = null;
@@ -137,5 +147,83 @@ describe('<Inbox /> page wrapper (Fase F.8)', () => {
     renderWithRouter(<Inbox />);
     expect(screen.getByTestId('inbox-error')).toBeInTheDocument();
     expect(screen.getByText(/conectar con el servidor/i)).toBeInTheDocument();
+  });
+});
+
+
+// ───────────────────────────────────────────────────────────────────────────
+// 2026-11-30 · ticket 428aa66d-73fe-8109-b353-f30fa0802d37
+//
+// Las acciones de gestion del Inbox (aprobar / rechazar / marcar cumplida /
+// posponer) NO tienen endpoint propio: el click no puede dar por gestionada
+// la obligacion. Antes el click ocultaba el item en un useState del
+// componente y lo anotaba en la consola del navegador, asi que el item
+// desaparecia y el prevencionista creia que la gestion habia quedado
+// registrada.
+//
+// Invariante que este PR establece: una obligacion de seguridad NO puede
+// desaparecer de la bandeja si no se registro su gestion.
+// ───────────────────────────────────────────────────────────────────────────
+describe('<Inbox /> · acciones de gestion (ticket 428aa66d)', () => {
+  const item: InboxItem = {
+    id: 'doc_1',
+    kind: 'document_pending_approval',
+    title: 'Revision de documento pendiente',
+    description: 'Documento legal sin aprobacion registrada',
+    urgency: 'high',
+    priorityScore: 50,
+    assignedToUid: 'u-1',
+    sourceRef: { collection: 'documents', docId: 'd-1' },
+    createdAt: '2026-11-30T00:00:00.000Z',
+    quickActions: [
+      { kind: 'approve', label: 'Aprobar' },
+      { kind: 'reject', label: 'Rechazar' },
+      { kind: 'postpone', label: 'Posponer 24h' },
+    ],
+  };
+
+  beforeEach(() => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena' };
+    mockUseInbox = {
+      data: {
+        items: [item],
+        summary: {
+          total: 1,
+          byUrgency: { urgent: 0, high: 1, medium: 0, low: 0 },
+          byKind: {},
+          overdueCount: 0,
+        },
+      },
+      loading: false,
+      error: null,
+    };
+  });
+
+  it('NO oculta el item cuando se pulsa una accion de gestion', () => {
+    renderWithRouter(<Inbox />);
+    expect(screen.getByTestId('inbox.item.doc_1.title')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('inbox.item.doc_1.action.approve'));
+
+    // El item SIGUE visible: no se registro ninguna gestion, entonces la
+    // obligacion sigue pendiente y no puede desaparecer de la bandeja.
+    expect(screen.getByTestId('inbox.item.doc_1.title')).toBeInTheDocument();
+  });
+
+  it('avisa al usuario que el Inbox no registra la accion', () => {
+    renderWithRouter(<Inbox />);
+
+    fireEvent.click(screen.getByTestId('inbox.item.doc_1.action.approve'));
+
+    expect(screen.getByText(/no registra esta acci/i)).toBeInTheDocument();
+  });
+
+  it('avisa tambien para "Marcar cumplida" y "Posponer"', () => {
+    renderWithRouter(<Inbox />);
+
+    fireEvent.click(screen.getByTestId('inbox.item.doc_1.action.postpone'));
+
+    expect(screen.getByText(/no registra esta acci/i)).toBeInTheDocument();
+    expect(screen.getByTestId('inbox.item.doc_1.title')).toBeInTheDocument();
   });
 });

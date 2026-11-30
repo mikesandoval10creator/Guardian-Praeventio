@@ -10,7 +10,6 @@
 // wrapper solo orquesta proyecto + hook + estados de borde (offline,
 // no project, error).
 
-import { useEffect, useMemo, useState } from 'react';
 import { humanErrorMessage } from '../lib/humanError';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
@@ -20,11 +19,10 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useInbox } from '../hooks/useInbox';
 import { useDataQuality } from '../hooks/useDataQuality';
 import { InboxPrevencionistaPanel } from '../components/inbox/InboxPrevencionistaPanel';
+import { useToast } from '../hooks/useToast';
+import { ToastContainer } from '../components/shared/ToastContainer';
 import { DataQualityCard } from '../components/dataQuality/DataQualityCard';
-import {
-  summarizeInbox,
-  type InboxItem,
-} from '../services/inbox/inboxAggregator';
+import { type InboxItem } from '../services/inbox/inboxAggregator';
 import { logger } from '../utils/logger';
 
 /**
@@ -67,63 +65,53 @@ export function Inbox() {
   const projectId = selectedProject?.id ?? null;
 
   const { data, loading, error } = useInbox(projectId);
+  const { toasts, show: showToast, dismiss } = useToast();
   // Sprint 40 Fase F.9: data quality scanner attached to the inbox per
   // plan ("tarjeta en F.8 Inbox: Mejora calidad de datos"). Runs in
   // parallel — own loading/error independent of the inbox feed.
   const { data: dataQuality } = useDataQuality(projectId);
 
-  // Codex P2 (PR #309): the panel doesn't track local dismissals on
-  // its own — onAction is just a callback. Without parent state the
-  // "Posponer 24h" / "Marcar realizada" buttons appeared to be no-ops
-  // until refresh. Track a Set of locally-dismissed item ids so the
-  // panel filter (`!i.dismissedAt`) hides them as soon as the user
-  // clicks. Server-side mutations are a follow-up sub-PR; this lets
-  // the prevencionista clear their inbox view honestly today.
-  const [locallyDismissed, setLocallyDismissed] = useState<Set<string>>(
-    () => new Set(),
-  );
+  // SIN DESCARTE LOCAL (2026-11-30, ticket
+  // 428aa66d-73fe-8109-b353-f30fa0802d37).
+  //
+  // Antes (Codex P2 PR #309) la pagina mantenia un `Set` de ids
+  // "descartados" en memoria y lo aplicaba como `dismissedAt` para que
+  // el panel (`!i.dismissedAt`) ocultara el item al instante. Eso NO
+  // registraba ninguna gestion: la accion de gestion (aprobar, rechazar,
+  // marcar cumplida, posponer) no tiene endpoint propio todavia, y el
+  // click solo escribia en la consola del navegador. El item desaparecia
+  // y el prevencionista creia que la obligacion habia sido gestionada.
+  //
+  // Invariante que este PR establece: **una obligacion de seguridad no
+  // puede desaparecer de la bandeja si no se registro su gestion.** Por
+  // eso no hay descarte local: el item sigue visible hasta que la
+  // gestion se haga de verdad, en la pantalla que la corresponde.
+  //
+  // El agregado ya soporta descartes PERSISTENTES
+  // (`inboxAggregator.ts`: el caller pasa `feeds.dismissals = { [itemId]:
+  // dismissedAtIso }`), pero hoy ninguna ruta los puebla y no existe la
+  // coleccion que los guarde. Ese es el follow-up: endpoint de accion +
+  // coleccion de descartes + la ruta que los pase al agregado.
 
-  // Codex P2 round 2 (PR #309): the deterministic InboxItem.id
-  // (`ca_<source>_<sourceNodeId>_<slug>`) is project-agnostic, so
-  // switching projects without resetting `locallyDismissed` would
-  // hide an item in project B if it happened to share an id with one
-  // dismissed in project A. Clear the Set whenever projectId changes.
-  useEffect(() => {
-    setLocallyDismissed(new Set());
-  }, [projectId]);
-
-  const itemsWithDismissals: InboxItem[] = useMemo(() => {
-    if (!data?.items) return [];
-    if (locallyDismissed.size === 0) return data.items;
-    const nowIso = new Date().toISOString();
-    return data.items.map((it) =>
-      locallyDismissed.has(it.id) ? { ...it, dismissedAt: nowIso } : it,
-    );
-  }, [data?.items, locallyDismissed]);
-
-  // Codex P2 round 2 (PR #309): recompute summary from the visible
-  // (dismissed-aware) items, not the raw server response. Without this
-  // the panel would show "5 urgentes" while no urgent items render —
-  // contradicting itself after the prevencionista works through their
-  // queue.
-  const visibleSummary = useMemo(() => {
-    if (!data?.summary) return null;
-    if (locallyDismissed.size === 0) return data.summary;
-    const visible = itemsWithDismissals.filter((it) => !it.dismissedAt);
-    return summarizeInbox(visible, new Date().toISOString());
-  }, [data?.summary, itemsWithDismissals, locallyDismissed]);
+  // El resumen es el del servidor: ya no hay items ocultos localmente,
+  // asi que recomputarlo seria mentir sobre lo que se ve en pantalla.
 
   const handleAction = (
     item: { id: string; kind: string },
     actionKind: string,
   ): void => {
-    // For dismiss-equivalent actions (approve / reject / mark_done /
-    // postpone), hide the item from this session immediately so the
-    // click isn't a UX no-op. Server-side mutation endpoints (POST
-    // /api/sprint-k/.../inbox/{action}) ship in the follow-up sub-PR;
-    // until then we log so the click is auditable in the browser
-    // console.
-    const dismissActions = new Set([
+    // Acciones de gestion (aprobar / rechazar / marcar cumplida /
+    // posponer): la mutacion real vive en la pantalla a la que el item
+    // corresponde (la ruta ya la resuelve `routeForItem`). Todavia no
+    // hay endpoint de accion propio, asi que el click NO puede dar por
+    // gestionada la obligacion.
+    //
+    // Antes, el click ocultaba el item en memoria: el item desaparecia y
+    // el prevencionista creia que la gestion habia quedado registrada.
+    // Ahora el click NO oculta nada — navega a donde la gestion SI se
+    // registra y avisa que el Inbox no la guarda. La obligacion sigue
+    // visible en la bandeja hasta que se gestione de verdad.
+    const manageActions = new Set([
       'approve',
       'reject',
       'mark_done',
@@ -135,12 +123,24 @@ export function Inbox() {
     // to navigate to the underlying record, NOT just log silently.
     const navigateActions = new Set(['open_detail', 'assign']);
 
-    if (dismissActions.has(actionKind)) {
-      setLocallyDismissed((prev) => {
-        const next = new Set(prev);
-        next.add(item.id);
-        return next;
+    if (manageActions.has(actionKind)) {
+      const path = routeForItem(item as InboxItem);
+      showToast(
+        t(
+          'inbox.page.action_not_recorded',
+          'El Inbox no registra esta acción. Te llevamos a la pantalla donde sí se registra; la obligación sigue pendiente hasta que la completes allí.',
+        ),
+        'info',
+      );
+      navigate(path);
+      logger.info('inbox.action', {
+        itemId: item.id,
+        itemKind: item.kind,
+        actionKind,
+        localDismiss: false,
+        navigateTo: path,
       });
+      return;
     }
     if (navigateActions.has(actionKind)) {
       const path = routeForItem(item as InboxItem);
@@ -150,7 +150,7 @@ export function Inbox() {
       itemId: item.id,
       itemKind: item.kind,
       actionKind,
-      localDismiss: dismissActions.has(actionKind),
+      localDismiss: false,
       navigateTo: navigateActions.has(actionKind) ? routeForItem(item as InboxItem) : undefined,
     });
   };
@@ -207,8 +207,8 @@ export function Inbox() {
               'inbox.page.subtitle',
               'Pendientes ordenados por urgencia · {{count}} ítems · {{overdue}} vencidos',
               {
-                count: (visibleSummary ?? data?.summary)?.total ?? 0,
-                overdue: (visibleSummary ?? data?.summary)?.overdueCount ?? 0,
+                count: data?.summary?.total ?? 0,
+                overdue: data?.summary?.overdueCount ?? 0,
               },
             )}
           </p>
@@ -247,12 +247,14 @@ export function Inbox() {
 
       {!loading && !error && data && (
         <InboxPrevencionistaPanel
-          items={itemsWithDismissals}
-          summary={visibleSummary ?? data.summary}
+          items={data.items}
+          summary={data.summary}
           onAction={handleAction}
           onOpenDetail={handleOpenDetail}
         />
       )}
+
+      <ToastContainer toasts={toasts} onDismiss={dismiss} />
 
       {/* Data Quality card (F.9). Independent of inbox load — render
           when the data-quality endpoint returns its own result. */}
