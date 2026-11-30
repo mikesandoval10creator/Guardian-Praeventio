@@ -125,7 +125,9 @@ router.post(
   verifyAuth,
   validate(createSchema),
   async (req, res) => {
-    const callerUid = req.user!.uid;
+    // Una sola asercion no-nula para uid y rol: el repo la marca como warning
+    // y este PR no debe anadir ninguno (`@typescript-eslint/no-non-null-assertion`).
+    const { uid: callerUid, role: callerRole } = req.user!;
     const { projectId } = scalarRouteParams(req.params);
     const body = req.body as z.infer<typeof createSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
@@ -139,7 +141,6 @@ router.post(
     //   - the clock is the server's. A missing role claim is refused rather
     //     than defaulted, so an account without an assigned role cannot
     //     approve anything.
-    const callerRole = req.user!.role;
     if (!callerRole) {
       return res.status(403).json({
         error: 'forbidden',
