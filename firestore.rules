@@ -1336,12 +1336,20 @@ service cloud.firestore {
       //   src/server/routes/stoppage.ts ("from the VERIFIED token claim,
       //   never the body").
       match /exceptions/{exceptionId} {
+        //   El rol se lee con el operador `in` + ternario: el acceso directo
+        //   a un campo ausente (`incoming().approvedByRole`) LANZA un error
+        //   de evaluacion en las reglas ("Property approvedByRole is
+        //   undefined on object") en vez de evaluar false, y eso denegaba
+        //   escrituras validas. El map `.get(campo, defecto)` NO se usa
+        //   aqui porque el emulador lo resuelve contra la base de datos.
         allow create: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)
           && incoming().approvedByUid == request.auth.uid
-          && incoming().approvedByRole == request.auth.token.role;
+          && ('approvedByRole' in incoming() ? incoming().approvedByRole : '')
+            == request.auth.token.role;
         allow update: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)
           && incoming().approvedByUid == existing().approvedByUid
-          && incoming().approvedByRole == existing().approvedByRole;
+          && ('approvedByRole' in incoming() ? incoming().approvedByRole : '')
+            == ('approvedByRole' in existing() ? existing().approvedByRole : '');
         allow delete: if isAdmin() || isSupervisor();
       }
       // legal_obligations — ponytail: legal_obligations has no client-facing
