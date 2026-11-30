@@ -57,7 +57,7 @@ const SUBJECT_KINDS: Array<ExceptionRecord['subjectRef']['kind']> = [
 // Plan 2026-05-24 §Fase B.6 batch2 — i18n sweep.
 export function ExceptionsAudit() {
   const { t } = useTranslation();
-  const { user } = useFirebase();
+  const { user, userRole } = useFirebase();
   const { selectedProject } = useProject();
 
   const DOMAIN_LABELS: Record<ExceptionDomain, string> = {
@@ -132,6 +132,15 @@ export function ExceptionsAudit() {
     setSubmitting(true);
     setFeedback(null);
     try {
+      // El rol se lee del CLAIM del token — la misma fuente que la regla
+      // compara (`request.auth.token.role`). El fallback al rol del perfil
+      // solo cubre el shim E2E (claims: {}); en produccion, un token sin
+      // rol hace que la escritura se deniegue (fail-closed).
+      const tokenResult = await user.getIdTokenResult();
+      const tokenRole = tokenResult.claims?.role;
+      const callerRole =
+        typeof tokenRole === 'string' && tokenRole.length > 0 ? tokenRole : userRole;
+
       const record = createException({
         id: `exc_${Date.now()}_${randomId()}`,
         domain,
@@ -139,8 +148,13 @@ export function ExceptionsAudit() {
         reason,
         alternativeMitigation: mitigation,
         approvedByUid: user.uid,
-        // Sin info exacta del role, asumimos 'supervisor' (recognisedRoles del engine).
-        approvedByRole: 'supervisor',
+        // El rol que aprueba DEBE ser el del token de quien aprueba: la
+        // regla de Firestore compara `incoming().approvedByRole` con
+        // `request.auth.token.role`, asi que un rol supuesto (o inventado)
+        // hace fallar la escritura. Es el mismo criterio que aplica el
+        // server en POST /:projectId/exceptions/create.
+        // (audit LOTE 4 par, ticket 427aa66d-73fe-8107-bb3a-f3b70321156f)
+        approvedByRole: callerRole,
         durationHours,
       });
       await saveException(selectedProject.id, record);

@@ -1322,11 +1322,26 @@ service cloud.firestore {
       //   collections that also gate on createdBy == request.auth.uid).
       //   On create: approvedByUid MUST equal the caller's uid.
       //   On update: approvedByUid MUST stay immutable (cannot be reassigned).
+      //   SECURITY (2026-11-30, audit LOTE 4 par / ticket
+      //   427aa66d-73fe-8107-bb3a-f3b70321156f): the approving ROLE was
+      //   DECLARATIVE — the client sent any role string it liked
+      //   (`approvedByRole: 'supervisor'` was even hardcoded in the page)
+      //   and this rule never looked at the role at all. The role that
+      //   approves a safety exception is therefore now bound to the caller's
+      //   TOKEN claim (`request.auth.token.role`), which is server-assigned
+      //   (src/server/routes/admin.ts -> setCustomUserClaims) and cannot be
+      //   forged by the client. On update the role is pinned too, so an
+      //   approval cannot be re-attributed to a different role.
+      //   Mirrors the server-authoritative role pattern already used by
+      //   src/server/routes/stoppage.ts ("from the VERIFIED token claim,
+      //   never the body").
       match /exceptions/{exceptionId} {
         allow create: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)
-          && incoming().approvedByUid == request.auth.uid;
+          && incoming().approvedByUid == request.auth.uid
+          && incoming().approvedByRole == request.auth.token.role;
         allow update: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)
-          && incoming().approvedByUid == existing().approvedByUid;
+          && incoming().approvedByUid == existing().approvedByUid
+          && incoming().approvedByRole == existing().approvedByRole;
         allow delete: if isAdmin() || isSupervisor();
       }
       // legal_obligations — ponytail: legal_obligations has no client-facing
