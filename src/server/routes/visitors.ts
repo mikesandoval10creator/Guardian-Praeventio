@@ -65,8 +65,15 @@ const checkInSchema = z.object({
   rut: z.string().min(3).max(32),
   company: z.string().min(1).max(256),
   reason: z.string().min(1).max(1024),
-  /** Optional client-supplied UUID for offline-first idempotent retries. */
-  id: z.string().min(1).max(128).optional(),
+  // SIN `id` del cliente (2026-11-30, ticket
+  // 428aa66d-73fe-8180-adea-d5cba9c83347): el id del documento lo genera
+  // SIEMPRE el servidor. Con un id libre, `.set(..., { merge: false })`
+  // sobrescribia el registro de otro visitante — y de paso BORRABA la
+  // constancia de induccion — y el id de los visitantes es visible para
+  // cualquier miembro (la UI lo usa), asi que copiarlo era trivial. La app
+  // NUNCA envio ese campo: manda un header `Idempotency-Key`, que es el
+  // mecanismo de reintento idempotente real. Quitar el campo deja de
+  // existir la superficie.
 });
 
 const acknowledgeSchema = z.object({
@@ -154,7 +161,10 @@ router.post(
     const tenantId = await assertMemberAndResolveTenant(res, hostUid, body.projectId);
     if (!tenantId) return undefined;
 
-    const visitorId = body.id ?? newVisitorId();
+    // El id lo genera el servidor: el cliente no puede elegir sobre qué
+    // documento se escribe, y por lo tanto no puede sobrescribir el
+    // registro de otro visitante.
+    const visitorId = newVisitorId();
 
     let payload: RegisterVisitorPayload;
     try {
@@ -188,10 +198,15 @@ router.post(
         .doc(visitorId)
         .set(event.visitor, { merge: false });
       // CLAUDE.md #3: state change must be audited.
+      // CLAUDE.md #3: state change must be audited. El `fullName` se
+      // audita para que quede reconstructible quien entro a la faena; el
+      // RUT NO se copia al audit log (minimizacion de datos: el RUT vive
+      // en el registro del visitante, que ahora es inmutable).
       await auditServerEvent(req, 'visitors.check_in', 'visitors', {
         visitorId,
         projectId: body.projectId,
         company: body.company,
+        fullName: body.fullName,
       }, { projectId: body.projectId });
       return res.json({ ok: true, visitor: event.visitor });
     } catch (err: any) {
@@ -292,8 +307,33 @@ router.post(
 
     const ref = visitorsCollection(tenantId, projectIdRaw).doc(visitorId);
     // CLAUDE.md #19: get() + update() on the same visitor doc must be atomic.
+    // (C) La version de induccion debe EXISTIR. Antes el dominio solo
+    // exigia "no vacio", asi que se podia registrar como inducido a un
+    // visitante con un id que no resuelve a ninguna induccion real — una
+    // falsificacion que no era detectable aguas abajo, porque no habia nada
+    // contra lo cual resolverla. El catalogo lo lee el server (Admin SDK),
+    // que es la unica fuente fiable de que la version existe.
+    const inductionRef = getFirestore()
+      .collection('projects')
+      .doc(projectIdRaw)
+      .collection('inductions')
+      .doc(inductionVersionId);
+    const inductionSnap = await inductionRef.get();
+    if (!inductionSnap.exists) {
+      logger.warn?.('visitor_ack_induction_unknown_version', {
+        visitorId,
+        inductionVersionId,
+        projectId: projectIdRaw,
+      });
+      return res.status(400).json({
+        error: 'unknown_induction_version',
+        message: 'La version de induccion no existe en el catalogo del proyecto.',
+      });
+    }
+
     type R =
       | { kind: 'not_found' }
+      | { kind: 'not_host' }
       | { kind: 'invalid'; code: string }
       | { kind: 'ok'; inductionVersionId: string; inductedAt: string };
     let result: R;
@@ -301,6 +341,11 @@ router.post(
       result = await getFirestore().runTransaction<R>(async (txn) => {
         const snap = await txn.get(ref);
         if (!snap.exists) return { kind: 'not_found' };
+        // (D) Solo el ANFITRION puede registrar la induccion del visitante
+        // que recibio. Antes cualquier miembro del proyecto podia marcar
+        // como inducido a cualquier visitante.
+        const visitor = snap.data() as { hostUid?: string };
+        if (visitor?.hostUid !== callerUid) return { kind: 'not_host' };
         let event;
         try {
           event = acknowledgeInduction(visitorId, inductionVersionId);
@@ -328,6 +373,18 @@ router.post(
 
     if (result.kind === 'not_found') {
       return res.status(404).json({ error: 'visitor_not_found' });
+    }
+
+    if (result.kind === 'not_host') {
+      await auditServerEvent(req, 'visitors.acknowledge_induction.denied', 'visitors', {
+        visitorId,
+        projectId: projectIdRaw,
+        inductionVersionId,
+      }, { projectId: projectIdRaw });
+      return res.status(403).json({
+        error: 'not_visitor_host',
+        message: 'Solo el anfitrion del visitante puede registrar su induccion.',
+      });
     }
     if (result.kind === 'invalid') {
       return res.status(400).json({ error: result.code });
