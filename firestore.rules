@@ -663,6 +663,12 @@ service cloud.firestore {
             subCollection == 'epp_verifications' || subCollection == 'trainings' ||
             subCollection == 'training_capsules' || subCollection == 'calendar_events' ||
             subCollection == 'brigade_config' || subCollection == 'iso_documents' ||
+            // Catalogo de versiones de induccion para visitantes: la pagina
+            // `src/pages/Visitors.tsx` lo lee para ofrecer las versiones que el
+            // visitante puede reconocer. Sin esta linea el read caia en
+            // default-deny y la lista llegaba vacia: la induccion —un control
+            // real de control de acceso— no era operable desde la UI.
+            subCollection == 'inductions' ||
             subCollection == 'iso_improvements' || subCollection == 'morning_checkins' ||
             subCollection == 'stoppages' || subCollection == 'operational_changes' ||
             subCollection == 'root_causes' || subCollection == 'root_cause_analyses' ||

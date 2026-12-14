@@ -99,12 +99,11 @@ const handoverNoteSchema = z.object({
 }) as unknown as z.ZodType<ShiftHandoverNote>;
 
 const logEntrySchema = z.object({
-  authorUid: z.string().min(1).max(200),
+  // Identity and timestamp are server-stamped; clients must not provide them.
   authorRole: z.string().min(1).max(200),
-  at: z.string().min(10).max(64).optional(),
   text: z.string().min(1).max(5000),
   requiresFollowUp: z.boolean(),
-}) as unknown as z.ZodType<Omit<ShiftLogEntry, "at"> & { at?: string }>;
+}) as unknown as z.ZodType<Omit<ShiftLogEntry, "authorUid" | "at">>;
 
 const shiftRecordSchema = z.object({
   id: z.string().min(1).max(200),
@@ -164,7 +163,7 @@ router.post(
   async (req, res) => {
     const callerUid = req.user!.uid;
     const { projectId } = scalarRouteParams(req.params);
-    const body = req.body as z.infer<typeof startSchema>;
+    const body = req.validated as z.infer<typeof startSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const shift = startShift({
@@ -200,12 +199,15 @@ router.post(
   async (req, res) => {
     const callerUid = req.user!.uid;
     const { projectId } = scalarRouteParams(req.params);
-    const body = req.body as z.infer<typeof logEntryRouteSchema>;
+    // Use Zod's parsed payload, not raw req.body, so extra client keys
+    // (such as spoofed authorUid or at) are stripped before reaching logEntry.
+    const body = req.validated as z.infer<typeof logEntryRouteSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const next = logEntry(body.shift, {
         ...body.entry,
         authorUid: callerUid,
+        at: new Date().toISOString(),
       });
       return res.json({ shift: next });
     } catch (err) {
@@ -234,7 +236,7 @@ router.post(
   async (req, res) => {
     const callerUid = req.user!.uid;
     const { projectId } = scalarRouteParams(req.params);
-    const body = req.body as z.infer<typeof addNoteSchema>;
+    const body = req.validated as z.infer<typeof addNoteSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const next = addHandoverNote(body.shift, body.note);
@@ -262,7 +264,7 @@ router.post(
   async (req, res) => {
     const callerUid = req.user!.uid;
     const { projectId } = scalarRouteParams(req.params);
-    const body = req.body as z.infer<typeof endSchema>;
+    const body = req.validated as z.infer<typeof endSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const next = endShift(body.shift);
@@ -293,7 +295,7 @@ router.post(
   async (req, res) => {
     const callerUid = req.user!.uid;
     const { projectId } = scalarRouteParams(req.params);
-    const body = req.body as z.infer<typeof acknowledgeSchema>;
+    const body = req.validated as z.infer<typeof acknowledgeSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const next = acknowledgeHandover(body.shift, callerUid, body.notes);
@@ -321,7 +323,7 @@ router.post(
   async (req, res) => {
     const callerUid = req.user!.uid;
     const { projectId } = scalarRouteParams(req.params);
-    const body = req.body as z.infer<typeof summarizeSchema>;
+    const body = req.validated as z.infer<typeof summarizeSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const summary = summarizeShift(body.shift);
@@ -397,7 +399,7 @@ router.post(
     const { projectId, shiftId } = scalarRouteParams(req.params);
     if (!(await guard(callerUid, projectId, res))) return undefined;
 
-    const body = req.body as z.infer<typeof discrepancySchema>;
+    const body = req.validated as z.infer<typeof discrepancySchema>;
     try {
       const db = getFirestore();
       const shiftRef = db.doc(`projects/${projectId}/shifts/${shiftId}`);

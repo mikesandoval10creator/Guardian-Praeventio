@@ -272,7 +272,21 @@
     "block_innovacion": "Inovação",
     "block_administracion": "Administração",
     "search_placeholder": "O que você precisa?",
-    "cargo_cog": "Carga e Estiva"
+    "cargo_cog": "Carga e Estiva",
+    "visitors": "Controle de Visitas",
+    "critical_roles": "Papéis Críticos",
+    "deduplication": "Deduplicação de Registros",
+    "ceal_sm": "CEAL-SM / SUSESO",
+    "ceal_sm_responder": "Questionário CEAL-SM",
+    "return_to_work": "Retorno ao Trabalho",
+    "retaliation_protection": "Proteção contra Retaliações",
+    "privacy_shield": "Escudo de Privacidade",
+    "hazmat_inventory": "Inventário HAZMAT",
+    "contingency_simulation": "Simulação de Contingências",
+    "skill_gap": "Lacunas de Competências",
+    "import_data": "Importar Dados",
+    "accessibility": "Modos Acessíveis",
+    "pricing_simulator": "Simulador de Faturamento"
   },
   "auth": {
     "login": "Entrar",
