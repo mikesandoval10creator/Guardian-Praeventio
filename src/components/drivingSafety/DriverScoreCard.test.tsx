@@ -15,7 +15,8 @@ function profile(over: Partial<DriverProfile> & { workerUid: string }): DriverPr
   return {
     workerUid: over.workerUid,
     licenseClass: over.licenseClass ?? 'A4',
-    licenseExpiresAt: over.licenseExpiresAt ?? '2027-01-01T00:00:00Z',
+    licenseExpiresAt:
+      over.licenseExpiresAt ?? new Date(Date.now() + 365 * 86_400_000).toISOString(),
     yearsExperience: over.yearsExperience ?? 5,
     incidents12m: over.incidents12m ?? 0,
     speedingEvents30d: over.speedingEvents30d ?? 0,
