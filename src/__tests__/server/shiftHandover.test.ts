@@ -270,6 +270,46 @@ describe('POST /:projectId/shift-handover/log-entry', () => {
     expect(entries[0].authorUid).toBe(SUPERVISOR_UID);
     expect(entries[0].requiresFollowUp).toBe(false);
     expect(typeof entries[0].at).toBe('string');
+    // Server owns the timestamp; client-supplied `at` is ignored.
+    expect(entries[0].at).not.toBe(VALID_ENTRY.at);
+  });
+
+  it('200 accepts entry omitting authorUid and at and stamps both server-side', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', SUPERVISOR_UID)
+      .send({
+        shift: BASE_SHIFT,
+        entry: {
+          authorRole: 'supervisor',
+          text: 'Entrada sin authorUid ni timestamp del cliente.',
+          requiresFollowUp: false,
+        },
+      });
+    expect(res.status).toBe(200);
+    const entry = (res.body.shift.logEntries as Record<string, unknown>[])[0];
+    expect(entry.authorUid).toBe(SUPERVISOR_UID);
+    expect(typeof entry.at).toBe('string');
+  });
+
+  it('200 ignores client-supplied server-owned authorUid and at fields', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', SUPERVISOR_UID)
+      .send({
+        shift: BASE_SHIFT,
+        entry: {
+          authorUid: 'attacker-uid',
+          authorRole: 'supervisor',
+          at: '2000-01-01T00:00:00.000Z',
+          text: 'Entrada válida enviada por cliente.',
+          requiresFollowUp: false,
+        },
+      });
+    expect(res.status).toBe(200);
+    const entry = (res.body.shift.logEntries as Record<string, unknown>[])[0];
+    expect(entry.authorUid).toBe(SUPERVISOR_UID);
+    expect(entry.at).not.toBe('2000-01-01T00:00:00.000Z');
   });
 
   it('400 (HandoverValidationError) when shift is already ended', async () => {
