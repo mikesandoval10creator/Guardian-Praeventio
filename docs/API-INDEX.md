@@ -8,7 +8,7 @@ ficticia → no cablear contra ella. Generado de `server.ts` (mounts `app.use`) 
 `src/server/routes/*`. Para el detalle curado de auth/audit/idempotency de las rutas
 clave ver `docs/api-routes.md`.
 
-**209 routers montados · 762 rutas detectadas.**
+**209 routers montados · 763 rutas detectadas.**
 
 ### `src/server/routes/audit.ts` → `/api`
 - `POST /api/audit-log`
@@ -410,6 +410,7 @@ clave ver `docs/api-routes.md`.
 - `POST /api/sprint-k/:projectId/coach-rag/search-top-k`
 - `POST /api/sprint-k/:projectId/coach-rag/list-chunks`
 - `POST /api/sprint-k/:projectId/coach-rag/get-domain-prompt`
+- `POST /api/sprint-k/:projectId/coach-rag/zk-context`
 
 ### `src/server/routes/comms.ts` → `/api/sprint-k`
 - `POST /api/sprint-k/:projectId/comms/best-channel-for-zone`

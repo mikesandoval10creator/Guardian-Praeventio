@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { RiskNode, EnvironmentContext } from '../types';
 import type { EdgeType } from '../services/zettelkasten/edges';
 import { db, collection, onSnapshot, query, orderBy, where, handleFirestoreError, OperationType } from '../services/firebase';
@@ -50,6 +50,7 @@ const UniversalKnowledgeContext = createContext<UniversalKnowledgeContextType | 
 
 export function UniversalKnowledgeProvider({ children }: { children: React.ReactNode }) {
   const [nodes, setNodes] = useState<RiskNode[]>([]);
+  const nodesRef = useRef<RiskNode[]>([]);
   const [communityGlossary, setCommunityGlossary] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [environment, setEnvironment] = useState<EnvironmentContext | null>(null);
@@ -109,6 +110,7 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
 
   useEffect(() => {
     if (!isAuthReady || !user) {
+      nodesRef.current = [];
       setNodes([]);
       setCommunityGlossary([]);
       setLoading(false);
@@ -121,6 +123,7 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
     // collection query that the security rules would reject (and hammer
     // Firestore on every render).
     if (!selectedProject) {
+      nodesRef.current = [];
       setNodes([]);
       setLoading(false);
       return undefined;
@@ -166,8 +169,17 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
       // Keep the boundary local to this subscription as well as in Firestore.
       // A queued/stale snapshot must not repopulate the newly selected project.
       const newNodes = filterProjectNodes(snapshotNodes, activeProjectId);
+      const snapshotIds = new Set(newNodes.map((node) => node.id));
+      const pendingLocalNodes = nodesRef.current.filter(
+        (node) =>
+          node.isPendingSync &&
+          node.projectId === activeProjectId &&
+          !snapshotIds.has(node.id),
+      );
+      const mergedNodes = [...pendingLocalNodes, ...newNodes];
 
-      setNodes(newNodes);
+      nodesRef.current = mergedNodes;
+      setNodes(mergedNodes);
       setLoading(false);
 
       // Fire-and-forget background persist of upgraded shapes.
@@ -245,9 +257,7 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
     const { projectId: _ignoredProjectId, ...projectData } = data;
     const nodeId = await createGraphNode(projectData, selectedProject.id);
     const now = new Date().toISOString();
-    // Preserve Firestore SDK's previous latency-compensated UX while the
-    // server-authoritative operation drains from the offline queue.
-    setNodes((current) => [{
+    const optimisticNode: RiskNode = {
       ...projectData,
       id: nodeId,
       projectId: selectedProject.id,
@@ -255,7 +265,19 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
       createdAt: now,
       updatedAt: now,
       isPendingSync: true,
-    }, ...current.filter((node) => node.id !== nodeId)]);
+    };
+    // Keep nodesRef synchronously up to date so sequential createNode -> createEdge
+    // calls in the same async handler see the new node before React re-renders.
+    nodesRef.current = [
+      optimisticNode,
+      ...nodesRef.current.filter((node) => node.id !== nodeId),
+    ];
+    // Preserve Firestore SDK's previous latency-compensated UX while the
+    // server-authoritative operation drains from the offline queue.
+    setNodes((current) => [
+      optimisticNode,
+      ...current.filter((node) => node.id !== nodeId),
+    ]);
     return nodeId;
   }, [user, selectedProject]);
 
@@ -263,14 +285,14 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
     if (!selectedProject) throw new Error('A project must be selected to connect nodes');
     if (fromId === toId) throw new Error('A node cannot connect to itself');
     const projectNodeIds = new Set(
-      filterProjectNodes(nodes, selectedProject.id).map((node) => node.id),
+      filterProjectNodes(nodesRef.current, selectedProject.id).map((node) => node.id),
     );
     if (!projectNodeIds.has(fromId) || !projectNodeIds.has(toId)) {
       throw new Error('Both nodes must belong to the selected project');
     }
 
     await connectGraphNodes(fromId, toId, selectedProject.id, type);
-    setNodes((current) => current.map((node) => {
+    const applyConnection = (current: RiskNode[]) => current.map((node) => {
       if (node.id === fromId) {
         return { ...node, connections: Array.from(new Set([...node.connections, toId])), isPendingSync: true };
       }
@@ -278,8 +300,10 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
         return { ...node, connections: Array.from(new Set([...node.connections, fromId])), isPendingSync: true };
       }
       return node;
-    }));
-  }, [nodes, selectedProject]);
+    });
+    nodesRef.current = applyConnection(nodesRef.current);
+    setNodes(applyConnection);
+  }, [selectedProject]);
 
   const stats = useMemo(() => {
     const nodesByType: Record<string, number> = {};
