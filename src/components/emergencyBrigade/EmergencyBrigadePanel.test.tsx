@@ -30,7 +30,7 @@ function resource(id: string, operational: boolean = true): EmergencyResource {
     kind: 'extinguisher',
     location: 'A',
     lastInspectedAt: '2026-05-01',
-    nextExpirationAt: '2027-01-01T00:00:00Z',
+    nextExpirationAt: new Date(Date.now() + 365 * 86_400_000).toISOString(),
     operational,
   };
 }

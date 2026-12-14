@@ -15,7 +15,7 @@
 // engine (deterministic given the fixed inputs), so the happy-path assertions
 // pin actual output rather than reimplementing the validator.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import request from 'supertest';
 
@@ -60,10 +60,16 @@ function buildApp() {
 const uid = { 'x-test-uid': 'u1' };
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-06-20T00:00:00.000Z'));
   H.db = createFakeFirestore();
   // Caller u1 is a member of project p1; project p2 exists but excludes u1.
   H.db!._seed('projects/p1', { members: ['u1'], createdBy: 'owner' });
   H.db!._seed('projects/p2', { members: ['someone-else'], createdBy: 'owner' });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 // ───────────────────────────────────────────────────────────────────────────
