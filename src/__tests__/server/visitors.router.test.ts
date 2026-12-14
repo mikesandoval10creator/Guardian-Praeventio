@@ -63,6 +63,23 @@ function buildApp() {
 
 const asUser = (uid: string) => ({ 'x-test-uid': uid });
 
+/** Seed the project's induction-version catalog. The server validates the
+ *  acknowledged version against it (the catalog is the only thing that can
+ *  tell whether a version exists at all), so any test that reaches the
+ *  acknowledge handler needs it. */
+function seedInductions(
+  db: ReturnType<typeof createFakeFirestore>,
+  versions: string[] = ['ind-v2', 'v1'],
+) {
+  for (const v of versions) {
+    db._seed(`projects/${PROJECT_ID}/inductions/${v}`, {
+      id: v,
+      title: `Induccion ${v}`,
+      createdAt: '2026-11-01T00:00:00.000Z',
+    });
+  }
+}
+
 const TENANT_ID = 'tenant-abc';
 const PROJECT_ID = 'proj-alpha';
 const HOST_UID = 'worker1';
@@ -177,25 +194,45 @@ describe('POST /api/visitors/check-in', () => {
 
   it('200 happy path — visitor doc written + response shape correct', async () => {
     seedProject(H.db!);
-    const visitorId = 'vis-test-001';
     const res = await request(buildApp())
       .post('/api/visitors/check-in')
       .set(asUser(HOST_UID))
-      .send({ ...validCheckIn, id: visitorId });
+      .send(validCheckIn);
     expect(res.status).toBe(200);
     const body = res.body as Record<string, unknown>;
     expect(body.ok).toBe(true);
     const visitor = body.visitor as Record<string, unknown>;
-    expect(visitor.id).toBe(visitorId);
+    // El id lo genera el SERVER (vis_<ts>_<uuid4>).
+    expect(String(visitor.id)).toMatch(/^vis_\d+_[0-9a-f-]{36}$/);
     expect(visitor.hostUid).toBe(HOST_UID);
     expect(visitor.projectId).toBe(PROJECT_ID);
     expect(visitor.tenantId).toBe(TENANT_ID);
     // Verify Firestore write happened
     const stored = H.db!._store.get(
-      `tenants/${TENANT_ID}/projects/${PROJECT_ID}/visitors/${visitorId}`,
+      `tenants/${TENANT_ID}/projects/${PROJECT_ID}/visitors/${visitor.id}`,
     );
     expect(stored).toBeDefined();
     expect(stored?.fullName).toBe('Juan Pérez');
+  });
+
+  it('el id que manda el cliente NO decide sobre que documento se escribe', async () => {
+    // El cliente podia elegir el id del documento y, con `merge: false`,
+    // SOBRESCRIBIR el registro de otro visitante (borrando de paso la
+    // constancia de induccion). El id del cliente se ignora.
+    seedProject(H.db!);
+    const res = await request(buildApp())
+      .post('/api/visitors/check-in')
+      .set(asUser(HOST_UID))
+      .send({ ...validCheckIn, id: 'vis-de-otro-visitante' });
+    expect(res.status).toBe(200);
+    const visitor = (res.body as Record<string, unknown>).visitor as Record<string, unknown>;
+    expect(visitor.id).not.toBe('vis-de-otro-visitante');
+    // Y el documento ajeno NO fue sobrescrito (no existe siquiera).
+    expect(
+      H.db!._store.get(
+        `tenants/${TENANT_ID}/projects/${PROJECT_ID}/visitors/vis-de-otro-visitante`,
+      ),
+    ).toBeUndefined();
   });
 
   it('200 auto-generates visitorId when id omitted', async () => {
@@ -317,6 +354,7 @@ describe('POST /api/visitors/:id/acknowledge-induction', () => {
 
   it('404 when visitor does not exist', async () => {
     seedProject(H.db!);
+    seedInductions(H.db!);
     const res = await request(buildApp())
       .post('/api/visitors/vis-no-such/acknowledge-induction')
       .set(asUser(HOST_UID))
@@ -327,6 +365,7 @@ describe('POST /api/visitors/:id/acknowledge-induction', () => {
 
   it('200 happy path — inductionVersionId + inductedAt written to Firestore', async () => {
     seedProject(H.db!);
+    seedInductions(H.db!);
     const visitorId = 'vis-induction-001';
     seedVisitor(H.db!, visitorId);
     const res = await request(buildApp())
@@ -345,6 +384,45 @@ describe('POST /api/visitors/:id/acknowledge-induction', () => {
     );
     expect(stored?.inductionVersionId).toBe('ind-v2');
     expect(stored?.inductedAt).toBeDefined();
+  });
+
+  it('400 when the induction version does not exist in the catalog', async () => {
+    // Antes el dominio solo exigia "no vacio": se podia registrar como
+    // inducido a un visitante con una version que no existe, y el registro
+    // quedaba como "inducido" con un id que no resuelve a nada.
+    seedProject(H.db!);
+    const visitorId = 'vis-induction-404';
+    seedVisitor(H.db!, visitorId);
+    const res = await request(buildApp())
+      .post(`/api/visitors/${visitorId}/acknowledge-induction`)
+      .set(asUser(HOST_UID))
+      .send({ inductionVersionId: 'v999', projectId: PROJECT_ID });
+    expect(res.status).toBe(400);
+    expect((res.body as Record<string, unknown>).error).toBe('unknown_induction_version');
+    // Y el registro NO queda marcado como inducido.
+    const stored = H.db!._store.get(
+      `tenants/${TENANT_ID}/projects/${PROJECT_ID}/visitors/${visitorId}`,
+    );
+    expect(stored?.inductionVersionId).toBe('');
+  });
+
+  it('403 when the caller is not the visitor host', async () => {
+    // Cualquier miembro del proyecto podia marcar como inducido a un
+    // visitante que recibio otra persona. Solo el anfitrion puede.
+    seedProject(H.db!);
+    seedInductions(H.db!);
+    const visitorId = 'vis-induction-403';
+    seedVisitor(H.db!, visitorId, { hostUid: 'otro-worker' });
+    const res = await request(buildApp())
+      .post(`/api/visitors/${visitorId}/acknowledge-induction`)
+      .set(asUser(HOST_UID))
+      .send({ inductionVersionId: 'ind-v2', projectId: PROJECT_ID });
+    expect(res.status).toBe(403);
+    expect((res.body as Record<string, unknown>).error).toBe('not_visitor_host');
+    const stored = H.db!._store.get(
+      `tenants/${TENANT_ID}/projects/${PROJECT_ID}/visitors/${visitorId}`,
+    );
+    expect(stored?.inductionVersionId).toBe('');
   });
 });
 
@@ -421,11 +499,16 @@ describe('rule #19 (transaction) + #3 (audit_logs) compliance', () => {
     const res = await request(buildApp())
       .post('/api/visitors/check-in')
       .set(asUser(HOST_UID))
-      .send({ ...validCheckIn, id: 'vis-audit-ci' });
+      .send(validCheckIn);
     expect(res.status).toBe(200);
     const a = auditRows().find((r) => r.action === 'visitors.check_in');
     expect(a).toBeTruthy();
     expect(a).toMatchObject({ module: 'visitors', userId: HOST_UID, projectId: PROJECT_ID });
+    // El nombre del visitante queda en la auditoria (el RUT NO se copia:
+    // minimizacion de datos — vive en el registro, que ya es inmutable).
+    const details = (a?.details ?? {}) as Record<string, unknown>;
+    expect(details).toMatchObject({ fullName: 'Juan Pérez' });
+    expect('rut' in details).toBe(false);
   });
 
   it('check-out runs in a transaction + writes an audit_logs row', async () => {
@@ -443,6 +526,7 @@ describe('rule #19 (transaction) + #3 (audit_logs) compliance', () => {
   });
 
   it('acknowledge-induction runs in a transaction + writes an audit_logs row', async () => {
+    seedInductions(H.db!, ['ind-v9']);
     seedProject(H.db!);
     const visitorId = 'vis-audit-ack';
     seedVisitor(H.db!, visitorId);
