@@ -39,6 +39,11 @@ describe('bernoulliTypeToCanonicalNodeType', () => {
   it('mapea incident-reported → Incidente (paridad NodeType.INCIDENT, D2 slice 2)', () => {
     expect(bernoulliTypeToCanonicalNodeType('incident-reported')).toBe('Incidente');
   });
+  it('mapea tipos climáticos (CLIMATE_RISK, venturi-warning, windload-warning) → Riesgo', () => {
+    expect(bernoulliTypeToCanonicalNodeType('CLIMATE_RISK')).toBe('Riesgo');
+    expect(bernoulliTypeToCanonicalNodeType('venturi-warning')).toBe('Riesgo');
+    expect(bernoulliTypeToCanonicalNodeType('windload-warning')).toBe('Riesgo');
+  });
 });
 
 describe('materializeNode', () => {
@@ -113,6 +118,21 @@ describe('materializeNode', () => {
     });
     payload.connections.push('extra');
     expect(node.connections).not.toContain('extra');
+  });
+
+  it('materializa tipos climáticos (CLIMATE_RISK, venturi-warning, windload-warning)', () => {
+    for (const climateType of ['CLIMATE_RISK', 'venturi-warning', 'windload-warning'] as const) {
+      const node = materializeNode({
+        zkNodeId: `zk-${climateType}`,
+        payload: samplePayload({ type: climateType }),
+        projectId: 'proj-1',
+        tenantId: 'tenant-A',
+        now: NOW,
+      });
+      expect(node.type).toBe('Riesgo');
+      expect(node.sourceGeneratorType).toBe(climateType);
+      expect(node.metadata.sourceType).toBe(climateType);
+    }
   });
 
   it('rechaza title vacío antes de producir un CanonicalNode', () => {

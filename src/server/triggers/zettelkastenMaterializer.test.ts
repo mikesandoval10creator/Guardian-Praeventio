@@ -384,4 +384,48 @@ describe('normalizeZkNodeFirestoreDoc', () => {
     });
     expect(normalized).toEqual({ ok: false, error: 'unsupported type' });
   });
+
+  it.each(['CLIMATE_RISK', 'venturi-warning', 'windload-warning'] as const)(
+    'acepta y materializa nodo climático %s escrito en forma plana o anidada',
+    async (climateType) => {
+      const flatDoc = {
+        ...payload({
+          type: climateType,
+          title: `Alerta ${climateType}`,
+          description: 'Pronóstico adverso en faena',
+          severity: 'medium',
+          metadata: {
+            conditionCode: 'windy',
+            temperatureC: 14,
+            windKmh: 75,
+            precipMm: null,
+            forecastDateISO: '2026-05-12T00:00:00.000Z',
+            riskFactors: 'falling-objects',
+          },
+          connections: ['p1'],
+          references: ['NCh 432'],
+        }),
+        projectId: 'p1',
+        source: 'daily-climate-scan',
+      };
+      const normalized = normalizeZkNodeFirestoreDoc(flatDoc);
+      expect(normalized.ok).toBe(true);
+
+      const { fs, writes } = fakeFirestore();
+      const snap: MinimalDocSnapshot = {
+        id: `climate-${climateType}`,
+        exists: true,
+        data: () => flatDoc,
+        ref: { path: `zettelkasten_nodes/climate-${climateType}` },
+      };
+      const r = await processSnapshotDoc(fs, snap, NOW, async () => 'tA');
+      expect(r?.ok).toBe(true);
+      expect(writes).toHaveLength(1);
+      const expectedZkId = `climate-${climateType}`;
+      expect(writes[0].path).toBe(`nodes/tA_p1_${expectedZkId.replaceAll('_', '%5F')}`);
+      const written = writes[0].data as { type: string; sourceGeneratorType: string };
+      expect(written.type).toBe('Riesgo');
+      expect(written.sourceGeneratorType).toBe(climateType);
+    },
+  );
 });
