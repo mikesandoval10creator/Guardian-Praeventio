@@ -65,8 +65,15 @@ describe('createException', () => {
     );
   });
 
-  it('acepta los 4 roles válidos', () => {
-    for (const role of ['supervisor', 'prevencionista', 'gerente', 'admin']) {
+  it('acepta los roles de supervisión y administración', () => {
+    for (const role of [
+      'supervisor',
+      'prevencionista',
+      'director_obra',
+      'medico_ocupacional',
+      'gerente',
+      'admin',
+    ]) {
       expect(() => createException(validInput({ approvedByRole: role }))).not.toThrow();
     }
   });
