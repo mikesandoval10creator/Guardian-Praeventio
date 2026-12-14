@@ -5,11 +5,12 @@ import { IPERCAnalysis } from '../components/risks/IPERCAnalysis';
 import { TopRisksDashboardCard } from '../components/riskRanking/TopRisksDashboardCard';
 import { WeakControlsDashboardCard } from '../components/riskRanking/WeakControlsDashboardCard';
 import { RiskTimeseriesChart } from '../components/riskRanking/RiskTimeseriesChart';
+import { RiskControlSuggestionsCard } from '../components/risks/RiskControlSuggestionsCard';
 import { VulnerabilityHeatmap } from '../components/vulnerability/VulnerabilityHeatmap';
 import { useVulnerabilityLatest } from '../hooks/useVulnerability';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useProject } from '../contexts/ProjectContext';
-import { RiskNode, NodeType } from '../types';
+import { RiskNode, NodeType, type Worker } from '../types';
 import { Shield, Info, Volume2, Activity, Wind, Cloud, Accessibility, Brain, ArrowDownCircle, Zap, Loader2, MapPin, RefreshCw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -29,6 +30,9 @@ export function Risks() {
   const [isAnalysisOpen, setIsAnalysisOpen] = useState(false);
   const { selectedProject } = useProject();
   const { data: nodes, loading } = useFirestoreCollection<RiskNode>('nodes');
+  const { data: workers } = useFirestoreCollection<Worker>(
+    selectedProject ? `projects/${selectedProject.id}/workers` : '',
+  );
   const navigate = useNavigate();
   const { data: vulnerabilityData } = useVulnerabilityLatest(selectedProject?.id ?? null);
 
@@ -57,6 +61,13 @@ export function Risks() {
         <WeakControlsDashboardCard topN={5} />
       </div>
       <RiskTimeseriesChart days={30} />
+
+      <RiskControlSuggestionsCard
+        projectId={selectedProject?.id ?? null}
+        industry={selectedProject?.industry ?? null}
+        riskNodes={riskNodes}
+        workers={workers}
+      />
 
       {/* Vulnerability Heatmap — real operational vulnerabilities */}
       {vulnerabilityData?.snapshot && (
