@@ -302,13 +302,24 @@ describe('POST /wisdom-capsule/ack', () => {
     expect(res.body.xpAwarded).toBe(5);
     expect(res.body.reason).toBe('wisdom_capsule_completed');
 
-    // Verify Firestore side-effect: uid is in ackedBy
+    // Verify Firestore side-effects: uid is in ackedBy + user_stats + unique gamification_history ledger
     const snap = await H.db!.collection('wisdom_capsules').doc(CAP_DOC).get();
     const data = snap.data() as Record<string, unknown>;
     expect((data.ackedBy as string[])).toContain('uid-member');
+
+    const statsSnap = await H.db!.collection('user_stats').doc('uid-member').get();
+    expect(statsSnap.exists).toBe(true);
+    expect((statsSnap.data() as Record<string, unknown>).points).toBe(5);
+
+    const ledgerSnap = await H.db!
+      .collection('gamification_history')
+      .doc(`wisdom_capsule_${PROJECT_ID}_${DATE}_uid-member`)
+      .get();
+    expect(ledgerSnap.exists).toBe(true);
+    expect((ledgerSnap.data() as Record<string, unknown>).amount).toBe(5);
   });
 
-  it('200 awards 0 XP (idempotent) when uid already acked', async () => {
+  it('200 awards 0 XP (idempotent) when uid already acked and does not duplicate ledger XP', async () => {
     seedProject();
     seedCapsule({ ackedBy: ['uid-member'] });
     const res = await request(buildApp())
@@ -317,21 +328,58 @@ describe('POST /wisdom-capsule/ack', () => {
       .send({ projectId: PROJECT_ID, date: DATE });
     expect(res.status).toBe(200);
     expect(res.body.xpAwarded).toBe(0);
+    const ledgerSnap = await H.db!
+      .collection('gamification_history')
+      .doc(`wisdom_capsule_${PROJECT_ID}_${DATE}_uid-member`)
+      .get();
+    expect(ledgerSnap.exists).toBe(false);
   });
 
-  it('200 creates capsule doc when none exists yet (ack before GET /today)', async () => {
+  it('404 capsule_not_found when no published capsule exists (never fabricates capsule or XP)', async () => {
     seedProject();
-    // No capsule pre-seeded — the ack endpoint should still write
     const res = await request(buildApp())
       .post(ACK)
       .set('x-test-uid', 'uid-member')
       .send({ projectId: PROJECT_ID, date: DATE });
-    expect(res.status).toBe(200);
-    expect(res.body.xpAwarded).toBe(5);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe('capsule_not_found');
     const snap = await H.db!.collection('wisdom_capsules').doc(CAP_DOC).get();
-    expect(snap.exists).toBe(true);
-    const data = snap.data() as Record<string, unknown>;
-    expect((data.ackedBy as string[])).toContain('uid-member');
+    expect(snap.exists).toBe(false);
+  });
+
+  it('400 date_in_future when date is beyond tomorrow', async () => {
+    seedProject();
+    const res = await request(buildApp())
+      .post(ACK)
+      .set('x-test-uid', 'uid-member')
+      .send({ projectId: PROJECT_ID, date: '2099-01-01' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('date_in_future');
+  });
+
+  it('409 capsule_expired when capsule expiresAt is in the past', async () => {
+    seedProject();
+    seedCapsule({ ackedBy: [], expiresAt: '2020-01-01T00:00:00.000Z' });
+    const res = await request(buildApp())
+      .post(ACK)
+      .set('x-test-uid', 'uid-member')
+      .send({ projectId: PROJECT_ID, date: DATE });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('capsule_expired');
+  });
+
+  it('concurrent ACKs by same uid award XP exactly once', async () => {
+    seedProject();
+    seedCapsule({ ackedBy: [] });
+    const [r1, r2] = await Promise.all([
+      request(buildApp()).post(ACK).set('x-test-uid', 'uid-member').send({ projectId: PROJECT_ID, date: DATE }),
+      request(buildApp()).post(ACK).set('x-test-uid', 'uid-member').send({ projectId: PROJECT_ID, date: DATE }),
+    ]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect((r1.body.xpAwarded as number) + (r2.body.xpAwarded as number)).toBe(5);
+    const statsSnap = await H.db!.collection('user_stats').doc('uid-member').get();
+    expect((statsSnap.data() as Record<string, unknown>).points).toBe(5);
   });
 
   it('two different users can both ack independently', async () => {
