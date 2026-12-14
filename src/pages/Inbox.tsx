@@ -19,8 +19,7 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useInbox } from '../hooks/useInbox';
 import { useDataQuality } from '../hooks/useDataQuality';
 import { InboxPrevencionistaPanel } from '../components/inbox/InboxPrevencionistaPanel';
-import { useToast } from '../hooks/useToast';
-import { ToastContainer } from '../components/shared/ToastContainer';
+import { showGlobalToast } from '../hooks/useToast';
 import { DataQualityCard } from '../components/dataQuality/DataQualityCard';
 import { type InboxItem } from '../services/inbox/inboxAggregator';
 import { logger } from '../utils/logger';
@@ -65,7 +64,6 @@ export function Inbox() {
   const projectId = selectedProject?.id ?? null;
 
   const { data, loading, error } = useInbox(projectId);
-  const { toasts, show: showToast, dismiss } = useToast();
   // Sprint 40 Fase F.9: data quality scanner attached to the inbox per
   // plan ("tarjeta en F.8 Inbox: Mejora calidad de datos"). Runs in
   // parallel — own loading/error independent of the inbox feed.
@@ -125,7 +123,7 @@ export function Inbox() {
 
     if (manageActions.has(actionKind)) {
       const path = routeForItem(item as InboxItem);
-      showToast(
+      showGlobalToast(
         t(
           'inbox.page.action_not_recorded',
           'El Inbox no registra esta acción. Te llevamos a la pantalla donde sí se registra; la obligación sigue pendiente hasta que la completes allí.',
@@ -253,8 +251,6 @@ export function Inbox() {
           onOpenDetail={handleOpenDetail}
         />
       )}
-
-      <ToastContainer toasts={toasts} onDismiss={dismiss} />
 
       {/* Data Quality card (F.9). Independent of inbox load — render
           when the data-quality endpoint returns its own result. */}

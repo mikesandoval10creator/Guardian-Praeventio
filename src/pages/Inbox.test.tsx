@@ -10,17 +10,24 @@
 //   5. Hook error surfaces with message.
 
 import type { ReactElement } from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Inbox } from './Inbox';
+import { GlobalToastContainer } from '../components/shared/ToastContainer';
+import { clearGlobalToasts } from '../hooks/useToast';
 import type { InboxResponse } from '../hooks/useInbox';
 import type { InboxItem } from '../services/inbox/inboxAggregator';
 
 // Codex P2 PR #309: page now uses useNavigate() for the onOpenDetail
 // handler. Wrap each render in a MemoryRouter so the hook resolves.
 function renderWithRouter(ui: ReactElement) {
-  return render(<MemoryRouter>{ui}</MemoryRouter>);
+  return render(
+    <MemoryRouter>
+      {ui}
+      <GlobalToastContainer />
+    </MemoryRouter>,
+  );
 }
 
 vi.mock('react-i18next', () => ({
@@ -74,6 +81,7 @@ vi.mock('../hooks/useDataQuality', () => ({
 }));
 
 beforeEach(() => {
+  clearGlobalToasts();
   mockSelectedProject = null;
   mockIsOnline = true;
   mockUseInbox = {
@@ -81,6 +89,11 @@ beforeEach(() => {
     loading: false,
     error: null,
   };
+});
+
+afterEach(() => {
+  cleanup();
+  clearGlobalToasts();
 });
 
 describe('<Inbox /> page wrapper (Fase F.8)', () => {
@@ -225,5 +238,30 @@ describe('<Inbox /> · acciones de gestion (ticket 428aa66d)', () => {
 
     expect(screen.getByText(/no registra esta acci/i)).toBeInTheDocument();
     expect(screen.getByTestId('inbox.item.doc_1.title')).toBeInTheDocument();
+  });
+
+  it('mantiene visible el aviso cuando navigate() desmonta <Inbox /> al ir a la ruta destino', () => {
+    render(
+      <MemoryRouter initialEntries={['/inbox']}>
+        <Routes>
+          <Route path="/inbox" element={<Inbox />} />
+          <Route
+            path="/hub/compliance"
+            element={<div data-testid="compliance-destination">Compliance</div>}
+          />
+        </Routes>
+        <GlobalToastContainer />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId('inbox-page')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('inbox.item.doc_1.action.approve'));
+
+    // <Inbox /> unmounts on navigate('/hub/compliance'), while the shell-level
+    // GlobalToastContainer keeps the warning visible on the destination view.
+    expect(screen.queryByTestId('inbox-page')).not.toBeInTheDocument();
+    expect(screen.getByTestId('compliance-destination')).toBeInTheDocument();
+    expect(screen.getByText(/no registra esta acci/i)).toBeInTheDocument();
   });
 });
