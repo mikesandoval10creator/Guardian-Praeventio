@@ -110,11 +110,11 @@ export function resolveEmergencyContact(
  */
 export function formatEmergencyInstruction(regional: EmergencyNumbers | null): string {
   if (!regional) {
-    return 'Sin canal de teléfono disponible — pedí ayuda de inmediato y avisá a tu supervisor por otro medio.';
+    return 'Sin canal de teléfono disponible — pide ayuda de inmediato y avisa a tu supervisor por otro medio.';
   }
   const parts = [`Policía ${regional.police}`];
   if (regional.medical && regional.medical !== regional.police) parts.push(`Ambulancia ${regional.medical}`);
   if (regional.fire && regional.fire !== regional.police) parts.push(`Bomberos ${regional.fire}`);
   if (regional.universal) parts.push(`Universal ${regional.universal}`);
-  return `Marcá a mano: ${parts.join(' · ')}.`;
+  return `Marca a mano: ${parts.join(' · ')}.`;
 }

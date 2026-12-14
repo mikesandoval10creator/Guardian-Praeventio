@@ -73,7 +73,7 @@ describe('emergencyContact — formatEmergencyInstruction', () => {
     const { regional } = resolveEmergencyContact({ regionCode: 'CL' });
     const text = formatEmergencyInstruction(regional);
     expect(text).toContain('133');
-    expect(text).toContain('Marcá a mano');
+    expect(text).toContain('Marca a mano');
   });
 
   it('gives an explicit instruction when there is no regional directory', () => {
