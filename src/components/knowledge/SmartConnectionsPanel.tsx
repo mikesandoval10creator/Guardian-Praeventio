@@ -100,6 +100,70 @@ function isGraphExecutableMutation(mutation: ProposedMutation): boolean {
   return mutation.operation === 'create_node' || mutation.operation === 'create_edge';
 }
 
+const SYMBOLIC_NODE_DESCRIPTORS: Record<string, { type: NodeType; title: string }> = {
+  ley_16744: { type: NodeType.NORMATIVE, title: 'Ley 16.744' },
+  ds_44_2024: { type: NodeType.NORMATIVE, title: 'DS 44/2024' },
+  ds_594: { type: NodeType.NORMATIVE, title: 'DS 594' },
+  induccion_general_riesgos: { type: NodeType.TRAINING, title: 'Inducción general de riesgos' },
+  uso_correcto_epp: { type: NodeType.TRAINING, title: 'Uso correcto de EPP' },
+  emergencias_evacuacion: { type: NodeType.TRAINING, title: 'Emergencias y evacuación' },
+  primeros_auxilios_basicos: { type: NodeType.TRAINING, title: 'Primeros auxilios básicos' },
+  helmet: { type: NodeType.EPP, title: 'Casco de seguridad' },
+  boots: { type: NodeType.EPP, title: 'Calzado de seguridad' },
+  gloves: { type: NodeType.EPP, title: 'Guantes de seguridad' },
+  glasses: { type: NodeType.EPP, title: 'Lentes de seguridad' },
+  vest: { type: NodeType.EPP, title: 'Chaleco reflectante' },
+  helmet_dielectric: { type: NodeType.EPP, title: 'Casco dieléctrico' },
+  gloves_dielectric: { type: NodeType.EPP, title: 'Guantes dieléctricos' },
+  boots_dielectric: { type: NodeType.EPP, title: 'Calzado dieléctrico' },
+  helmet_welding: { type: NodeType.EPP, title: 'Careta de soldar' },
+  gloves_leather: { type: NodeType.EPP, title: 'Guantes de cuero' },
+  apron_leather: { type: NodeType.EPP, title: 'Coleto de cuero' },
+  vest_reflective: { type: NodeType.EPP, title: 'Chaleco reflectante' },
+  seatbelt: { type: NodeType.EPP, title: 'Cinturón de seguridad' },
+  gloves_nitrile: { type: NodeType.EPP, title: 'Guantes de nitrilo' },
+  mask_n95: { type: NodeType.EPP, title: 'Mascarilla N95' },
+};
+
+function inferEndpointDescriptor(
+  rawRef: string,
+  role: 'from' | 'to',
+  mutation: ProposedMutation,
+  action: SmartAction,
+): { type: NodeType; title: string } {
+  const known = SYMBOLIC_NODE_DESCRIPTORS[rawRef];
+  if (known) return known;
+
+  if (action.id.startsWith('epp-conn-')) {
+    return role === 'from'
+      ? { type: NodeType.WORKER, title: `Trabajador (${rawRef})` }
+      : { type: NodeType.EPP, title: rawRef.replaceAll('_', ' ') };
+  }
+  if (action.id.startsWith('training-')) {
+    return role === 'from'
+      ? { type: NodeType.WORKER, title: `Trabajador (${rawRef})` }
+      : { type: NodeType.TRAINING, title: rawRef.replaceAll('_', ' ') };
+  }
+  if (action.id.startsWith('norm-')) {
+    return role === 'from'
+      ? { type: NodeType.NORMATIVE, title: rawRef.replaceAll('_', ' ') }
+      : { type: NodeType.PROJECT, title: `Proyecto (${rawRef})` };
+  }
+  if (action.id.startsWith('risk-epp-')) {
+    return role === 'from'
+      ? { type: NodeType.RISK, title: action.label }
+      : { type: NodeType.EPP, title: rawRef };
+  }
+  if (mutation.edgeKind === 'regulates' && role === 'from') {
+    return { type: NodeType.NORMATIVE, title: rawRef.replaceAll('_', ' ') };
+  }
+  return { type: NodeType.FINDING, title: rawRef.replaceAll('_', ' ') };
+}
+
+function descriptorKey(type: NodeType, title: string): string {
+  return `${type}::${title.trim().toLowerCase()}`;
+}
+
 function formatMutationSummary(mutation: ProposedMutation): string {
   if (mutation.operation === 'create_node') {
     const title =
@@ -137,7 +201,7 @@ const FEEDBACK_STYLES: Record<PanelFeedback['tone'], string> = {
 export function SmartConnectionsPanel() {
   const { smartActions, currentContext, smartPanelVisible, setSmartPanelVisible } =
     useZettelkastenIntelligence();
-  const { createNode, createEdge } = useUniversalKnowledge();
+  const { nodes, createNode, createEdge } = useUniversalKnowledge();
 
   const [pendingAction, setPendingAction] = useState<SmartAction | null>(null);
   const [isApplying, setIsApplying] = useState(false);
@@ -182,7 +246,67 @@ export function SmartConnectionsPanel() {
     setIsApplying(true);
     setFeedback(null);
 
-    const createdIdMap = new Map<string, string>();
+    const resolvedIdMap = new Map<string, string>();
+    const resolvedByDescriptor = new Map<string, string>();
+    for (const node of nodes) {
+      resolvedIdMap.set(node.id, node.id);
+      const sourceRef = node.metadata?.sourceRefId;
+      if (typeof sourceRef === 'string' && sourceRef.trim().length > 0) {
+        resolvedIdMap.set(sourceRef, node.id);
+      }
+      if (node.type === NodeType.WORKER && typeof node.metadata?.workerId === 'string') {
+        const workerRef = node.metadata.workerId.trim();
+        if (workerRef.length > 0) resolvedIdMap.set(workerRef, node.id);
+      }
+      if (node.type === NodeType.PROJECT && typeof node.metadata?.projectId === 'string') {
+        const projectRef = node.metadata.projectId.trim();
+        if (projectRef.length > 0) resolvedIdMap.set(projectRef, node.id);
+      }
+      if (node.title.trim().length > 0) {
+        const key = descriptorKey(node.type, node.title);
+        if (!resolvedByDescriptor.has(key)) {
+          resolvedByDescriptor.set(key, node.id);
+        }
+      }
+    }
+
+    const ensureEndpointNodeId = async (
+      rawRef: string,
+      role: 'from' | 'to',
+      mutation: ProposedMutation,
+    ): Promise<string> => {
+      const existing = resolvedIdMap.get(rawRef);
+      if (existing) return existing;
+
+      const descriptor = inferEndpointDescriptor(rawRef, role, mutation, pendingAction);
+      const existingByTitle = resolvedByDescriptor.get(
+        descriptorKey(descriptor.type, descriptor.title),
+      );
+      if (existingByTitle) {
+        resolvedIdMap.set(rawRef, existingByTitle);
+        return existingByTitle;
+      }
+
+      const now = new Date().toISOString();
+      const createdId = await createNode({
+        type: descriptor.type,
+        title: descriptor.title,
+        description: pendingAction.description,
+        tags: ['smart-connection', pendingAction.id],
+        metadata: {
+          smartActionId: pendingAction.id,
+          sourceRefId: rawRef,
+        },
+        connections: [],
+        createdAt: now,
+        updatedAt: now,
+      });
+      resolvedIdMap.set(rawRef, createdId);
+      resolvedIdMap.set(createdId, createdId);
+      resolvedByDescriptor.set(descriptorKey(descriptor.type, descriptor.title), createdId);
+      return createdId;
+    };
+
     let appliedCount = 0;
     let failedCount = 0;
 
@@ -207,8 +331,9 @@ export function SmartConnectionsPanel() {
               ? payload.connections.map(String)
               : [];
 
+            const nodeType = resolveNodeType(mutation.nodeKind);
             const createdId = await createNode({
-              type: resolveNodeType(mutation.nodeKind),
+              type: nodeType,
               title,
               description,
               tags,
@@ -222,15 +347,21 @@ export function SmartConnectionsPanel() {
               updatedAt: now,
             });
             if (mutation.nodeId) {
-              createdIdMap.set(mutation.nodeId, createdId);
+              resolvedIdMap.set(mutation.nodeId, createdId);
             }
+            resolvedIdMap.set(createdId, createdId);
+            resolvedByDescriptor.set(descriptorKey(nodeType, title), createdId);
             appliedCount += 1;
           } else if (mutation.operation === 'create_edge') {
             const rawFromId = mutation.edgeFromId?.trim() ?? '';
             const rawToId = mutation.edgeToId?.trim() ?? '';
-            const fromId = createdIdMap.get(rawFromId) ?? rawFromId;
-            const toId = createdIdMap.get(rawToId) ?? rawToId;
+            if (!rawFromId || !rawToId || rawFromId === rawToId) {
+              failedCount += 1;
+              continue;
+            }
 
+            const fromId = await ensureEndpointNodeId(rawFromId, 'from', mutation);
+            const toId = await ensureEndpointNodeId(rawToId, 'to', mutation);
             if (!fromId || !toId || fromId === toId) {
               failedCount += 1;
               continue;

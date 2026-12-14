@@ -3,10 +3,11 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SmartAction, URLContext } from '../../hooks/useZettelkastenIntelligence';
-import { NodeType } from '../../types';
+import { NodeType, type RiskNode } from '../../types';
 import { SmartConnectionsPanel } from './SmartConnectionsPanel';
 
 const h = vi.hoisted(() => ({
+  nodes: [] as RiskNode[],
   createNode: vi.fn(),
   createEdge: vi.fn(),
   setSmartPanelVisible: vi.fn(),
@@ -38,7 +39,7 @@ vi.mock('../../hooks/useZettelkastenIntelligence', () => ({
 
 vi.mock('../../contexts/UniversalKnowledgeContext', () => ({
   useUniversalKnowledge: () => ({
-    nodes: [],
+    nodes: h.nodes,
     createNode: h.createNode,
     createEdge: h.createEdge,
   }),
@@ -53,7 +54,23 @@ vi.mock('../../utils/logger', () => ({
   },
 }));
 
+function makeNode(id: string, type: NodeType, title: string): RiskNode {
+  return {
+    id,
+    type,
+    title,
+    description: title,
+    tags: [],
+    metadata: {},
+    connections: [],
+    projectId: 'proj-1',
+    createdAt: '2026-05-01T00:00:00.000Z',
+    updatedAt: '2026-05-01T00:00:00.000Z',
+  };
+}
+
 beforeEach(() => {
+  h.nodes = [makeNode('worker-1', NodeType.WORKER, 'Juan Pérez')];
   h.smartPanelVisible = true;
   h.currentContext = 'workers';
   h.smartActions = [
@@ -146,7 +163,75 @@ describe('SmartConnectionsPanel', () => {
     expect(screen.getByText('Aplicada')).toBeInTheDocument();
   });
 
+  it('materializes missing symbolic endpoints once per ref before connecting edges', async () => {
+    h.nodes = [];
+    let seq = 0;
+    h.createNode.mockImplementation(async () => `created-${++seq}`);
+    h.createEdge.mockResolvedValue(undefined);
+    h.smartActions = [
+      {
+        id: 'epp-conn-w1-0',
+        label: 'Conectar EPP a Trabajador',
+        description: 'Juan Pérez no tiene EPP asignado en el grafo.',
+        context: ['workers', 'epp'],
+        icon: 'Link',
+        priority: 'high',
+        proposedMutations: [
+          {
+            operation: 'create_edge',
+            edgeFromId: 'worker-1',
+            edgeToId: 'helmet_dielectric',
+            edgeKind: 'requires',
+          },
+          {
+            operation: 'create_edge',
+            edgeFromId: 'worker-1',
+            edgeToId: 'gloves_dielectric',
+            edgeKind: 'requires',
+          },
+        ],
+      },
+    ];
+
+    render(<SmartConnectionsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /Conectar EPP a Trabajador/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar y aplicar' }));
+
+    await waitFor(() => expect(h.createEdge).toHaveBeenCalledTimes(2));
+    // worker-1 created once + helmet_dielectric + gloves_dielectric = 3 nodes
+    expect(h.createNode).toHaveBeenCalledTimes(3);
+    expect(h.createNode).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        type: NodeType.WORKER,
+        metadata: expect.objectContaining({ sourceRefId: 'worker-1' }),
+      }),
+    );
+    expect(h.createNode).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        type: NodeType.EPP,
+        title: 'Casco dieléctrico',
+        metadata: expect.objectContaining({ sourceRefId: 'helmet_dielectric' }),
+      }),
+    );
+    expect(h.createNode).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        type: NodeType.EPP,
+        title: 'Guantes dieléctricos',
+        metadata: expect.objectContaining({ sourceRefId: 'gloves_dielectric' }),
+      }),
+    );
+    expect(h.createEdge).toHaveBeenNthCalledWith(1, 'created-1', 'created-2', 'requires');
+    expect(h.createEdge).toHaveBeenNthCalledWith(2, 'created-1', 'created-3', 'requires');
+  });
+
   it('surfaces Spanish-CL error feedback and does not mark action applied when mutations fail', async () => {
+    h.nodes = [
+      makeNode('ley_16744', NodeType.NORMATIVE, 'Ley 16.744'),
+      makeNode('proj-1', NodeType.PROJECT, 'Proyecto'),
+    ];
     h.smartActions = [
       {
         id: 'norm-p1-0',
@@ -177,6 +262,7 @@ describe('SmartConnectionsPanel', () => {
       'No se pudieron aplicar los cambios sugeridos. Verifica que los nodos existan en el proyecto e inténtalo nuevamente.',
     );
     expect(status).not.toHaveTextContent('Both nodes must belong');
+    expect(h.createNode).not.toHaveBeenCalled();
     expect(screen.queryByText('Aplicada')).not.toBeInTheDocument();
   });
 
