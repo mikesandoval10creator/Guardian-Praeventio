@@ -134,8 +134,11 @@ describe('createSusesoForm', () => {
     expect(result.payloadHashHex).toMatch(/^[0-9a-f]{64}$/);
     expect(result.form.payloadHashHex).toBe(result.payloadHashHex);
     expect(result.form.payloadRendererVersion).toBe(2);
-    expect(result.qrCodeUrl).toBe('/verificar/DIAT-2026-praevent-000001');
-    expect(result.form.qrCodeUrl).toBe('/verificar/DIAT-2026-praevent-000001');
+    expect(result.form.verificationToken).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(result.qrCodeUrl).toBe(
+      `/verificar/DIAT-2026-praevent-000001?t=${result.form.verificationToken}`,
+    );
+    expect(result.form.qrCodeUrl).toBe(result.qrCodeUrl);
   });
 
   it('recomputes the authoritative unsigned digest and ignores signature evidence', async () => {
@@ -195,6 +198,7 @@ describe('createSusesoForm', () => {
 
     const r = await verifyFolio(form.folio, {
       formStore,
+      verificationToken: form.verificationToken,
       verifySignature: async () => ({ status: 'verified' as const }),
     });
     expect(r.verificationStatus).toBe('verified');
@@ -371,7 +375,10 @@ describe('verifyFolio', () => {
     const folioStore = buildFolioStore();
     const formStore = buildFormStore();
     const { form } = await createSusesoForm(baseInput, { folioStore, formStore });
-    const r = await verifyFolio(form.folio, { formStore });
+    const r = await verifyFolio(form.folio, {
+      formStore,
+      verificationToken: form.verificationToken,
+    });
     expect(r.valid).toBe(false);
     expect(r.reason).toBe('unsigned');
     expect(r.kind).toBe('DIAT');
@@ -388,11 +395,16 @@ describe('verifyFolio', () => {
       { formStore },
     );
     const verifySignature = vi.fn(async () => ({ status: 'verified' as const }));
-    const r = await verifyFolio(form.folio, { formStore, verifySignature });
+    const r = await verifyFolio(form.folio, {
+      formStore,
+      verificationToken: form.verificationToken,
+      verifySignature,
+    });
     expect(r.valid).toBe(true);
     expect(r.verificationStatus).toBe('verified');
     expect(r.kind).toBe('DIAT');
-    expect(r.signerRut).toBe('14.444.444-K');
+    expect(r.signerRut).toBe('**.***.444-K');
+    expect(JSON.stringify(r)).not.toContain('14.444.444-K');
     // Worker rut MUST NOT leak in verification response.
     expect(JSON.stringify(r)).not.toContain('12.345.678-9');
     expect(verifySignature).toHaveBeenCalledWith(expect.objectContaining({
@@ -406,6 +418,29 @@ describe('verifyFolio', () => {
     }));
   });
 
+  it('rejects sequential folio enumeration when verificationToken is missing or wrong', async () => {
+    const folioStore = buildFolioStore();
+    const formStore = buildFormStore();
+    const { form } = await createSusesoForm(baseInput, { folioStore, formStore });
+    await signForm(
+      'praeventio',
+      folioToDocId(form.folio),
+      buildBoundSusesoSignature(form),
+      { formStore },
+    );
+    const verifySignature = vi.fn(async () => ({ status: 'verified' as const }));
+    const withoutToken = await verifyFolio(form.folio, { formStore, verifySignature });
+    expect(withoutToken).toEqual({ valid: false, reason: 'unknown_folio' });
+
+    const wrongToken = await verifyFolio(form.folio, {
+      formStore,
+      verificationToken: 'wrong-token-value-0000',
+      verifySignature,
+    });
+    expect(wrongToken).toEqual({ valid: false, reason: 'unknown_folio' });
+    expect(verifySignature).not.toHaveBeenCalled();
+  });
+
   it('does not equate a stored fabricated signature with validity', async () => {
     const folioStore = buildFolioStore();
     const formStore = buildFormStore();
@@ -417,6 +452,7 @@ describe('verifyFolio', () => {
     });
     const r = await verifyFolio(form.folio, {
       formStore,
+      verificationToken: form.verificationToken,
       verifySignature: async () => ({ status: 'invalid', reason: 'signature_invalid' }),
     });
     expect(r).toEqual({
@@ -440,7 +476,11 @@ describe('verifyFolio', () => {
       incidentDescription: 'document content changed after signing',
     });
     const verifySignature = vi.fn(async () => ({ status: 'verified' as const }));
-    const r = await verifyFolio(form.folio, { formStore, verifySignature });
+    const r = await verifyFolio(form.folio, {
+      formStore,
+      verificationToken: form.verificationToken,
+      verifySignature,
+    });
     expect(r).toEqual({
       valid: false,
       kind: 'DIAT',
@@ -459,6 +499,7 @@ describe('verifyFolio', () => {
     );
     const r = await verifyFolio(form.folio, {
       formStore,
+      verificationToken: form.verificationToken,
       verifySignature: async () => ({
         status: 'unverifiable', reason: 'verification_key_unavailable',
       }),
@@ -483,7 +524,7 @@ describe('verifyFolio', () => {
       payloadRendererVersion: undefined,
       signature,
     });
-    await expect(verifyFolio(form.folio, { formStore })).resolves.toEqual({
+    await expect(verifyFolio(form.folio, { formStore, verificationToken: form.verificationToken })).resolves.toEqual({
       valid: false,
       kind: 'DIAT',
       verificationStatus: 'unverifiable',
@@ -504,7 +545,7 @@ describe('verifyFolio', () => {
       qrCodeUrl: undefined,
       signature: buildBoundSusesoSignature(form),
     });
-    await expect(verifyFolio(form.folio, { formStore })).resolves.toEqual({
+    await expect(verifyFolio(form.folio, { formStore, verificationToken: form.verificationToken })).resolves.toEqual({
       valid: false,
       kind: 'DIAT',
       verificationStatus: 'unverifiable',
@@ -522,7 +563,7 @@ describe('verifyFolio', () => {
       payloadRendererVersion: 99 as unknown as 1 | 2,
       signature: buildBoundSusesoSignature(form),
     });
-    await expect(verifyFolio(form.folio, { formStore })).resolves.toEqual({
+    await expect(verifyFolio(form.folio, { formStore, verificationToken: form.verificationToken })).resolves.toEqual({
       valid: false,
       kind: 'DIAT',
       verificationStatus: 'unverifiable',
@@ -569,10 +610,13 @@ describe('buildVerificationUrl + folioToDocId', () => {
       '/verificar/DIAT-2026-praevent-000001',
     );
   });
-  it('honors a public base URL', () => {
+  it('honors a public base URL and optional verification token', () => {
     expect(
       buildVerificationUrl('DIEP-2026-praevent-000099', 'https://praeventio.app'),
     ).toBe('https://praeventio.app/verificar/DIEP-2026-praevent-000099');
+    expect(
+      buildVerificationUrl('DIEP-2026-praevent-000099', 'https://praeventio.app', 'tok_abc'),
+    ).toBe('https://praeventio.app/verificar/DIEP-2026-praevent-000099?t=tok_abc');
   });
   it('lowercases the doc id', () => {
     expect(folioToDocId('DIAT-2026-praevent-000001')).toBe(

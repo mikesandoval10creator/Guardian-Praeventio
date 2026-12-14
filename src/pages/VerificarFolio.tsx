@@ -17,7 +17,7 @@
 // withholds the worker's RUT and any clinical detail.
 
 import React, { useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
 import { ShieldCheck, ShieldAlert, ShieldQuestion, Loader2 } from 'lucide-react';
 
 import type { SusesoVerificationResult } from '../services/suseso/types';
@@ -44,6 +44,8 @@ function formatSignedAt(iso?: string): string | null {
 
 export function VerificarFolio() {
   const { folio } = useParams<{ folio: string }>();
+  const [searchParams] = useSearchParams();
+  const verificationToken = searchParams.get('t') ?? searchParams.get('token') ?? '';
   const [result, setResult] = useState<SusesoVerificationResult | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -59,7 +61,10 @@ export function VerificarFolio() {
         // connection, and a hanging request would leave the inspector staring
         // at "Verificando documento…" indefinitely. Giving up produces the
         // honest "we could not consult" verdict instead of a dead screen.
-        const res = await fetch(`/api/suseso/verify/${encodeURIComponent(folio)}`, {
+        const tokenQuery = verificationToken
+          ? `?t=${encodeURIComponent(verificationToken)}`
+          : '';
+        const res = await fetch(`/api/suseso/verify/${encodeURIComponent(folio)}${tokenQuery}`, {
           signal: AbortSignal.timeout(15_000),
         });
         const body = (await res.json()) as SusesoVerificationResult;
@@ -75,7 +80,7 @@ export function VerificarFolio() {
     return () => {
       cancelled = true;
     };
-  }, [folio]);
+  }, [folio, verificationToken]);
 
   if (loading) {
     return (
