@@ -112,7 +112,7 @@ export function formatEmergencyInstruction(regional: EmergencyNumbers | null): s
   if (!regional) {
     return 'Sin canal de teléfono disponible — pedí ayuda de inmediato y avisá a tu supervisor por otro medio.';
   }
-  const parts = [`Police ${regional.police}`];
+  const parts = [`Policía ${regional.police}`];
   if (regional.medical && regional.medical !== regional.police) parts.push(`Ambulancia ${regional.medical}`);
   if (regional.fire && regional.fire !== regional.police) parts.push(`Bomberos ${regional.fire}`);
   if (regional.universal) parts.push(`Universal ${regional.universal}`);

@@ -321,13 +321,15 @@ export function SOSButton(): React.ReactElement | null {
   // Ticket "Toast timer no cancelable en desmontaje": the auto-dismiss timer
   // is tracked so unmount can cancel it.
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unmountedRef = useRef(false);
 
   const showToast = useCallback((text: string): void => {
+    if (unmountedRef.current) return;
     setToast(text);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
-      setToast(null);
+      if (!unmountedRef.current) setToast(null);
     }, TOAST_TTL_MS);
   }, []);
 
@@ -569,10 +571,12 @@ export function SOSButton(): React.ReactElement | null {
   }, [submitting, cancelHold]);
 
   useEffect(() => {
+    unmountedRef.current = false;
     // Ticket "Toast timer no cancelable en desmontaje": cancel the toast timer
     // and the hold timers when the component unmounts, so no state update lands
     // on an unmounted component.
     return () => {
+      unmountedRef.current = true;
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
         toastTimerRef.current = null;
