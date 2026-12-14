@@ -59,6 +59,7 @@ import { SOSButton } from '../emergency/SOSButton';
 import { EmergencyAutoBridge } from '../emergency/EmergencyAutoBridge';
 import { AlertSchedulerMount, type SchedulerWindow } from '../predictive/AlertSchedulerMount';
 import { ReconciliationDrainSlot } from '../slm/ReconciliationDrainSlot';
+import { GlobalToastContainer } from '../shared/ToastContainer';
 import { useProject } from '../../contexts/ProjectContext';
 import { collection, onSnapshot, query, where, limit } from 'firebase/firestore';
 import { db as firestoreDb } from '../../services/firebase';
@@ -446,6 +447,7 @@ export function RootLayout() {
           Zettelkasten when connectivity returns; surfaces each pass via a
           toast. Installs nothing until a project is selected. */}
       <ReconciliationDrainSlot />
+      <GlobalToastContainer />
     </div>
   );
 }

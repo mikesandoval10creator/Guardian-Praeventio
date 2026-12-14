@@ -22,6 +22,56 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { humanErrorMessage } from '../../lib/humanError';
+import { apiAuthHeaders } from '../../lib/apiAuth';
+import {
+  EDGE_TYPES,
+  type EdgeType,
+  type InverseEdgeType,
+} from '../../services/zettelkasten/edges';
+
+export const EDGE_TYPE_LABELS: Record<EdgeType, string> = {
+  requires: 'Requiere',
+  mitigates: 'Mitiga',
+  references: 'Referencia',
+  causes: 'Causa',
+  assigned_to: 'Asignado a',
+  expires_into: 'Vence en',
+  generated_by: 'Generado por',
+  documented_by: 'Documentado por',
+  regulates: 'Regula',
+  derived_from: 'Derivado de',
+};
+
+const EDGE_VIA_LABELS: Record<EdgeType | InverseEdgeType, string> = {
+  ...EDGE_TYPE_LABELS,
+  required_by: 'Requerido por',
+  mitigated_by: 'Mitigado por',
+  referenced_by: 'Referenciado por',
+  caused_by: 'Causado por',
+  assignee_of: 'Responsable de',
+  derived_from_expiry_of: 'Derivado de vencimiento',
+  generates: 'Genera',
+  documents: 'Documenta',
+  regulated_by: 'Regulado por',
+  leads_to: 'Conduce a',
+};
+
+interface BacklinksResponse {
+  nodeId: string;
+  summary: {
+    totalRelated: number;
+    totalIncoming: number;
+    totalOutgoing: number;
+    uniqueNodeCount: number;
+    edgeTypeBreakdown: Record<string, number>;
+  };
+  topReferencing: Array<{ nodeId: string; count: number }>;
+  related: Array<{
+    nodeId: string;
+    via: string;
+    direction: 'incoming' | 'outgoing';
+  }>;
+}
 
 
 // Allowed types in the inline node-creation form. We restrict this to the
@@ -109,7 +159,14 @@ export function RiskNetworkManager() {
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [targetNodeId, setTargetNodeId] = useState<string | null>(null);
+  const [edgeType, setEdgeType] = useState<EdgeType>('references');
   const [isLinking, setIsLinking] = useState(false);
+
+  // Typed backlinks state for the currently selected node
+  const [backlinks, setBacklinks] = useState<BacklinksResponse | null>(null);
+  const [backlinksLoading, setBacklinksLoading] = useState(false);
+  const [backlinksFailed, setBacklinksFailed] = useState(false);
+  const [backlinksRefreshKey, setBacklinksRefreshKey] = useState(0);
 
   // Node-creation form state
   const [form, setForm] = useState<NodeFormState>(EMPTY_FORM);
@@ -134,12 +191,72 @@ export function RiskNetworkManager() {
 
   const selectedNode = nodes.find(n => n.id === selectedNodeId);
   const targetNode = nodes.find(n => n.id === targetNodeId);
+  const nodeTitleById = useMemo(
+    () => new Map(nodes.map((n) => [n.id, n.title])),
+    [nodes],
+  );
+
+  useEffect(() => {
+    if (!selectedNodeId || !selectedProject?.id) {
+      setBacklinks(null);
+      setBacklinksFailed(false);
+      setBacklinksLoading(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadBacklinks = async () => {
+      setBacklinksLoading(true);
+      setBacklinksFailed(false);
+      try {
+        const headers = await apiAuthHeaders();
+        const res = await fetch('/api/zettelkasten/backlinks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({
+            projectId: selectedProject.id,
+            nodeId: selectedNodeId,
+            topK: 5,
+          }),
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const payload = (await res.json()) as BacklinksResponse;
+        if (!cancelled) {
+          setBacklinks(payload);
+        }
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          return;
+        }
+        if (!cancelled) {
+          setBacklinks(null);
+          setBacklinksFailed(true);
+        }
+      } finally {
+        if (!cancelled) {
+          setBacklinksLoading(false);
+        }
+      }
+    };
+
+    void loadBacklinks();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedNodeId, selectedProject?.id, backlinksRefreshKey]);
 
   const handleLink = async () => {
     if (selectedNodeId && targetNodeId && selectedNodeId !== targetNodeId) {
-      await addConnection(selectedNodeId, targetNodeId);
+      await addConnection(selectedNodeId, targetNodeId, edgeType);
       setIsLinking(false);
       setTargetNodeId(null);
+      setBacklinksRefreshKey((prev) => prev + 1);
     }
   };
 
@@ -480,6 +597,25 @@ export function RiskNetworkManager() {
                 </div>
               )}
 
+              <div className="w-full space-y-1.5 text-left">
+                <label htmlFor="rnm-edge-type" className="text-[9px] font-black text-zinc-500 uppercase tracking-widest block">
+                  Tipo de relación
+                </label>
+                <select
+                  id="rnm-edge-type"
+                  aria-label="Tipo de relación"
+                  value={edgeType}
+                  onChange={(e) => setEdgeType(e.target.value as EdgeType)}
+                  className="w-full bg-white dark:bg-white/5 border border-zinc-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-xs text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                >
+                  {EDGE_TYPES.map((type) => (
+                    <option key={type} value={type}>
+                      {EDGE_TYPE_LABELS[type]} ({type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <button
                 disabled={!selectedNodeId || !targetNodeId}
                 onClick={handleLink}
@@ -503,6 +639,92 @@ export function RiskNetworkManager() {
                     ))
                   )}
                 </div>
+              </div>
+
+              <div className="pt-6 border-t border-zinc-200 dark:border-white/5 text-left space-y-3" data-testid="rnm-backlinks-section">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">
+                    Referencias Tipadas (Backlinks)
+                  </h4>
+                  {backlinks && (
+                    <div className="flex items-center gap-1.5 text-[9px] font-bold text-zinc-500">
+                      <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-white/5">
+                        Entrantes: {backlinks.summary.totalIncoming}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-zinc-100 dark:bg-white/5">
+                        Salientes: {backlinks.summary.totalOutgoing}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {backlinksLoading ? (
+                  <p className="text-[10px] text-zinc-500 flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Cargando referencias...
+                  </p>
+                ) : backlinksFailed ? (
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400 italic">
+                    No se pudieron cargar las referencias tipadas.
+                  </p>
+                ) : !backlinks || backlinks.related.length === 0 ? (
+                  <p className="text-[10px] text-zinc-400 dark:text-zinc-600 italic">
+                    Sin relaciones tipadas registradas.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {backlinks.topReferencing.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[9px] font-black text-zinc-400 uppercase tracking-wider">
+                          Principales referentes
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {backlinks.topReferencing.map((ref) => {
+                            const refTitle = nodeTitleById.get(ref.nodeId) ?? ref.nodeId;
+                            const canSelect = nodeTitleById.has(ref.nodeId);
+                            return (
+                              <button
+                                key={ref.nodeId}
+                                type="button"
+                                disabled={!canSelect}
+                                onClick={() => canSelect && setSelectedNodeId(ref.nodeId)}
+                                className="px-2.5 py-1 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 text-[9px] font-bold flex items-center gap-1 disabled:opacity-60"
+                              >
+                                <span className="truncate max-w-[140px]">{refTitle}</span>
+                                <span className="opacity-75">({ref.count})</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <ul className="space-y-1.5 max-h-40 overflow-y-auto pr-1 custom-scrollbar">
+                      {backlinks.related.map((rel, idx) => {
+                        const relatedTitle = nodeTitleById.get(rel.nodeId) ?? rel.nodeId;
+                        const canSelect = nodeTitleById.has(rel.nodeId);
+                        const viaLabel = EDGE_VIA_LABELS[rel.via as EdgeType | InverseEdgeType] ?? rel.via;
+                        return (
+                          <li key={`${rel.direction}-${rel.via}-${rel.nodeId}-${idx}`}>
+                            <button
+                              type="button"
+                              disabled={!canSelect}
+                              onClick={() => canSelect && setSelectedNodeId(rel.nodeId)}
+                              className="w-full px-2.5 py-1.5 rounded-lg bg-zinc-100 dark:bg-white/5 hover:bg-zinc-200 dark:hover:bg-white/10 text-left flex items-center justify-between gap-2 disabled:opacity-70 transition-colors"
+                            >
+                              <span className="text-[9px] font-bold text-zinc-700 dark:text-zinc-300 truncate">
+                                {rel.direction === 'incoming' ? '←' : '→'} {viaLabel}: {relatedTitle}
+                              </span>
+                              <span className="text-[8px] font-black uppercase text-zinc-400 shrink-0">
+                                {rel.direction === 'incoming' ? 'Entrante' : 'Saliente'}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
               </div>
             </div>
           )}

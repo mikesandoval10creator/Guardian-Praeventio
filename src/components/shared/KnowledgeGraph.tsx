@@ -2,7 +2,18 @@ import React, { useRef, useState, useMemo, useCallback, useEffect, lazy, Suspens
 import ForceGraph2D, { ForceGraphMethods, NodeObject, LinkObject } from 'react-force-graph-2d';
 import type { ForceGraphMethods as ForceGraphMethods3D } from 'react-force-graph-3d';
 import { useRiskEngine } from '../../hooks/useRiskEngine';
+import { useZkEdges } from '../../hooks/useZkEdges';
+import { useProject } from '../../contexts/ProjectContext';
+import { useFirebase } from '../../contexts/FirebaseContext';
 import { NodeType, RiskNode } from '../../types';
+import { effectiveWeight, type EdgeType, type ZkEdge } from '../../services/zettelkasten/edges';
+import {
+  buildContextualActions,
+  type ActionCategory,
+  type CallerRole,
+  type ContextualAction,
+  type NodeKind,
+} from '../../services/zettelkasten/contextualActions';
 import { createForceGraphLayoutClient, type ForceGraphLayoutClient } from '../../workers/forceGraphClient';
 
 /**
@@ -16,6 +27,86 @@ import { createForceGraphLayoutClient, type ForceGraphLayoutClient } from '../..
  * `linkEndpointId()` instead of sprinkling `(l.source as any).id`.
  */
 type RFGNode = NodeObject<RiskNode & { name?: string; val?: number }>;
+export type KnowledgeGraphLink = LinkObject<RiskNode, { type?: EdgeType; weight?: number }> & {
+  type?: EdgeType;
+  weight?: number;
+};
+
+export const KNOWLEDGE_GRAPH_EDGE_STYLE: Record<EdgeType, { color: string; label: string }> = {
+  causes: { color: '#f43f5e', label: 'Causa' },
+  mitigates: { color: '#10b981', label: 'Mitiga' },
+  requires: { color: '#3b82f6', label: 'Requiere' },
+  references: { color: '#a855f7', label: 'Referencia' },
+  assigned_to: { color: '#06b6d4', label: 'Asignado a' },
+  expires_into: { color: '#f59e0b', label: 'Vence en' },
+  generated_by: { color: '#8b5cf6', label: 'Generado por' },
+  documented_by: { color: '#64748b', label: 'Documentado por' },
+  regulates: { color: '#eab308', label: 'Regula' },
+  derived_from: { color: '#14b8a6', label: 'Derivado de' },
+};
+
+const OTHER_TYPED_EDGE_COLOR = '#a1a1aa';
+const UNTYPED_LINK_COLOR = 'rgba(255, 255, 255, 0.1)';
+
+const NODE_TYPE_TO_KIND: Partial<Record<NodeType, NodeKind>> = {
+  [NodeType.WORKER]: 'worker',
+  [NodeType.RISK]: 'risk',
+  [NodeType.CONTROL]: 'control',
+  [NodeType.TRAINING]: 'training',
+  [NodeType.EPP]: 'epp',
+  [NodeType.DOCUMENT]: 'document',
+  [NodeType.REPORT]: 'document',
+  [NodeType.INCIDENT]: 'incident',
+  [NodeType.LESSON_LEARNED]: 'lesson',
+  [NodeType.MACHINE]: 'equipment',
+  [NodeType.ASSET]: 'equipment',
+  [NodeType.INSPECTION]: 'inspection',
+  [NodeType.PROJECT]: 'project',
+};
+
+const KNOWN_NODE_KINDS = new Set<string>([
+  'worker',
+  'risk',
+  'control',
+  'training',
+  'epp',
+  'document',
+  'incident',
+  'lesson',
+  'equipment',
+  'permit',
+  'inspection',
+  'project',
+]);
+
+export function resolveContextualNodeKind(node: RiskNode): NodeKind | null {
+  const metaKind = node.metadata?.kind;
+  if (typeof metaKind === 'string' && KNOWN_NODE_KINDS.has(metaKind)) {
+    return metaKind as NodeKind;
+  }
+  return NODE_TYPE_TO_KIND[node.type] ?? null;
+}
+
+export function resolveContextualCallerRole(userRole: string | undefined, isAdmin: boolean): CallerRole {
+  if (isAdmin || userRole === 'admin' || userRole === 'gerente' || userRole === 'platform_operator') {
+    return 'admin';
+  }
+  if (userRole === 'supervisor' || userRole === 'prevencionista' || userRole === 'medico_ocupacional') {
+    return 'supervisor';
+  }
+  if (userRole === 'auditor') {
+    return 'auditor';
+  }
+  return 'worker';
+}
+
+const ACTION_CATEGORY_STYLE: Record<ActionCategory, string> = {
+  view: 'bg-zinc-100 dark:bg-white/5 hover:bg-zinc-200 dark:hover:bg-white/10 text-zinc-800 dark:text-zinc-200',
+  create: 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300',
+  mutate: 'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300',
+  export: 'bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300',
+  delete: 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300',
+};
 
 function linkEndpointId(end: string | number | RFGNode | undefined): string {
   if (end == null) return '';
@@ -27,6 +118,7 @@ function linkEndpointId(end: string | number | RFGNode | undefined): string {
 /** Threshold above which we hand off layout to the Web Worker. */
 const WORKER_THRESHOLD = 200;
 const EMPTY_LAYOUT_GRAPH = { nodes: [], links: [] };
+const EMPTY_ZK_EDGES: ZkEdge[] = [];
 /** Threshold above which we frustum-cull invisible nodes. */
 const VIRTUALIZATION_THRESHOLD = 1000;
 import {
@@ -42,7 +134,28 @@ import {
   AlertTriangle,
   FileText,
   User,
-  Zap
+  Zap,
+  BookOpen,
+  Award,
+  HeartPulse,
+  Scale,
+  ClipboardCheck,
+  Shield,
+  CheckCircle2,
+  Lightbulb,
+  Users,
+  Package,
+  ShoppingCart,
+  Eye,
+  PenTool,
+  History,
+  Share2,
+  QrCode,
+  Wrench,
+  FileCheck,
+  Clipboard,
+  LayoutDashboard,
+  ExternalLink,
 } from 'lucide-react';
 import { getNodeColor, getNodeIcon } from '../../utils/nodeTypeUtils';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -93,15 +206,58 @@ interface KnowledgeGraphProps {
   controlledSelectedId?: string | null;
   /** Explicit opt-in seam; the default client remains TypeScript. */
   layoutClient?: ForceGraphLayoutClient;
+  /** Optional callback for contextual action execution (primarily for testing/custom navigation). */
+  onContextualAction?: (action: ContextualAction, node: RiskNode) => void;
 }
 
-export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLayoutClient }: KnowledgeGraphProps = {}) {
-  const { nodes, getGraphData, loading } = useRiskEngine();
-  const graphRef = useRef<ForceGraphMethods<RiskNode, Record<string, unknown>>>(null);
+const CONTEXTUAL_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
+  user: User,
+  'book-open': BookOpen,
+  award: Award,
+  'heart-pulse': HeartPulse,
+  'file-text': FileText,
+  gavel: Scale,
+  'clipboard-check': ClipboardCheck,
+  shield: Shield,
+  'check-circle': CheckCircle2,
+  lightbulb: Lightbulb,
+  users: Users,
+  package: Package,
+  'shopping-cart': ShoppingCart,
+  eye: Eye,
+  file: FileText,
+  'pen-tool': PenTool,
+  history: History,
+  'alert-triangle': AlertTriangle,
+  search: Search,
+  'share-2': Share2,
+  'qr-code': QrCode,
+  wrench: Wrench,
+  'file-check': FileCheck,
+  clipboard: Clipboard,
+  'layout-dashboard': LayoutDashboard,
+};
+
+export function KnowledgeGraph({
+  controlledSelectedId,
+  layoutClient: suppliedLayoutClient,
+  onContextualAction,
+}: KnowledgeGraphProps = {}) {
+  const { nodes, getGraphData, loading, updateNode } = useRiskEngine();
+  const { selectedProject } = useProject();
+  const { userRole, isAdmin } = useFirebase();
+  const activeProjectId = selectedProject?.id ?? nodes[0]?.projectId ?? null;
+  const { edges: rawZkEdges } = useZkEdges(activeProjectId);
+  const zkEdges = useMemo(
+    () => (rawZkEdges.length === 0 ? EMPTY_ZK_EDGES : rawZkEdges),
+    [rawZkEdges],
+  );
+  const graphRef = useRef<ForceGraphMethods<RiskNode, KnowledgeGraphLink>>(null);
   // The 3D ref keeps `unknown` rather than `any` for the renderer
   // surface; we only need cameraPosition / d3Force / renderer here.
-  const graph3DRef = useRef<ForceGraphMethods3D<RiskNode, Record<string, unknown>> | undefined>(undefined);
+  const graph3DRef = useRef<ForceGraphMethods3D<RiskNode, KnowledgeGraphLink> | undefined>(undefined);
   const [selectedNode, setSelectedNode] = useState<RiskNode | null>(null);
+  const [pendingConfirmActionId, setPendingConfirmActionId] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [is3D, setIs3D] = useState(false);
   const [isZenMode, setIsZenMode] = useState(false);
@@ -156,16 +312,52 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
     };
   }, []);
 
-  const graphData = useMemo(() => {
+  const baseGraph = useMemo(() => {
     const data = getGraphData();
-    let filteredNodes = data.nodes;
+    const nodeIdLookup = new Map<string, string>();
+    for (const node of data.nodes) {
+      nodeIdLookup.set(node.id, node.id);
+      const zkNodeId = node.metadata?.zkNodeId;
+      if (typeof zkNodeId === 'string' && zkNodeId.length > 0) {
+        nodeIdLookup.set(zkNodeId, node.id);
+      }
+    }
+
+    const now = Date.now();
+    const links: KnowledgeGraphLink[] = [];
+    const typedPairs = new Set<string>();
+
+    for (const edge of zkEdges) {
+      if (effectiveWeight(edge, now) <= 0) continue;
+      const source = nodeIdLookup.get(edge.fromNodeId);
+      const target = nodeIdLookup.get(edge.toNodeId);
+      if (!source || !target || source === target) continue;
+      links.push({ source, target, type: edge.type, weight: effectiveWeight(edge, now) });
+      // Untyped connections are stored reciprocally on both endpoints; suppress
+      // the mirror pair so a typed edge is not drawn twice with a gray line.
+      typedPairs.add(`${source}|${target}`);
+      typedPairs.add(`${target}|${source}`);
+    }
+
+    for (const link of data.links) {
+      const source = linkEndpointId(link.source as string | RFGNode);
+      const target = linkEndpointId(link.target as string | RFGNode);
+      if (!source || !target || typedPairs.has(`${source}|${target}`)) continue;
+      links.push({ source, target });
+    }
+
+    return { nodes: data.nodes, links };
+  }, [getGraphData, zkEdges]);
+
+  const graphData = useMemo(() => {
+    let filteredNodes = baseGraph.nodes;
 
     if (focusMode && selectedNode) {
       // Find neighbors up to depth 2
       const neighbors = new Set<string>([selectedNode.id]);
       const depth1 = new Set<string>();
       
-      data.links.forEach(l => {
+      baseGraph.links.forEach(l => {
         const sourceId = linkEndpointId(l.source as string | RFGNode);
         const targetId = linkEndpointId(l.target as string | RFGNode);
 
@@ -175,7 +367,7 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
 
       depth1.forEach(id => neighbors.add(id));
 
-      data.links.forEach(l => {
+      baseGraph.links.forEach(l => {
         const sourceId = linkEndpointId(l.source as string | RFGNode);
         const targetId = linkEndpointId(l.target as string | RFGNode);
 
@@ -186,7 +378,7 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
       filteredNodes = filteredNodes.filter(n => neighbors.has(n.id));
     } else if (filter === 'orphan') {
       const connectedNodeIds = new Set<string>();
-      data.links.forEach(l => {
+      baseGraph.links.forEach(l => {
         connectedNodeIds.add(linkEndpointId(l.source as string | RFGNode));
         connectedNodeIds.add(linkEndpointId(l.target as string | RFGNode));
       });
@@ -205,13 +397,13 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
     }
     
     const nodeIds = new Set(filteredNodes.map(n => n.id));
-    const filteredLinks = data.links.filter(l =>
+    const filteredLinks = baseGraph.links.filter(l =>
       nodeIds.has(linkEndpointId(l.source as string | RFGNode)) &&
       nodeIds.has(linkEndpointId(l.target as string | RFGNode))
     );
 
     return { nodes: filteredNodes, links: filteredLinks };
-  }, [getGraphData, filter, debouncedSearchQuery, focusMode, selectedNode]);
+  }, [baseGraph, filter, debouncedSearchQuery, focusMode, selectedNode]);
 
   // Stop simulation after 3 seconds to save battery
   useEffect(() => {
@@ -472,6 +664,7 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
   const handleNodeClick = useCallback((node: RFGNode | RiskNode) => {
     const n = node as RFGNode & { z?: number };
     setSelectedNode(n as RiskNode);
+    setPendingConfirmActionId(null);
     if (is3D && graph3DRef.current) {
       // Aim at node from outside it
       const distance = 100;
@@ -530,6 +723,70 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
     // node coordinates each tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlledSelectedId, graphData.nodes.length, is3D]);
+
+  const callerRole = useMemo(
+    () => resolveContextualCallerRole(userRole, isAdmin),
+    [userRole, isAdmin],
+  );
+
+  const contextualActions = useMemo(() => {
+    if (!selectedNode) return [];
+    const kind = resolveContextualNodeKind(selectedNode);
+    if (!kind) return [];
+    return buildContextualActions(
+      {
+        nodeId: selectedNode.id,
+        kind,
+        metadata: selectedNode.metadata,
+        projectId: activeProjectId ?? selectedNode.projectId ?? '',
+        tenantId: typeof selectedNode.metadata?.tenantId === 'string' ? selectedNode.metadata.tenantId : '',
+      },
+      callerRole,
+    );
+  }, [selectedNode, activeProjectId, callerRole]);
+
+  const executeContextualAction = useCallback(
+    async (action: ContextualAction, node: RiskNode) => {
+      logger.debug('knowledge_graph_contextual_action', {
+        actionId: action.id,
+        category: action.category,
+        nodeId: node.id,
+      });
+
+      if (onContextualAction) {
+        onContextualAction(action, node);
+        setPendingConfirmActionId(null);
+        return;
+      }
+
+      if (action.id === 'control.mark_implemented') {
+        const implementedAt = new Date().toISOString();
+        const nextMetadata = { ...(node.metadata ?? {}), implemented: true, implementedAt };
+        if (updateNode) {
+          await updateNode(node.id, { metadata: nextMetadata });
+        }
+        setSelectedNode((prev) => (prev?.id === node.id ? { ...prev, metadata: nextMetadata } : prev));
+        setPendingConfirmActionId(null);
+        return;
+      }
+
+      setPendingConfirmActionId(null);
+      if (action.href) {
+        window.location.assign(action.href);
+      } else if (action.id === 'worker.view_profile') {
+        window.location.assign('/curriculum');
+      }
+    },
+    [onContextualAction, updateNode],
+  );
+
+  const activeEdgeTypes = useMemo(() => {
+    const present = new Set<EdgeType>();
+    for (const link of baseGraph.links) {
+      if (link.type) present.add(link.type);
+    }
+    return Array.from(present);
+  }, [baseGraph.links]);
 
   if (loading) {
     return (
@@ -639,7 +896,17 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
           nodeRelSize={6}
           linkDirectionalParticles={2}
           linkDirectionalParticleSpeed={0.005}
-          linkColor={() => 'rgba(255, 255, 255, 0.1)'}
+          linkWidth={(l) => ((l as KnowledgeGraphLink).type ? 2 : 1)}
+          linkColor={(l) => {
+            const t = (l as KnowledgeGraphLink).type;
+            return t ? (KNOWLEDGE_GRAPH_EDGE_STYLE[t]?.color ?? OTHER_TYPED_EDGE_COLOR) : UNTYPED_LINK_COLOR;
+          }}
+          linkDirectionalArrowLength={(l) => ((l as KnowledgeGraphLink).type ? 5 : 0)}
+          linkDirectionalArrowRelPos={1}
+          linkLabel={(l) => {
+            const t = (l as KnowledgeGraphLink).type;
+            return t ? (KNOWLEDGE_GRAPH_EDGE_STYLE[t]?.label ?? t) : '';
+          }}
           onNodeClick={handleNodeClick as unknown as (node: unknown, event: MouseEvent) => void}
           backgroundColor={isZenMode ? '#000000' : '#09090b'}
           nodeThreeObject={((node: RFGNode) => {
@@ -718,7 +985,17 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
           nodeRelSize={6}
           linkDirectionalParticles={2}
           linkDirectionalParticleSpeed={0.005}
-          linkColor={() => 'rgba(255, 255, 255, 0.1)'}
+          linkWidth={(l) => ((l as KnowledgeGraphLink).type ? 2 : 1)}
+          linkColor={(l) => {
+            const t = (l as KnowledgeGraphLink).type;
+            return t ? (KNOWLEDGE_GRAPH_EDGE_STYLE[t]?.color ?? OTHER_TYPED_EDGE_COLOR) : UNTYPED_LINK_COLOR;
+          }}
+          linkDirectionalArrowLength={(l) => ((l as KnowledgeGraphLink).type ? 5 : 0)}
+          linkDirectionalArrowRelPos={1}
+          linkLabel={(l) => {
+            const t = (l as KnowledgeGraphLink).type;
+            return t ? (KNOWLEDGE_GRAPH_EDGE_STYLE[t]?.label ?? t) : '';
+          }}
           onNodeClick={handleNodeClick}
           // Sprint 29 Bucket BB H22 — frustum culling input. We only
           // care about the result above VIRTUALIZATION_THRESHOLD;
@@ -949,6 +1226,75 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
                         {tag}
                       </span>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {contextualActions.length > 0 && (
+                <div className="space-y-2.5 pt-4 border-t border-zinc-200 dark:border-white/5" data-testid="contextual-actions-section">
+                  <h4 className="text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-zinc-500">
+                    Acciones Contextuales
+                  </h4>
+                  <div className="flex flex-col gap-2">
+                    {contextualActions.map((action) => {
+                      const ActionIcon = CONTEXTUAL_ICON_MAP[action.icon] ?? ExternalLink;
+                      const isConfirming = pendingConfirmActionId === action.id;
+                      const button = (
+                        <button
+                          key={action.id}
+                          type="button"
+                          onClick={() => {
+                            if (action.requiresConfirm && !isConfirming) {
+                              setPendingConfirmActionId(action.id);
+                              return;
+                            }
+                            void executeContextualAction(action, selectedNode);
+                          }}
+                          className={`w-full py-2.5 px-3.5 rounded-xl text-[9px] sm:text-[10px] font-black uppercase tracking-widest transition-all active:scale-95 flex items-center justify-between gap-2 ${ACTION_CATEGORY_STYLE[action.category]}`}
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <ActionIcon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{action.label}</span>
+                          </span>
+                          {action.requiresConfirm && !isConfirming && (
+                            <span className="text-[8px] opacity-75 shrink-0">Confirmar</span>
+                          )}
+                        </button>
+                      );
+
+                      return (
+                        <div key={action.id} className="space-y-1.5">
+                          {action.tooltip ? (
+                            <Tooltip content={action.tooltip}>{button}</Tooltip>
+                          ) : (
+                            button
+                          )}
+                          {isConfirming && (
+                            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                              <span className="text-[9px] font-bold text-amber-700 dark:text-amber-300">
+                                ¿Confirmar acción?
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void executeContextualAction(action, selectedNode)}
+                                  className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-[9px] font-black uppercase tracking-wider"
+                                >
+                                  Sí, confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingConfirmActionId(null)}
+                                  className="px-2 py-1 rounded-lg bg-zinc-200 dark:bg-white/10 text-zinc-700 dark:text-zinc-300 text-[9px] font-bold uppercase tracking-wider"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1187,6 +1533,22 @@ export function KnowledgeGraph({ controlledSelectedId, layoutClient: suppliedLay
             </div>
           ))}
         </div>
+        {activeEdgeTypes.length > 0 && (
+          <div className="pt-2 mt-2 border-t border-zinc-200 dark:border-white/10 space-y-1.5" data-testid="typed-edge-legend">
+            <h4 className="text-[8px] font-black uppercase tracking-widest text-zinc-500">Relaciones</h4>
+            <div className="flex flex-col gap-1.5">
+              {activeEdgeTypes.map((type) => (
+                <div key={type} className="flex items-center gap-2">
+                  <div className="w-4 h-0.5 rounded" style={{ backgroundColor: KNOWLEDGE_GRAPH_EDGE_STYLE[type].color }} />
+                  <span className="text-[9px] font-bold text-zinc-600 dark:text-zinc-400 uppercase tracking-widest">
+                    {KNOWLEDGE_GRAPH_EDGE_STYLE[type].label}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="text-[8px] font-bold text-zinc-400 dark:text-zinc-500">La flecha indica el sentido</p>
+          </div>
+        )}
       </div>
     </div>
   );

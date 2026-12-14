@@ -272,7 +272,21 @@
     "block_innovacion": "Innovación",
     "block_administracion": "Administración",
     "search_placeholder": "¿Qué necesitas?",
-    "cargo_cog": "Carga y Estiba"
+    "cargo_cog": "Carga y Estiba",
+    "visitors": "Control de Visitas",
+    "critical_roles": "Roles Críticos",
+    "deduplication": "Deduplicación de Registros",
+    "ceal_sm": "CEAL-SM / SUSESO",
+    "ceal_sm_responder": "Cuestionario CEAL-SM",
+    "return_to_work": "Reintegro Laboral",
+    "retaliation_protection": "Protección contra Represalias",
+    "privacy_shield": "Escudo de Privacidad",
+    "hazmat_inventory": "Inventario HAZMAT",
+    "contingency_simulation": "Simulación de Contingencias",
+    "skill_gap": "Brechas de Competencias",
+    "import_data": "Importar Datos",
+    "accessibility": "Modos Accesibles",
+    "pricing_simulator": "Simulador de Facturación"
   },
   "auth": {
     "login": "Iniciar Sesión",
@@ -5705,5 +5719,11 @@
   "siteMap": {
     "title": "Mapa del sitio",
     "subtitle": "Inteligencia operativa"
+  }
+,
+  "inbox": {
+    "page": {
+      "action_not_recorded": "El Inbox no registra esta acción. Te llevamos a la pantalla donde sí se registra; la obligación sigue pendiente hasta que la completes allí."
+    }
   }
 }

@@ -108,4 +108,4 @@ Ninguna funcionalidad crítica de vida o muerte (evacuación, SOS, alertas clim�
 
 ---
 
-<sub>Última regeneración automática: 2026-08-03 · comando: `npm run pricing:doc` · fuente: `src/services/pricing/tiers.ts`</sub>
+<sub>Última regeneración automática: 2026-12-14 · comando: `npm run pricing:doc` · fuente: `src/services/pricing/tiers.ts`</sub>
