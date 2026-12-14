@@ -83,14 +83,14 @@ export function describeGeneralCallOutcome(error: unknown): GeneralCallOutcome {
  * Ticket "formatTime produce 'Hace -N min' con relojes descalibrados".
  *
  * A field tablet with a skewed clock produced a negative delta and the UI
- * rendered "Hace -3 min". The delta is clamped at zero and a future timestamp
- * is reported as "ahora" rather than as a negative age.
+ * rendered "Hace -3 min". The delta is clamped at zero, exactly as the
+ * ticket's plan specifies (`Math.max(0, ...)`), so a future timestamp reads
+ * as "Hace menos de 1 min" instead of a negative age.
  */
 export function formatElapsed(ts: number, nowMs: number = Date.now()): string {
   if (!Number.isFinite(ts)) return 'Hora desconocida';
-  const diff = Math.floor((nowMs - ts) / 60000);
-  if (diff < 0) return 'Ahora';
-  if (diff === 0) return 'Hace menos de 1 min';
+  const diff = Math.max(0, Math.floor((nowMs - ts) / 60000));
+  if (diff < 1) return 'Hace menos de 1 min';
   if (diff === 1) return 'Hace 1 min';
   return `Hace ${diff} min`;
 }

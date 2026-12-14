@@ -65,6 +65,8 @@ const TONE_CLASS: Record<Tone, string> = {
  *  SAME 365-day year as `emergencyBrigadeService` — the UI and the coverage rule
  *  can no longer disagree about whether a capability is still valid. */
 
+const PEER_FRESHNESS_MS = 5 * 60_000;
+
 export function EmergencySquadManager() {
   const { user } = useFirebase();
   const { selectedProject } = useProject();
@@ -180,7 +182,6 @@ export function EmergencySquadManager() {
 
   // Ticket "Companeros BLE sin filtro de antiguedad (falsa presencia 'en
   // rango')": a peer seen hours ago is not a colleague within range.
-  const PEER_FRESHNESS_MS = 5 * 60_000;
   const freshPeers = useMemo(
     () => filterFreshPeers(peerBreadcrumbs, PEER_FRESHNESS_MS),
     [peerBreadcrumbs],

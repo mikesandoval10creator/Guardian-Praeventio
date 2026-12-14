@@ -73,7 +73,9 @@ describe('emergencySquad — general call reports its outcome', () => {
 
 describe('emergencySquad — elapsed time with a skewed clock', () => {
   it('never renders a negative age', () => {
-    expect(formatElapsed(NOW + 3 * 60_000, NOW)).toBe('Ahora');
+    const rendered = formatElapsed(NOW + 3 * 60_000, NOW);
+    expect(rendered).toBe('Hace menos de 1 min');
+    expect(rendered).not.toContain('-');
   });
 
   it('renders the sub-minute case', () => {
