@@ -231,7 +231,7 @@ router.post(
 const authorizeSchema = z.object({
   taskKind: z.string().min(1).max(200),
   toLevel: z.enum(['observer', 'supervised', 'autonomous']),
-  signedByUid: z.string().min(1).max(120),
+  signedByUid: z.string().min(1).max(120).optional(),
   evidence: z.string().min(1).max(2000),
 });
 
@@ -269,9 +269,13 @@ router.post(
           return { kind: 'not_found' };
         }
         const apprentice = snap.data() as StoredApprentice;
-        // Server-trusted: mentorUid debe coincidir con signedByUid claimed
-        // (anti-impersonation — el mentor está registrado en el aprendiz).
-        if (apprentice.mentorUid !== body.signedByUid) {
+        // Server-trusted (P17): authenticated caller MUST be the assigned mentor,
+        // and any claimed signedByUid must match callerUid. Never trust body
+        // identity over req.user.uid.
+        if (
+          apprentice.mentorUid !== callerUid ||
+          (body.signedByUid && body.signedByUid !== callerUid)
+        ) {
           return { kind: 'signer_mismatch' };
         }
         const now = new Date().toISOString();
@@ -310,7 +314,7 @@ router.post(
           id: authId,
           taskKind: body.taskKind,
           toLevel: body.toLevel,
-          signedByUid: body.signedByUid,
+          signedByUid: callerUid,
           evidence: body.evidence,
           recordedBy: callerUid,
           recordedAt: now,
