@@ -57,6 +57,8 @@ import {
   type ZoneEntryCheckInput,
   type ZoneEntryResult,
 } from '../../services/zones/restrictedZonesEngine.js';
+import { WorkPermitAdapter } from '../../services/workPermits/workPermitFirestoreAdapter.js';
+import { deriveStatus } from '../../services/workPermits/workPermitEngine.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
 
@@ -401,16 +403,35 @@ router.post(
     }
 
     // Server-side re-evaluation (if both snapshots provided).
+    // Re-verify active work permits owned by `body.workerUid` server-side so
+    // a client cannot claim another worker's permit in `workerSnapshot`.
     let serverEvaluation: ZoneEntryResult | null = null;
+    let permitVerification: 'server_verified' | 'unverified_client_snapshot' =
+      'unverified_client_snapshot';
     if (body.zoneSnapshot && body.workerSnapshot) {
       try {
+        const evalNow = new Date();
+        const permitAdapter = new WorkPermitAdapter({
+          db: getFirestore() as any,
+          tenantId,
+          projectId: body.projectId,
+        });
+        const ownActivePermits = (
+          await permitAdapter.listForWorker(body.workerUid, 'active')
+        ).filter(
+          (p) => p.workerUid === body.workerUid && deriveStatus(p, evalNow) === 'active',
+        );
+        const verifiedActivePermitKinds = Array.from(
+          new Set(ownActivePermits.map((p) => p.kind as string)),
+        );
+        permitVerification = 'server_verified';
         serverEvaluation = checkZoneEntry({
           workerUid: body.workerUid,
           workerEppLabels: body.workerSnapshot.workerEppLabels,
           workerTrainings: body.workerSnapshot.workerTrainings,
-          workerActivePermitKinds: body.workerSnapshot.workerActivePermitKinds,
+          workerActivePermitKinds: verifiedActivePermitKinds,
           zone: body.zoneSnapshot,
-          now: new Date(),
+          now: evalNow,
         });
       } catch (recheckErr) {
         logger.warn?.('restrictedZones.entry.recheck_failed', recheckErr);
@@ -436,6 +457,7 @@ router.post(
         allowed: finalEvaluation.allowed,
         missing: finalEvaluation.missing,
         warnings: finalEvaluation.warnings,
+        permitVerification,
         clientEvaluation: body.evaluation,
         acknowledgedAt: body.acknowledgedAt ?? null,
         notes: body.notes ?? null,

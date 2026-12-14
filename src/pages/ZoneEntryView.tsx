@@ -83,11 +83,17 @@ export function ZoneEntryView() {
   const [gateInput, setGateInput] = useState<ZoneEntryCheckInput | null>(null);
   const [logState, setLogState] = useState<LogState>({ kind: 'idle' });
 
-  // REAL active permits for this worker on this project.
-  const permitsResp = useWorkPermits(projectId, { status: 'active' });
+  // REAL active permits for THIS authenticated worker on this project.
+  const permitsResp = useWorkPermits(projectId, {
+    status: 'active',
+    scope: 'mine',
+  });
   const activePermitKinds = useMemo(
-    () => (permitsResp.data?.permits ?? []).map((p) => p.kind as string),
-    [permitsResp.data],
+    () =>
+      (permitsResp.data?.permits ?? [])
+        .filter((p) => Boolean(workerUid) && p.workerUid === workerUid)
+        .map((p) => p.kind as string),
+    [permitsResp.data, workerUid],
   );
 
   useEffect(() => {
