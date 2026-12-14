@@ -112,6 +112,9 @@ const SUPPORTED_RISK_NODE_TYPES = new Set<string>([
   'microtraining-assigned',
   'microtraining-completed',
   'incident-investigation-closed',
+  'CLIMATE_RISK',
+  'venturi-warning',
+  'windload-warning',
 ]);
 
 const VALID_SEVERITIES = new Set<RiskNodeSeverity>([
@@ -289,6 +292,9 @@ const BERNOULLI_TYPE_TO_NODE_TYPE: Record<string, string> = {
   // matching what the old client-side `addNode({ type: NodeType.INCIDENT })`
   // wrote, instead of the generic 'Riesgo' fallback.
   'incident-reported': 'Incidente',
+  'CLIMATE_RISK': 'Riesgo',
+  'venturi-warning': 'Riesgo',
+  'windload-warning': 'Riesgo',
 };
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
