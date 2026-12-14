@@ -27,7 +27,7 @@ const h = vi.hoisted(() => ({
   },
   enrichNodeData: vi.fn(async (n: unknown) => n),
   generateEmbeddingsBatch: vi.fn(async (_t?: unknown) => [[] as number[]]),
-  connectGraphNodes: vi.fn(async (_from?: string, _to?: string, _project?: string) => {}),
+  connectGraphNodes: vi.fn(async (_from?: string, _to?: string, _project?: string, _type?: string) => {}),
   handleFirestoreError: vi.fn(),
 }));
 
@@ -68,7 +68,10 @@ vi.mock('../services/geminiService', () => ({
 }));
 
 vi.mock('../services/zettelkasten/graphMutations', () => ({
-  connectGraphNodes: (from: string, to: string, project: string) => h.connectGraphNodes(from, to, project),
+  connectGraphNodes: (from: string, to: string, project: string, type?: string) =>
+    type === undefined
+      ? h.connectGraphNodes(from, to, project)
+      : h.connectGraphNodes(from, to, project, type),
 }));
 
 import { useRiskEngine } from './useRiskEngine';
@@ -235,6 +238,19 @@ describe('useRiskEngine — mutators (offline queue)', () => {
       await result.current.addConnection('a', 'b');
     });
     expect(h.connectGraphNodes).toHaveBeenCalledWith('a', 'b', 'p1');
+    expect(h.sync.enqueueUpdate).not.toHaveBeenCalled();
+  });
+
+  it('addConnection forwards optional EdgeType to connectGraphNodes', async () => {
+    const { result } = renderHook(() => useRiskEngine());
+    emitSnapshot([
+      docOf('a', { title: 'A', connections: [], tags: [], updatedAt: '2' }),
+      docOf('b', { title: 'B', connections: [], tags: [], updatedAt: '1' }),
+    ]);
+    await act(async () => {
+      await result.current.addConnection('a', 'b', 'mitigates');
+    });
+    expect(h.connectGraphNodes).toHaveBeenCalledWith('a', 'b', 'p1', 'mitigates');
     expect(h.sync.enqueueUpdate).not.toHaveBeenCalled();
   });
 
