@@ -10,6 +10,7 @@ import { useProject } from '../contexts/ProjectContext';
 import { logger } from '../utils/logger';
 import { connectGraphNodes } from '../services/zettelkasten/graphMutations';
 import { isNodeActiveForCalculations } from '../services/knowledge/ingestionReview';
+import type { EdgeType } from '../services/zettelkasten/edges';
 
 export const useRiskEngine = () => {
   const [fetchedNodes, setFetchedNodes] = useState<RiskNode[]>([]);
@@ -241,7 +242,7 @@ export const useRiskEngine = () => {
     }
   }, [user, selectedProject]);
 
-  const addConnection = useCallback(async (id1: string, id2: string) => {
+  const addConnection = useCallback(async (id1: string, id2: string, type?: EdgeType) => {
     if (!user) return;
     
     const node1 = nodes.find(n => n.id === id1);
@@ -254,7 +255,11 @@ export const useRiskEngine = () => {
       // Keep every graph mutation on the canonical Zettelkasten writer.
       // The server preserves the legacy untyped connection projection while
       // preventing this hook from bypassing zettelkasten_edges.
-      await connectGraphNodes(id1, id2, selectedProject.id);
+      if (type) {
+        await connectGraphNodes(id1, id2, selectedProject.id, type);
+      } else {
+        await connectGraphNodes(id1, id2, selectedProject.id);
+      }
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, 'nodes');
     }
