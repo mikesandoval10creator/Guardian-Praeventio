@@ -272,7 +272,21 @@
     "block_innovacion": "Innovation",
     "block_administracion": "Administration",
     "search_placeholder": "What do you need?",
-    "cargo_cog": "Cargo & Stowage"
+    "cargo_cog": "Cargo & Stowage",
+    "visitors": "Visitor Control",
+    "critical_roles": "Critical Roles",
+    "deduplication": "Record Deduplication",
+    "ceal_sm": "CEAL-SM / SUSESO",
+    "ceal_sm_responder": "CEAL-SM Questionnaire",
+    "return_to_work": "Return to Work",
+    "retaliation_protection": "Retaliation Protection",
+    "privacy_shield": "Privacy Shield",
+    "hazmat_inventory": "HAZMAT Inventory",
+    "contingency_simulation": "Contingency Simulation",
+    "skill_gap": "Skill Gaps",
+    "import_data": "Import Data",
+    "accessibility": "Accessibility Modes",
+    "pricing_simulator": "Billing Simulator"
   },
   "auth": {
     "login": "Sign In",
