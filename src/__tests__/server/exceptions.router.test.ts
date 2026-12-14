@@ -20,7 +20,8 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
   verifyAuth: (req: Request, res: Response, next: NextFunction) => {
     const uid = req.header('x-test-uid');
     if (!uid) return void res.status(401).json({ error: 'unauthorized' });
-    (req as Request & { user: Record<string, unknown> }).user = { uid };
+    const role = req.header('x-test-no-role') ? undefined : (req.header('x-test-role') ?? 'supervisor');
+    (req as Request & { user: Record<string, unknown> }).user = role ? { uid, role } : { uid };
     next();
   },
 }));
@@ -137,9 +138,40 @@ describe('POST /:projectId/exceptions/create', () => {
     expect(record.domain).toBe('epp_expired');
     // Server forces approvedByUid to callerUid, ignoring any client value
     expect(record.approvedByUid).toBe(MEMBER_UID);
+    expect(record.approvedByRole).toBe('supervisor');
     expect(record.status).toBe('active');
     expect(record.approvedAt).toBeDefined();
     expect(record.validUntil).toBeDefined();
+  });
+
+  it('403 when caller token has no role claim', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', MEMBER_UID)
+      .set('x-test-no-role', '1')
+      .send(validCreateBody);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('missing_role_claim');
+  });
+
+  it('200 uses verified token role (including director_obra) and ignores body approvedByRole', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', MEMBER_UID)
+      .set('x-test-role', 'director_obra')
+      .send({ ...validCreateBody, approvedByRole: 'admin' });
+    expect(res.status).toBe(200);
+    expect(res.body.record.approvedByRole).toBe('director_obra');
+  });
+
+  it('400 ROLE_NOT_ALLOWED when verified token role is not a supervisor or admin role', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', MEMBER_UID)
+      .set('x-test-role', 'worker')
+      .send(validCreateBody);
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('ROLE_NOT_ALLOWED');
   });
 
   it('400 when engine throws ExceptionValidationError (reason too short)', async () => {

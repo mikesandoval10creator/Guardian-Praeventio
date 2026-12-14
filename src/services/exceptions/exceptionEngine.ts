@@ -19,6 +19,8 @@
 //
 // API puro: el caller persiste.
 
+import { ADMIN_ROLES, SUPERVISOR_ROLES } from '../../types/roles.js';
+
 // ────────────────────────────────────────────────────────────────────────
 // Public types
 // ────────────────────────────────────────────────────────────────────────
@@ -120,8 +122,9 @@ export function createException(input: CreateExceptionInput): ExceptionRecord {
       `durationHours must be between 1 and ${MAX_DURATION_HOURS}`,
     );
   }
-  // Approver must have a recognised role.
-  const recognisedRoles = ['supervisor', 'prevencionista', 'gerente', 'admin'];
+  // Approver must have a recognised supervisor or admin role (aligned with
+  // src/types/roles.ts and firestore.rules isSupervisor / isAdmin).
+  const recognisedRoles: readonly string[] = [...SUPERVISOR_ROLES, ...ADMIN_ROLES];
   if (!recognisedRoles.includes(input.approvedByRole)) {
     throw new ExceptionValidationError(
       'ROLE_NOT_ALLOWED',
