@@ -268,37 +268,37 @@ describe('projectScopedStores firestore.rules', () => {
     it('member can create with their own approvedByUid', async () => {
       const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
       await assertSucceeds(
-        setDoc(ref(db, 'exceptions', 'ex-s1'), { approvedByUid: MEMBER, status: 'open' }),
+        setDoc(ref(db, 'exceptions', 'ex-s1'), { approvedByUid: MEMBER, approvedByRole: 'worker', status: 'open' }),
       );
     });
     it('non-member cannot create', async () => {
       const db = requireEnv().authenticatedContext(NON_MEMBER, verifiedToken('worker')).firestore();
       await assertFails(
-        setDoc(ref(db, 'exceptions', 'ex-s2'), { approvedByUid: NON_MEMBER, status: 'open' }),
+        setDoc(ref(db, 'exceptions', 'ex-s2'), { approvedByUid: NON_MEMBER, approvedByRole: 'worker', status: 'open' }),
       );
     });
     it('member can update keeping approvedByUid unchanged', async () => {
-      await seed('exceptions', 'ex-s3', { approvedByUid: MEMBER, status: 'open' });
+      await seed('exceptions', 'ex-s3', { approvedByUid: MEMBER, approvedByRole: 'worker', status: 'open' });
       const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
       await assertSucceeds(
-        setDoc(ref(db, 'exceptions', 'ex-s3'), { approvedByUid: MEMBER, status: 'closed' }),
+        setDoc(ref(db, 'exceptions', 'ex-s3'), { approvedByUid: MEMBER, approvedByRole: 'worker', status: 'closed' }),
       );
     });
     it('member cannot spoof approvedByUid on create', async () => {
       const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
       await assertFails(
-        setDoc(ref(db, 'exceptions', 'ex-s4'), { approvedByUid: OTHER_MEMBER, status: 'open' }),
+        setDoc(ref(db, 'exceptions', 'ex-s4'), { approvedByUid: OTHER_MEMBER, approvedByRole: 'worker', status: 'open' }),
       );
     });
     it('member cannot change approvedByUid on update (immutable)', async () => {
-      await seed('exceptions', 'ex-s5', { approvedByUid: MEMBER, status: 'open' });
+      await seed('exceptions', 'ex-s5', { approvedByUid: MEMBER, approvedByRole: 'worker', status: 'open' });
       const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
       await assertFails(
-        setDoc(ref(db, 'exceptions', 'ex-s5'), { approvedByUid: OTHER_MEMBER, status: 'open' }),
+        setDoc(ref(db, 'exceptions', 'ex-s5'), { approvedByUid: OTHER_MEMBER, approvedByRole: 'worker', status: 'open' }),
       );
     });
     it('worker CANNOT delete; admin can (delete rule: isAdmin || isSupervisor)', async () => {
-      await seed('exceptions', 'ex-s6', { approvedByUid: MEMBER, status: 'open' });
+      await seed('exceptions', 'ex-s6', { approvedByUid: MEMBER, approvedByRole: 'worker', status: 'open' });
       const memberDb = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
       await assertFails(deleteDoc(ref(memberDb, 'exceptions', 'ex-s6')));
       const adminDb = requireEnv().authenticatedContext(ADMIN, verifiedToken('admin')).firestore();
