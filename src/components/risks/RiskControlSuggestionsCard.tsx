@@ -71,6 +71,7 @@ export function RiskControlSuggestionsCard({
   const [loading, setLoading] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const autoSelectedProjectRef = useRef<string | null>(null);
 
   const industryPrefix = useMemo(() => resolveIndustryPrefix(industry), [industry]);
 
@@ -151,22 +152,29 @@ export function RiskControlSuggestionsCard({
     };
   }, []);
 
-  // Auto-select the first project risk node when available and nothing has been queried yet.
+  // Reset state and abort any in-flight request whenever projectId changes.
   useEffect(() => {
-    if (!projectId) {
-      setSelectedRiskId('');
-      setRiskTypeInput('');
-      setSuggestions(null);
-      setErrorCode(null);
-      return;
-    }
-    if (riskNodes.length > 0 && !selectedRiskId && !riskTypeInput) {
+    controllerRef.current?.abort();
+    autoSelectedProjectRef.current = null;
+    setSelectedRiskId('');
+    setRiskTypeInput('');
+    setSuggestions(null);
+    setErrorCode(null);
+    setLoading(false);
+  }, [projectId]);
+
+  // Auto-select the first project risk node once per project when available.
+  useEffect(() => {
+    if (!projectId) return;
+    if (autoSelectedProjectRef.current === projectId) return;
+    if (riskNodes.length > 0) {
+      autoSelectedProjectRef.current = projectId;
       const first = riskNodes[0];
       setSelectedRiskId(first.id);
       setRiskTypeInput(first.title);
       void fetchSuggestions(first.title, first.id);
     }
-  }, [projectId, riskNodes, selectedRiskId, riskTypeInput, fetchSuggestions]);
+  }, [projectId, riskNodes, fetchSuggestions]);
 
   const handleSelectNode = (node: RiskNode) => {
     setSelectedRiskId(node.id);

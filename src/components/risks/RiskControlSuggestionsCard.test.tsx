@@ -183,4 +183,99 @@ describe('RiskControlSuggestionsCard', () => {
 
     expect(await screen.findByTestId('risk-suggestion-empty')).toBeInTheDocument();
   });
+
+  it('resets state, aborts in-flight fetch, and auto-queries new project when switching projectId', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          advisory: true,
+          suggestions: [
+            {
+              fromNodeId: 'risk-1',
+              toNodeRef: { kind: 'EPP', label: 'Arnés seguridad' },
+              type: 'requires',
+              rationale: 'Trabajo en altura — DS 594',
+            },
+          ],
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          advisory: true,
+          suggestions: [
+            {
+              fromNodeId: 'risk-2',
+              toNodeRef: { kind: 'EPP', label: 'Protec. auditivo' },
+              type: 'requires',
+              rationale: 'Exposición a ruido — DS 594',
+            },
+          ],
+        }),
+      });
+
+    const { rerender } = render(
+      <RiskControlSuggestionsCard
+        projectId="proj-1"
+        industry="GP-CONS-RES"
+        riskNodes={[makeRiskNode({ id: 'risk-1', title: 'Trabajo en altura', projectId: 'proj-1' })]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('risk-suggestion-epp-list')).toHaveTextContent('Arnés seguridad');
+    });
+
+    rerender(
+      <RiskControlSuggestionsCard
+        projectId="proj-2"
+        industry="GP-MIN-MET"
+        riskNodes={[makeRiskNode({ id: 'risk-2', title: 'Exposición a ruido', projectId: 'proj-2' })]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('risk-suggestion-epp-list')).toHaveTextContent('Protec. auditivo');
+    });
+
+    expect(screen.getByTestId('risk-suggestion-epp-list')).not.toHaveTextContent('Arnés seguridad');
+    expect((screen.getByTestId('risk-suggestion-input') as HTMLInputElement).value).toBe(
+      'Exposición a ruido',
+    );
+  });
+
+  it('does not overwrite cleared input or re-fetch when user clears custom query', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        advisory: true,
+        suggestions: [
+          {
+            fromNodeId: 'risk-1',
+            toNodeRef: { kind: 'EPP', label: 'Arnés seguridad' },
+            type: 'requires',
+            rationale: 'Trabajo en altura — DS 594',
+          },
+        ],
+      }),
+    });
+
+    render(
+      <RiskControlSuggestionsCard
+        projectId="proj-1"
+        riskNodes={[makeRiskNode({ id: 'risk-1', title: 'Trabajo en altura' })]}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('risk-suggestion-results')).toBeInTheDocument();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const input = screen.getByTestId('risk-suggestion-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
