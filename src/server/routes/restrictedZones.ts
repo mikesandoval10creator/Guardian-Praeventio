@@ -57,7 +57,10 @@ import {
   type ZoneEntryCheckInput,
   type ZoneEntryResult,
 } from '../../services/zones/restrictedZonesEngine.js';
-import { WorkPermitAdapter } from '../../services/workPermits/workPermitFirestoreAdapter.js';
+import {
+  WorkPermitAdapter,
+  type WorkPermitFirestoreDb,
+} from '../../services/workPermits/workPermitFirestoreAdapter.js';
 import { deriveStatus } from '../../services/workPermits/workPermitEngine.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
@@ -412,7 +415,7 @@ router.post(
       try {
         const evalNow = new Date();
         const permitAdapter = new WorkPermitAdapter({
-          db: getFirestore() as any,
+          db: getFirestore() as unknown as WorkPermitFirestoreDb,
           tenantId,
           projectId: body.projectId,
         });
