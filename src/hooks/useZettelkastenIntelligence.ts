@@ -23,6 +23,139 @@ export interface OrphanNotification {
   severity: 'high' | 'medium';
 }
 
+export interface BuildKnowledgeGraphSnapshotInput {
+  fetchedNodes: ReadonlyArray<RiskNode>;
+  workers: ReadonlyArray<Worker>;
+  trainings: ReadonlyArray<TrainingSession>;
+  selectedProject: {
+    id: string;
+    name: string;
+    description?: string;
+    industry?: string;
+  } | null;
+}
+
+/**
+ * Pure helper: maps Firestore project/worker/training/node records into the
+ * `KnowledgeGraphSnapshot` consumed by `detectAllSmartActions`, resolving
+ * graph node IDs (`Worker.nodeId`, `metadata.workerId`, `metadata.sourceRefId`)
+ * so proposed `create_edge` mutations target real existing nodes whenever present.
+ */
+export function buildKnowledgeGraphSnapshot({
+  fetchedNodes,
+  workers,
+  trainings,
+  selectedProject,
+}: BuildKnowledgeGraphSnapshotInput): KnowledgeGraphSnapshot {
+  const eppNodeIds = new Set(
+    fetchedNodes.filter(n => n.type === NodeType.EPP).map(n => n.id),
+  );
+  const trainingNodeById = new Map(
+    fetchedNodes.filter(n => n.type === NodeType.TRAINING).map(n => [n.id, n]),
+  );
+  const normativeNodeIds = new Set(
+    fetchedNodes.filter(n => n.type === NodeType.NORMATIVE).map(n => n.id),
+  );
+  const workerNodes = fetchedNodes.filter(n => n.type === NodeType.WORKER);
+  const projectNodes = fetchedNodes.filter(n => n.type === NodeType.PROJECT);
+
+  const workerGraphIdByDocId = new Map<string, string>();
+  for (const w of workers) {
+    const matched = workerNodes.find(
+      n =>
+        n.id === w.nodeId ||
+        n.id === w.id ||
+        n.metadata?.workerId === w.id ||
+        n.metadata?.sourceRefId === w.id,
+    );
+    workerGraphIdByDocId.set(w.id, matched?.id ?? w.id);
+  }
+
+  const matchedProjectNode = selectedProject
+    ? projectNodes.find(
+        n =>
+          n.id === selectedProject.id ||
+          n.metadata?.sourceRefId === selectedProject.id ||
+          n.metadata?.projectId === selectedProject.id,
+      ) ?? projectNodes[0]
+    : undefined;
+  const projectGraphId = matchedProjectNode?.id ?? selectedProject?.id;
+
+  const workerEppMap = new Map<string, string[]>();
+  const workerTrainingMap = new Map<string, string[]>();
+  const projectNormMap = new Map<string, string[]>();
+
+  const appendUnique = (map: Map<string, string[]>, key: string, values: string[]) => {
+    if (values.length === 0) return;
+    const existing = map.get(key) ?? [];
+    const additions = values.filter(v => !existing.includes(v));
+    if (additions.length > 0) {
+      map.set(key, [...existing, ...additions]);
+    }
+  };
+
+  for (const node of fetchedNodes) {
+    if (node.type === NodeType.WORKER) {
+      const eppConns = node.connections.filter(cid => eppNodeIds.has(cid));
+      appendUnique(workerEppMap, node.id, eppConns);
+
+      const trainingConns: string[] = [];
+      for (const cid of node.connections) {
+        const trainingNode = trainingNodeById.get(cid);
+        if (!trainingNode) continue;
+        trainingConns.push(cid);
+        const sourceRef = trainingNode.metadata?.sourceRefId;
+        if (typeof sourceRef === 'string' && sourceRef.trim().length > 0) {
+          trainingConns.push(sourceRef);
+        }
+      }
+      appendUnique(workerTrainingMap, node.id, trainingConns);
+    }
+    if (node.type === NodeType.PROJECT) {
+      const normConns = node.connections.filter(cid => normativeNodeIds.has(cid));
+      appendUnique(projectNormMap, node.id, normConns);
+      if (projectGraphId && node.id !== projectGraphId) {
+        appendUnique(projectNormMap, projectGraphId, normConns);
+      }
+    }
+  }
+
+  for (const t of trainings) {
+    for (const attendeeId of (t.attendees || [])) {
+      const targetId = workerGraphIdByDocId.get(attendeeId) ?? attendeeId;
+      appendUnique(workerTrainingMap, targetId, [t.id]);
+    }
+  }
+
+  for (const w of workers) {
+    if (w.eppIds && w.eppIds.length > 0) {
+      const targetId = workerGraphIdByDocId.get(w.id) ?? w.id;
+      appendUnique(workerEppMap, targetId, w.eppIds);
+    }
+  }
+
+  return {
+    workers: workers.map(w => ({
+      id: workerGraphIdByDocId.get(w.id) ?? w.id,
+      name: w.name,
+      cargo: w.role,
+      hireDate: w.joinedAt,
+    })),
+    projects:
+      selectedProject && projectGraphId
+        ? [{
+            id: projectGraphId,
+            name: selectedProject.name,
+            description: selectedProject.description,
+            industry: selectedProject.industry,
+          }]
+        : [],
+    workerEppConnections: workerEppMap,
+    workerTrainingConnections: workerTrainingMap,
+    projectNormatives: projectNormMap,
+  };
+}
+
 /**
  * Pure dedup: given the detected orphans and the relatedIds that ALREADY have a
  * notification (read ONCE per type, not per orphan), return only the
@@ -449,79 +582,20 @@ export function useZettelkastenIntelligence() {
 
         // --- Wire real legal detection engines (smartActions.ts + riskOrchestrator.ts) ---
         // Build KnowledgeGraphSnapshot from fetched data for detectAllSmartActions
-        const eppNodeIds = new Set(
-          fetchedNodes.filter(n => n.type === NodeType.EPP).map(n => n.id)
-        );
-        const trainingGraphNodeIds = new Set(
-          fetchedNodes.filter(n => n.type === NodeType.TRAINING).map(n => n.id)
-        );
-        const normativeNodeIds = new Set(
-          fetchedNodes.filter(n => n.type === NodeType.NORMATIVE).map(n => n.id)
-        );
-
-        const workerEppMap = new Map<string, string[]>();
-        const workerTrainingMap = new Map<string, string[]>();
-        const projectNormMap = new Map<string, string[]>();
-
-        // Build connection maps from graph edges
-        for (const node of fetchedNodes) {
-          if (node.type === NodeType.WORKER) {
-            const eppConns = node.connections.filter(cid => eppNodeIds.has(cid));
-            if (eppConns.length > 0) workerEppMap.set(node.id, eppConns);
-            const trainingConns = node.connections.filter(cid => trainingGraphNodeIds.has(cid));
-            if (trainingConns.length > 0) workerTrainingMap.set(node.id, trainingConns);
-          }
-          if (node.type === NodeType.PROJECT) {
-            const normConns = node.connections.filter(cid => normativeNodeIds.has(cid));
-            if (normConns.length > 0) projectNormMap.set(node.id, normConns);
-          }
-        }
-
-        // Enrich training connections from training attendees
-        for (const t of trainings) {
-          for (const attendeeId of (t.attendees || [])) {
-            const existing = workerTrainingMap.get(attendeeId) ?? [];
-            if (!existing.includes(t.id)) {
-              workerTrainingMap.set(attendeeId, [...existing, t.id]);
-            }
-          }
-        }
-
-        // Enrich EPP connections from worker eppIds field
-        for (const w of workers) {
-          if (w.eppIds && w.eppIds.length > 0) {
-            const existing = workerEppMap.get(w.id) ?? [];
-            const newIds = w.eppIds.filter(id => !existing.includes(id));
-            if (newIds.length > 0) {
-              workerEppMap.set(w.id, [...existing, ...newIds]);
-            }
-          }
-        }
-
-        const snapshot: KnowledgeGraphSnapshot = {
-          workers: workers.map(w => ({
-            id: w.id,
-            name: w.name,
-            cargo: w.role,
-            hireDate: w.joinedAt,
-          })),
-          projects: selectedProject
-            ? [{
-                id: selectedProject.id,
-                name: selectedProject.name,
-                description: selectedProject.description,
-                industry: selectedProject.industry,
-              }]
-            : [],
-          workerEppConnections: workerEppMap,
-          workerTrainingConnections: workerTrainingMap,
-          projectNormatives: projectNormMap,
-        };
+        const snapshot = buildKnowledgeGraphSnapshot({
+          fetchedNodes,
+          workers,
+          trainings,
+          selectedProject,
+        });
 
         const nowIso = new Date().toISOString();
         const legalSuggestions = detectAllSmartActions(snapshot, nowIso);
 
         // Run riskOrchestrator for each RISK node to detect EPP/training gaps
+        const eppNodeIds = new Set(
+          fetchedNodes.filter(n => n.type === NodeType.EPP).map(n => n.id)
+        );
         const riskNodes = fetchedNodes.filter(n => n.type === NodeType.RISK);
         for (const risk of riskNodes) {
           const edgeSuggestions = suggestEdgesForRisk({
@@ -532,9 +606,8 @@ export function useZettelkastenIntelligence() {
           const eppSuggestions = edgeSuggestions.filter(e => e.toNodeRef.kind === 'EPP');
           if (eppSuggestions.length > 0) {
             // Only suggest if this risk node has no EPP connections yet
-            const existingEpp = workerEppMap.get(risk.id) ?? [];
             const riskEppConns = risk.connections.filter(cid => eppNodeIds.has(cid));
-            if (existingEpp.length === 0 && riskEppConns.length === 0) {
+            if (riskEppConns.length === 0) {
               legalSuggestions.push({
                 id: `risk-epp-${risk.id}`,
                 kind: 'suggest-epp-for-worker',
