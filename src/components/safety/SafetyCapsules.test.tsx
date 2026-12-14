@@ -3,12 +3,16 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SafetyCapsules } from './SafetyCapsules';
 
-const auth = vi.hoisted(() => ({ user: { uid: 'worker-1', displayName: 'Trabajador' } }));
+const auth = vi.hoisted(() => ({ user: { uid: 'worker-1', displayName: 'Trabajador' }, projectId: 'proj-1' }));
 vi.mock('../../contexts/UniversalKnowledgeContext', () => {
   const nodes: never[] = [];
   return { useUniversalKnowledge: () => ({ nodes }) };
 });
-vi.mock('../../contexts/FirebaseContext', () => ({ useFirebase: () => auth }));
+vi.mock('../../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: auth.user }) }));
+vi.mock('../../contexts/ProjectContext', () => ({
+  useProject: () => ({ selectedProject: auth.projectId ? { id: auth.projectId, name: 'Faena' } : null }),
+}));
+vi.mock('../../lib/apiAuth', () => ({ apiAuthHeaders: async () => ({ Authorization: 'Bearer test-token' }) }));
 vi.mock('../../services/geminiService', () => ({
   generateSafetyCapsule: async () => ({ title: 'Pausa segura', content: 'Revisa el equipo.', keyTip: 'Atención', duration: '1 min' }),
 }));
@@ -63,4 +67,48 @@ it('stops playback and removes the prior capsule when the worker changes', async
   view.rerender(<SafetyCapsules />);
   expect(cancel).toHaveBeenCalledOnce();
   expect(screen.queryByText(/Revisa el equipo/)).not.toBeInTheDocument();
+});
+
+it('persists capsule completion server-side and recovers history after remount', async () => {
+  const saved: Array<{ id: string; title: string; content: string; keyTip: string; duration: string }> = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/safety-capsules/complete') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      const item = { id: 'sc_1', ...body, completedAt: '2026-12-14T20:00:00.000Z' };
+      saved.push(item);
+      return new Response(JSON.stringify({ capsule: item }), { status: 201 });
+    }
+    if (url.endsWith('/safety-capsules/history')) {
+      return new Response(JSON.stringify({ items: saved }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const { view } = await renderCapsule();
+  fireEvent.click(screen.getByRole('button', { name: 'Completar cápsula' }));
+  expect(await screen.findByText('Cápsula completada y registrada.')).toBeVisible();
+  expect(saved).toHaveLength(1);
+
+  view.unmount();
+
+  render(<SafetyCapsules />);
+  fireEvent.click(screen.getByRole('button', { name: 'Ver historial de cápsulas' }));
+  expect(await screen.findByText('Pausa segura')).toBeVisible();
+});
+
+it('shows error and retry button when capsule completion fails', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn()
+      .mockResolvedValueOnce(new Response('err', { status: 500 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ capsule: { id: 'sc_1', title: 'Pausa segura', content: 'Revisa el equipo.' } }), { status: 201 })),
+  );
+
+  await renderCapsule();
+  fireEvent.click(screen.getByRole('button', { name: 'Completar cápsula' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo registrar la finalización');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+  expect(await screen.findByText('Cápsula completada y registrada.')).toBeVisible();
 });
