@@ -13,6 +13,10 @@ import request from 'supertest';
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
   saveMock: vi.fn(async (..._args: unknown[]) => {}),
+  adoptMock: vi.fn(async (..._args: unknown[]) => ({
+    lesson: { id: 'lesson-1', adoptionCount: 1 },
+    alreadyAdopted: false,
+  }) as { lesson: { id: string; adoptionCount: number }; alreadyAdopted: boolean } | null),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -35,6 +39,7 @@ vi.mock('../../server/middleware/auditLog.js', () => ({ auditServerEvent: vi.fn(
 vi.mock('../../services/lessonsLearned/lessonsFirestoreAdapter.js', () => ({
   LessonsAdapter: class {
     save(...args: unknown[]) { return H.saveMock(...args); }
+    recordAdoption(...args: unknown[]) { return H.adoptMock(...args); }
     listTopAdopted() { return Promise.resolve([]); }
     listByScope() { return Promise.resolve([]); }
     listByRiskCategory() { return Promise.resolve([]); }
@@ -102,5 +107,35 @@ describe('POST /:projectId/lessons — adoptionCount is server-owned (B4)', () =
     expect(res.status).toBe(201);
     const saved = H.saveMock.mock.calls[0][0] as { adoptionCount: number };
     expect(saved.adoptionCount).toBe(0);
+  });
+});
+
+describe('POST /:projectId/lessons/:lessonId/adopt', () => {
+  it('401 without a token and 403 for non-members', async () => {
+    const unauth = await request(buildApp()).post(`${URL}/lesson-1/adopt`).send({});
+    expect(unauth.status).toBe(401);
+
+    const forbidden = await request(buildApp()).post(`${URL}/lesson-1/adopt`).set(as('outsider')).send({});
+    expect(forbidden.status).toBe(403);
+  });
+
+  it('200 records adoption with deterministic project_actor key and 404 when lesson missing', async () => {
+    H.adoptMock.mockResolvedValueOnce({
+      lesson: { id: 'lesson-1', adoptionCount: 1 },
+      alreadyAdopted: false,
+    });
+    const ok = await request(buildApp()).post(`${URL}/lesson-1/adopt`).set(as(CALLER)).send({});
+    expect(ok.status).toBe(200);
+    expect(ok.body.alreadyAdopted).toBe(false);
+    expect(H.adoptMock).toHaveBeenCalledWith(
+      'lesson-1',
+      `${PID}_${CALLER}`,
+      { projectId: PID, adoptedByUid: CALLER },
+    );
+
+    H.adoptMock.mockResolvedValueOnce(null);
+    const missing = await request(buildApp()).post(`${URL}/nope/adopt`).set(as(CALLER)).send({});
+    expect(missing.status).toBe(404);
+    expect(missing.body.error).toBe('lesson_not_found');
   });
 });

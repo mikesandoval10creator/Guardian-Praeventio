@@ -39,7 +39,7 @@ import { useTranslation } from 'react-i18next';
 import { BookOpen, WifiOff, Tag, Layers, Calendar, FileText } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { useLessons } from '../hooks/useLessonsLearned';
+import { useLessons, adoptLesson } from '../hooks/useLessonsLearned';
 import type { Lesson, LessonScope } from '../services/lessonsLearned/lessonsLibrary';
 import { LessonSuggestionsCard } from '../components/lessonsLearned/LessonSuggestionsCard';
 
@@ -152,10 +152,28 @@ export function LessonsLearned() {
   // hook lo dispara automáticamente cuando cambia el path. No
   // necesitamos invocar refetch() manualmente.
   const [riskCategoryFilter, setRiskCategoryFilter] = useState<string | undefined>(undefined);
-  const { data, loading, error } = useLessons(
+  const { data, loading, error, refetch } = useLessons(
     projectId,
     riskCategoryFilter ? { riskCategory: riskCategoryFilter } : {},
   );
+  const [adoptingId, setAdoptingId] = useState<string | null>(null);
+  const [adoptedIds, setAdoptedIds] = useState<Record<string, boolean>>({});
+  const [adoptError, setAdoptError] = useState<string | null>(null);
+
+  const handleAdopt = async (lessonId: string) => {
+    if (!projectId || adoptingId) return;
+    setAdoptingId(lessonId);
+    setAdoptError(null);
+    try {
+      await adoptLesson(projectId, lessonId);
+      setAdoptedIds((prev) => ({ ...prev, [lessonId]: true }));
+      refetch();
+    } catch (err) {
+      setAdoptError(err instanceof Error ? err.message : 'Error al registrar adopción');
+    } finally {
+      setAdoptingId(null);
+    }
+  };
   const rawLessons: Lesson[] = data?.lessons ?? [];
 
   // Codex P2 round 2 (PR #310): el endpoint `/lessons` es
@@ -430,12 +448,32 @@ export function LessonsLearned() {
                     })}
                   </span>
                 )}
-                <span className="ml-auto text-[10px] uppercase tracking-widest">
-                  {t('lessons.card.adoption', 'Adopciones: {{count}}', {
-                    count: lesson.adoptionCount,
-                  })}
-                </span>
+                <div className="ml-auto flex items-center gap-3">
+                  <span className="text-[10px] uppercase tracking-widest">
+                    {t('lessons.card.adoption', 'Adopciones: {{count}}', {
+                      count: lesson.adoptionCount,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleAdopt(lesson.id)}
+                    disabled={!isOnline || adoptingId === lesson.id || adoptedIds[lesson.id]}
+                    data-testid={`lesson-adopt-${lesson.id}`}
+                    className="rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-50 px-2.5 py-1 text-[11px] font-semibold text-amber-300 transition-colors"
+                  >
+                    {adoptedIds[lesson.id]
+                      ? t('lessons.card.adopted', 'Aplicada')
+                      : adoptingId === lesson.id
+                        ? t('lessons.card.adopting', 'Aplicando…')
+                        : t('lessons.card.adopt', 'Aplicar en proyecto')}
+                  </button>
+                </div>
               </div>
+              {adoptError && (
+                <p role="alert" className="text-xs text-rose-400">
+                  {adoptError}
+                </p>
+              )}
 
               {lesson.tags.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
