@@ -12,7 +12,20 @@ import type {
   OperationalChange,
   ChangeKind,
   ChangeImpact,
+  ChangeAcknowledgementSummary,
 } from './operationalChangeService';
+
+async function mocGet<T>(path: string): Promise<T> {
+  const res = await fetch(path, {
+    method: 'GET',
+    headers: { ...(await apiAuthHeaders()) },
+  });
+  if (!res.ok) {
+    const b = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+    throw new Error(b.message ?? b.error ?? `http_${res.status}`);
+  }
+  return (await res.json()) as T;
+}
 
 async function mocPost<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
@@ -41,6 +54,21 @@ export interface DeclareChangeApiInput {
 }
 
 const base = (projectId: string) => `/api/sprint-k/${projectId}/moc`;
+
+export function listChangesApi(
+  projectId: string,
+  opts?: { kind?: ChangeKind; limit?: number },
+): Promise<{
+  items: OperationalChange[];
+  summaries: ChangeAcknowledgementSummary[];
+  hasMore?: boolean;
+}> {
+  const qs = new URLSearchParams();
+  if (opts?.kind) qs.set('kind', opts.kind);
+  if (opts?.limit) qs.set('limit', String(opts.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return mocGet(`${base(projectId)}/list${suffix}`);
+}
 
 export function declareChangeApi(
   projectId: string,
