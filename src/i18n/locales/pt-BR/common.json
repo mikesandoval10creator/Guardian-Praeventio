@@ -1157,7 +1157,14 @@
     "stop_playback": "Parar áudio",
     "local_audio_unavailable": "Não há uma voz local disponível para reproduzir a cápsula. Você pode ler o conteúdo na tela.",
     "key_tip": "Dica-Chave do Guardião",
-    "view_history": "Ver histórico de cápsulas"
+    "view_history": "Ver histórico de cápsulas",
+    "complete": "Concluir cápsula",
+    "completed": "Cápsula concluída",
+    "completed_notice": "Cápsula concluída e registrada.",
+    "complete_error": "Não foi possível registrar a conclusão. Tente novamente.",
+    "history_loading": "Carregando histórico…",
+    "history_error": "Não foi possível carregar o histórico.",
+    "history_empty": "Ainda não há cápsulas concluídas neste projeto."
   },
   "module_groups": {
     "heading": "Módulos",

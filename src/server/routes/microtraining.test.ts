@@ -56,4 +56,24 @@ describe('microtrainingRouter (F.22 wire-up contract)', () => {
     );
     expect(layer).toBeDefined();
   });
+
+  it('registers POST /:projectId/safety-capsules/complete and GET /:projectId/safety-capsules/history', () => {
+    const layers = (microtrainingRouter as unknown as {
+      stack: Array<{ route?: { path: string; methods: Record<string, boolean> } }>;
+    }).stack;
+    expect(
+      layers.find(
+        (l) =>
+          l.route?.path === '/:projectId/safety-capsules/complete' &&
+          l.route?.methods.post === true,
+      ),
+    ).toBeDefined();
+    expect(
+      layers.find(
+        (l) =>
+          l.route?.path === '/:projectId/safety-capsules/history' &&
+          l.route?.methods.get === true,
+      ),
+    ).toBeDefined();
+  });
 });
