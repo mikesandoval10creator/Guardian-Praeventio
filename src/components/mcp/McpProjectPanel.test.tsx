@@ -8,7 +8,7 @@ import {McpProjectPanel} from './McpProjectPanel';
 import {APP_MCP_PROMPTS} from '../../services/mcp/appBridgeContract';
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers();auth.mockReset().mockResolvedValue('Bearer fixture');});
 const reply=(action:string,result:unknown,status=200)=>new Response(JSON.stringify({protocol:'mcp-sdk',mode:'internal-read-only',action,result,auditRecorded:true}),{status,headers:{'Content-Type':'application/json'}});
-const catalog={tools:[{name:'zk.listNodes'},{name:'zk.listEdges'},{name:'legal.searchNormative'}],prompts:APP_MCP_PROMPTS.map(name=>({name}))};
+const catalog={tools:[{name:'zk.listNodes'},{name:'zk.getNode'},{name:'zk.expandSubgraph'},{name:'zk.listEdges'},{name:'legal.searchNormative'}],prompts:APP_MCP_PROMPTS.map(name=>({name}))};
 const guided:Array<{name:typeof APP_MCP_PROMPTS[number];fields:Array<[string,string]>;args:unknown[]}>= [
  {name:'guardian.getChatResponse',fields:[['Mensaje para el chat','Consulta sintética'],['Nivel de detalle','2'],['Dominio de consulta','sst']],args:['Consulta sintética','',[],2,'sst']},
  {name:'guardian.getSafetyAdvice',fields:[['Temperatura medida (°C)','0'],['Índice UV medido','0']],args:[{temp:0,uv:0}]},
@@ -96,5 +96,24 @@ describe('application MCP panel',()=>{
  });
  it('requires a selected project and connectivity',()=>{
   const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);const view=render(<McpProjectPanel online/>);expect((screen.getByRole('button',{name:'Conectar MCP del proyecto'}) as HTMLButtonElement).disabled).toBe(true);view.rerender(<McpProjectPanel projectId="p1" online={false}/>);expect((screen.getByRole('button',{name:'Conectar MCP del proyecto'}) as HTMLButtonElement).disabled).toBe(true);expect(fetcher).not.toHaveBeenCalled();
+ });
+ it('supports inspecting a node and expanding its subgraph via MCP',async()=>{
+  const fetcher=vi.fn(async(_url:string,opts:RequestInit)=>{
+   const b=JSON.parse(opts.body as string);
+   if(b.action==='catalog')return reply('catalog',catalog);
+   if(b.action==='getRecord')return reply('getRecord',{id:'n1',title:'Inspection'});
+   return reply('expandSubgraph',{nodes:[{id:'n1'},{id:'n2'}]});
+  });
+  vi.stubGlobal('fetch',fetcher);
+  render(<McpProjectPanel projectId="p1" online/>);
+  fireEvent.click(screen.getByRole('button',{name:'Conectar MCP del proyecto'}));
+  await screen.findByText(/MCP listo/);
+  fireEvent.change(screen.getByLabelText('ID de nodo MCP'),{target:{value:'n1'}});
+  fireEvent.click(screen.getByRole('button',{name:'Ver nodo por MCP'}));
+  await waitFor(()=>expect((screen.getByLabelText('Resultado MCP') as HTMLTextAreaElement).value).toContain('Inspection'));
+  expect(fetcher).toHaveBeenLastCalledWith('/api/mcp/project',expect.objectContaining({body:JSON.stringify({projectId:'p1',action:'getRecord',nodeId:'n1'})}));
+  fireEvent.click(screen.getByRole('button',{name:'Expandir subgrafo por MCP'}));
+  await waitFor(()=>expect((screen.getByLabelText('Resultado MCP') as HTMLTextAreaElement).value).toContain('n2'));
+  expect(fetcher).toHaveBeenLastCalledWith('/api/mcp/project',expect.objectContaining({body:JSON.stringify({projectId:'p1',action:'expandSubgraph',nodeId:'n1',depth:1,maxNodes:15})}));
  });
 });
