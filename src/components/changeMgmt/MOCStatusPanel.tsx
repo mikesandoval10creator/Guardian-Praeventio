@@ -18,9 +18,10 @@ import {
   Users,
 } from 'lucide-react';
 import { OperationalChangeCard } from './OperationalChangeCard';
-import type {
-  OperationalChange,
-  ChangeAcknowledgementSummary,
+import {
+  isInLiveState,
+  type OperationalChange,
+  type ChangeAcknowledgementSummary,
 } from '../../services/changeMgmt/operationalChangeService';
 import { closeMoc, useMocList } from '../../hooks/useOperationalChange';
 import { humanErrorMessage } from '../../lib/humanError';
@@ -98,6 +99,7 @@ export function MOCStatusPanel({
 
   const items = data?.items ?? [];
   const summaries = data?.summaries ?? [];
+  const hasMore = Boolean((data as { hasMore?: boolean } | null)?.hasMore);
 
   if (items.length === 0) {
     return (
@@ -134,7 +136,7 @@ export function MOCStatusPanel({
             aria-hidden="true"
           />
           <h2 className="text-sm font-bold text-teal-900 dark:text-teal-100">
-            Cambios operacionales — cobertura global
+            Cambios operacionales — cobertura de registros mostrados
           </h2>
           <span
             className="ml-auto text-xl font-bold text-teal-900 dark:text-teal-100"
@@ -144,8 +146,8 @@ export function MOCStatusPanel({
           </span>
         </div>
         <p className="text-xs text-teal-800 dark:text-teal-200 mt-1">
-          {totalAcked}/{totalAffected} confirmaciones recibidas sobre{' '}
-          {items.length} cambios activos
+          {totalAcked}/{totalAffected} confirmaciones recibidas en{' '}
+          {items.length} cambios listados{hasMore ? ' (mostrando primeros 50)' : ''}
         </p>
       </header>
 
@@ -178,8 +180,12 @@ export function MOCStatusPanel({
               pendingWorkerUids: [],
             };
           const isExpanded = !!expanded[change.id];
+          const isClosed = Boolean(change.implementedAt);
           const canClose =
-            !change.revertedAt && summary.coveragePercent >= 100;
+            !change.revertedAt &&
+            !isClosed &&
+            isInLiveState(change) &&
+            summary.coveragePercent >= 100;
           const isClosing =
             closing?.mocId === change.id && closing?.busy === true;
 
@@ -225,7 +231,7 @@ export function MOCStatusPanel({
                     ) : (
                       <PackageCheck className="w-3 h-3" aria-hidden="true" />
                     )}
-                    {isClosing ? 'Cerrando…' : 'Cerrar MOC'}
+                    {isClosed ? 'Cerrado' : isClosing ? 'Cerrando…' : 'Cerrar MOC'}
                   </button>
                 </div>
 

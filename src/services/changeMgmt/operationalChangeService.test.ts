@@ -72,22 +72,29 @@ describe('declareChange', () => {
 });
 
 describe('acknowledgeChange', () => {
-  it('agrega ack al worker correcto', () => {
-    const c = declareChange(input());
+  it('agrega ack al worker correcto cuando está en estado live', () => {
+    const c = { ...declareChange(input()), status: 'in_effect' as const };
     const after = acknowledgeChange(c, 'w1', NOW.toISOString());
     expect(after.acknowledgments).toHaveLength(1);
     expect(after.acknowledgments[0].workerUid).toBe('w1');
   });
 
-  it('idempotente: ack 2 veces mantiene 1', () => {
+  it('rechaza ack cuando el cambio está en draft', () => {
     const c = declareChange(input());
+    expect(() => acknowledgeChange(c, 'w1', NOW.toISOString())).toThrow(
+      /CHANGE_NOT_LIVE/,
+    );
+  });
+
+  it('idempotente: ack 2 veces mantiene 1', () => {
+    const c = { ...declareChange(input()), status: 'in_effect' as const };
     const a1 = acknowledgeChange(c, 'w1', NOW.toISOString());
     const a2 = acknowledgeChange(a1, 'w1', '2026-05-13T00:00:00Z');
     expect(a2.acknowledgments).toHaveLength(1);
   });
 
   it('rechaza ack de worker no afectado', () => {
-    const c = declareChange(input());
+    const c = { ...declareChange(input()), status: 'in_effect' as const };
     expect(() => acknowledgeChange(c, 'w-extranio', NOW.toISOString())).toThrow(
       /NOT_IN_AUDIENCE/,
     );
@@ -124,7 +131,7 @@ describe('revertChange', () => {
 
 describe('summarizeAcknowledgments', () => {
   it('calcula coverage %', () => {
-    let c = declareChange(input());
+    let c: ReturnType<typeof declareChange> = { ...declareChange(input()), status: 'in_effect' };
     c = acknowledgeChange(c, 'w1', NOW.toISOString());
     c = acknowledgeChange(c, 'w2', NOW.toISOString());
     const summary = summarizeAcknowledgments(c);

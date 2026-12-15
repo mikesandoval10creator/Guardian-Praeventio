@@ -32,10 +32,10 @@ import {
   type ChangeImpact,
   type ApproverRole,
 } from '../services/changeMgmt/operationalChangeService';
-// B13 — reads stay on the live subscription; writes go through the AUDITED
-// server endpoints (operationalChangeApi), never the client store.
-import { subscribeChanges } from '../services/changeMgmt/operationalChangeStore';
+// B13 + P110 — Both reads and writes go through the AUDITED server
+// endpoints (operationalChangeApi), never the legacy client Firestore store.
 import {
+  listChangesApi,
   declareChangeApi,
   acknowledgeChangeApi,
   submitChangeApi,
@@ -127,6 +127,20 @@ function OperationalChangesScope({
   const [affectedUidsRaw, setAffectedUidsRaw] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const loadChanges = useCallback(async (projectId: string, isCancelled?: () => boolean) => {
+    setLoading(true);
+    try {
+      const res = await listChangesApi(projectId, { limit: 100 });
+      if (isCancelled?.() || !isMountedRef.current) return;
+      setChanges((res.items ?? []).filter((change) => change.projectId === projectId));
+    } catch (err) {
+      if (isCancelled?.() || !isMountedRef.current) return;
+      logger.warn('changes_list_error', { err: String(err) });
+    } finally {
+      if (!isCancelled?.() && isMountedRef.current) setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const projectId = selectedProject?.id;
@@ -135,26 +149,11 @@ function OperationalChangesScope({
       setLoading(false);
       return () => { cancelled = true; };
     }
-    setLoading(true);
-    const unsub = subscribeChanges(
-      projectId,
-      (list) => {
-        if (cancelled) return;
-        // A project-scoped store must never leak a change from another scope.
-        setChanges(list.filter((change) => change.projectId === projectId));
-        setLoading(false);
-      },
-      (err) => {
-        if (cancelled) return;
-        logger.warn('changes_sub_error', { err: String(err) });
-        setLoading(false);
-      },
-    );
+    void loadChanges(projectId, () => cancelled);
     return () => {
       cancelled = true;
-      unsub();
     };
-  }, [selectedProject?.id]);
+  }, [selectedProject?.id, loadChanges]);
 
   const resetForm = () => {
     setKind('procedure');
@@ -199,6 +198,7 @@ function OperationalChangesScope({
         }),
       );
       resetForm();
+      await loadChanges(selectedProject.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn('declareChange failed', { err: msg });
@@ -214,6 +214,7 @@ function OperationalChangesScope({
       try {
         await acknowledgeChangeApi(selectedProject.id, change.id);
         setFeedback(t('operational_changes.feedback.ack_ok', 'Lectura confirmada.'));
+        await loadChanges(selectedProject.id);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setFeedback(msg);
@@ -256,6 +257,7 @@ function OperationalChangesScope({
             defaultValue: 'Acción registrada.',
           }),
         );
+        await loadChanges(selectedProject.id);
       } catch (err) {
         if (!isMountedRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -278,6 +280,7 @@ function OperationalChangesScope({
       try {
         await submitChangeApi(selectedProject.id, change.id);
         setFeedback(t('operational_changes.feedback.submitted', 'Cambio enviado a revisión.'));
+        await loadChanges(selectedProject.id);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setFeedback(msg);
@@ -292,6 +295,7 @@ function OperationalChangesScope({
       try {
         await activateChangeApi(selectedProject.id, change.id);
         setFeedback(t('operational_changes.feedback.activated', 'Cambio activado — en vigor.'));
+        await loadChanges(selectedProject.id);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setFeedback(msg);
