@@ -7,9 +7,14 @@ import { OperationalChanges } from './OperationalChanges';
 const runtime = vi.hoisted(() => ({
   project: { id: 'A', name: 'Alpha' } as { id: string; name: string } | null,
   user: { uid: 'hse', customClaims: { role: 'prevencionista' } } as { uid: string; customClaims?: { role: string } } | null,
-  onChanges: undefined as ((changes: any[]) => void) | undefined,
+  changesByProject: {} as Record<string, any[]>,
 }));
 const api = vi.hoisted(() => ({
+  list: vi.fn(async (projectId: string) => ({
+    items: runtime.changesByProject[projectId] ?? [],
+    summaries: [],
+    hasMore: false,
+  })),
   decide: vi.fn(async () => ({})),
   revert: vi.fn(async () => ({})),
   verify: vi.fn(async () => ({})),
@@ -20,13 +25,8 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: runtime.user, userRole: 'prevencionista' }) }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: runtime.project }) }));
-vi.mock('../services/changeMgmt/operationalChangeStore', () => ({
-  subscribeChanges: (_projectId: string, next: (changes: any[]) => void) => {
-    runtime.onChanges = next;
-    return vi.fn();
-  },
-}));
 vi.mock('../services/changeMgmt/operationalChangeApi', () => ({
+  listChangesApi: api.list,
   declareChangeApi: vi.fn(), acknowledgeChangeApi: vi.fn(), submitChangeApi: vi.fn(),
   decideChangeApi: api.decide, activateChangeApi: vi.fn(), verifyChangeApi: api.verify,
   revertChangeApi: api.revert,
@@ -44,7 +44,12 @@ function fixture() {
 beforeEach(() => {
   runtime.project = { id: 'A', name: 'Alpha' };
   runtime.user = { uid: 'hse', customClaims: { role: 'prevencionista' } };
-  runtime.onChanges = undefined;
+  runtime.changesByProject = {};
+  api.list.mockReset().mockImplementation(async (projectId: string) => ({
+    items: runtime.changesByProject[projectId] ?? [],
+    summaries: [],
+    hasMore: false,
+  }));
   api.decide.mockReset().mockImplementation(async () => ({}));
   api.revert.mockReset().mockImplementation(async () => ({}));
   api.verify.mockReset().mockImplementation(async () => ({}));
@@ -52,35 +57,34 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe('OperationalChanges project scope', () => {
-  it('invalidates an approval modal when selected project changes A → B', () => {
+  it('invalidates an approval modal when selected project changes A → B', async () => {
     const change = fixture();
+    runtime.changesByProject = { A: [change], B: [] };
     const view = render(<OperationalChanges />);
-    const staleProjectAListener = runtime.onChanges;
-    act(() => runtime.onChanges?.([change]));
+    await screen.findByRole('button', { name: 'Aprobar' });
     fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
 
     runtime.project = { id: 'B', name: 'Beta' };
     view.rerender(<OperationalChanges />);
-    act(() => {
-      staleProjectAListener?.([change]);
-      runtime.onChanges?.([change]);
-    });
+    await act(async () => {});
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByText('Cambiar procedimiento de izaje')).toBeNull();
     expect(api.decide).not.toHaveBeenCalled();
   });
 
-  it('does not resurrect project A action after A → B → A', () => {
+  it('does not resurrect project A action after A → B → A', async () => {
+    runtime.changesByProject = { A: [fixture()], B: [] };
     const view = render(<OperationalChanges />);
-    act(() => runtime.onChanges?.([fixture()]));
+    await screen.findByRole('button', { name: 'Aprobar' });
     fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
 
     runtime.project = { id: 'B', name: 'Beta' };
     view.rerender(<OperationalChanges />);
     runtime.project = { id: 'A', name: 'Alpha' };
     view.rerender(<OperationalChanges />);
+    await act(async () => {});
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.decide).not.toHaveBeenCalled();
@@ -92,8 +96,9 @@ describe('OperationalChanges project scope', () => {
       releaseDecision = () => resolve({});
     });
     api.decide.mockReturnValue(pendingDecision);
+    runtime.changesByProject = { A: [fixture()] };
     const view = render(<OperationalChanges />);
-    act(() => runtime.onChanges?.([fixture()]));
+    await screen.findByRole('button', { name: 'Aprobar' });
     fireEvent.click(screen.getByRole('button', { name: 'Aprobar' }));
     const dialog = screen.getByRole('dialog');
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Aprobación preventiva suficiente' } });
@@ -111,14 +116,16 @@ describe('OperationalChanges project scope', () => {
     { kind: 'reject', label: 'Rechazar', status: 'pending_review' },
     { kind: 'revert', label: 'Revertir', status: 'in_effect' },
     { kind: 'verify', label: 'Verificar efectividad', status: 'in_effect' },
-  ] as const)('invalidates the $kind modal on project change', ({ label, status }) => {
+  ] as const)('invalidates the $kind modal on project change', async ({ label, status }) => {
     const change = { ...fixture(), status };
+    runtime.changesByProject = { A: [change], B: [] };
     const view = render(<OperationalChanges />);
-    act(() => runtime.onChanges?.([change]));
+    await screen.findByRole('button', { name: label });
     fireEvent.click(screen.getByRole('button', { name: label }));
     expect(screen.getByRole('dialog')).toBeTruthy();
     runtime.project = { id: 'B', name: 'Beta' };
     view.rerender(<OperationalChanges />);
+    await act(async () => {});
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(api.decide).not.toHaveBeenCalled();
     expect(api.revert).not.toHaveBeenCalled();

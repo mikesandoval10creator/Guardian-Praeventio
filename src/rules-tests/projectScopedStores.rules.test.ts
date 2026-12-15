@@ -26,7 +26,7 @@ import {
   assertSucceeds,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { createRulesTestEnv, verifiedToken } from './_harness';
 
 const PID = 'proj-stores-1';
@@ -100,7 +100,6 @@ interface OwnerStore {
 // Collections with a confirmed creator-uid field (anti-spoof applies).
 const OWNER_STORES: OwnerStore[] = [
   { coll: 'stoppages', owner: 'declaredByUid', compliance: true },
-  { coll: 'operational_changes', owner: 'declaredByUid', compliance: true },
   { coll: 'root_causes', owner: 'analyzedByUid', compliance: true },
   { coll: 'site_book', owner: 'recordedByUid', compliance: true, signed: true },
   { coll: 'site_book_entries', owner: 'recordedByUid', compliance: true, signed: true },
@@ -491,4 +490,48 @@ describe('projectScopedStores firestore.rules', () => {
       });
     });
   }
+
+  describe('operational_changes (server-only writes, project-member read)', () => {
+    const coll = 'operational_changes';
+
+    it('project member can read an operational change', async () => {
+      await seed(coll, 'moc-1', { declaredByUid: MEMBER, status: 'draft' });
+      const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
+      await assertSucceeds(getDoc(ref(db, coll, 'moc-1')));
+    });
+
+    it('non-member cannot read an operational change', async () => {
+      await seed(coll, 'moc-2', { declaredByUid: MEMBER, status: 'draft' });
+      const db = requireEnv().authenticatedContext(NON_MEMBER, verifiedToken('worker')).firestore();
+      await assertFails(getDoc(ref(db, coll, 'moc-2')));
+    });
+
+    it('member cannot create an operational change via client SDK', async () => {
+      const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
+      await assertFails(
+        setDoc(ref(db, coll, 'moc-3'), { declaredByUid: MEMBER, status: 'draft' }),
+      );
+    });
+
+    it('admin cannot create an operational change via client SDK', async () => {
+      const adminDb = requireEnv().authenticatedContext(ADMIN, verifiedToken('admin')).firestore();
+      await assertFails(
+        setDoc(ref(adminDb, coll, 'moc-4'), { declaredByUid: ADMIN, status: 'draft' }),
+      );
+    });
+
+    it('member cannot update an operational change via client SDK', async () => {
+      await seed(coll, 'moc-5', { declaredByUid: MEMBER, status: 'draft' });
+      const db = requireEnv().authenticatedContext(MEMBER, verifiedToken('worker')).firestore();
+      await assertFails(
+        setDoc(ref(db, coll, 'moc-5'), { declaredByUid: MEMBER, status: 'approved' }),
+      );
+    });
+
+    it('admin cannot delete an operational change via client SDK', async () => {
+      await seed(coll, 'moc-6', { declaredByUid: MEMBER, status: 'draft' });
+      const adminDb = requireEnv().authenticatedContext(ADMIN, verifiedToken('admin')).firestore();
+      await assertFails(deleteDoc(ref(adminDb, coll, 'moc-6')));
+    });
+  });
 });

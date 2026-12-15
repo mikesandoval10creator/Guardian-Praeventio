@@ -625,6 +625,49 @@ const PROFILE_RU: JurisdictionProfile = {
 // Tabla maestra
 // ────────────────────────────────────────────────────────────────────────
 
+const PROFILE_AR: JurisdictionProfile = {
+  code: 'AR',
+  name: 'Argentina',
+  primaryRegulator: 'Superintendencia de Riesgos del Trabajo (SRT)',
+  regulations: [
+    { id: 'Ley-19.587', title: 'Ley 19.587 — Higiene y Seguridad en el Trabajo', category: 'statute', reference: 'https://www.argentina.gob.ar/srt' },
+    { id: 'Dec-351/79', title: 'Decreto 351/79 — Reglamento de Higiene y Seguridad', category: 'regulation', reference: 'https://www.argentina.gob.ar/srt' },
+    { id: 'Ley-24.557', title: 'Ley 24.557 — Riesgos del Trabajo (LRT)', category: 'statute', reference: 'https://www.argentina.gob.ar/srt' },
+  ],
+  incidentReporting: { authority: 'SRT / ART', deadlineDays: 1, fatalityImmediate: true, formName: 'Denuncia de Accidente de Trabajo ART', electronicSubmission: true },
+  privacyRegime: 'LEY-25326-AR',
+  mandatoryCommittees: [{ name: 'Comité Mixto de Higiene y Seguridad (provincial / CCT)', minEmployees: 50, scope: 'Participación paritaria según jurisdicción provincial (ej. Santa Fe Ley 12.913)' }],
+  localizedNumbers: { medical: '107', fire: '100', police: '911' },
+};
+
+const PROFILE_CO: JurisdictionProfile = {
+  code: 'CO',
+  name: 'Colombia',
+  primaryRegulator: 'Ministerio del Trabajo + ARL',
+  regulations: [
+    { id: 'Dec-1072/2015', title: 'Decreto 1072/2015 — Sistema de Gestión de SST (SG-SST)', category: 'regulation', reference: 'https://www.mintrabajo.gov.co' },
+    { id: 'Res-0312/2019', title: 'Resolución 0312/2019 — Estándares Mínimos del SG-SST', category: 'regulation', reference: 'https://www.mintrabajo.gov.co' },
+  ],
+  incidentReporting: { authority: 'ARL / MinTrabajo', deadlineDays: 2, fatalityImmediate: true, formName: 'FURAT (Formato Único de Reporte de Accidente de Trabajo)', electronicSubmission: true },
+  privacyRegime: 'LEY-1581-CO',
+  mandatoryCommittees: [{ name: 'COPASST (Comité Paritario de Seguridad y Salud en el Trabajo)', minEmployees: 10, scope: 'Resolución 2013/1986 — obligatorio ≥10 trabajadores (<10 Vigía SST)' }],
+  localizedNumbers: { medical: '123', fire: '119', police: '123' },
+};
+
+const PROFILE_PE: JurisdictionProfile = {
+  code: 'PE',
+  name: 'Perú',
+  primaryRegulator: 'SUNAFIL + Ministerio de Trabajo y Promoción del Empleo (MTPE)',
+  regulations: [
+    { id: 'Ley-29783', title: 'Ley 29783 — Ley de Seguridad y Salud en el Trabajo', category: 'statute', reference: 'https://www.gob.pe/mtpe' },
+    { id: 'DS-005-2012-TR', title: 'DS 005-2012-TR — Reglamento de la Ley 29783', category: 'regulation', reference: 'https://www.gob.pe/mtpe' },
+  ],
+  incidentReporting: { authority: 'MTPE (SAT)', deadlineDays: 1, fatalityImmediate: true, formName: 'Formulario SAT N° 1 (Accidente Mortal / Incidente Peligroso)', electronicSubmission: true },
+  privacyRegime: 'LEY-29733-PE',
+  mandatoryCommittees: [{ name: 'Comité de Seguridad y Salud en el Trabajo (CSST)', minEmployees: 20, scope: 'Ley 29783 art. 29 — paritario ≥20 trabajadores (<20 Supervisor SST)' }],
+  localizedNumbers: { medical: '106', fire: '116', police: '105' },
+};
+
 export const JURISDICTION_PROFILES: Partial<
   Record<JurisdictionCode, JurisdictionProfile>
 > = {
@@ -642,4 +685,7 @@ export const JURISDICTION_PROFILES: Partial<
   CN: PROFILE_CN,
   TW: PROFILE_TW,
   RU: PROFILE_RU,
+  AR: PROFILE_AR,
+  CO: PROFILE_CO,
+  PE: PROFILE_PE,
 };

@@ -8,9 +8,9 @@ import {
 } from './jurisdictionRegistry.js';
 
 describe('jurisdictionRegistry — perfiles base', () => {
-  it('listSupportedJurisdictions devuelve al menos las 6 nuevas (Sprint 48 E.4)', () => {
+  it('listSupportedJurisdictions devuelve al menos las 6 nuevas (Sprint 48 E.4) y AR/CO/PE', () => {
     const list = listSupportedJurisdictions();
-    for (const code of ['UK', 'CA', 'AU', 'JP', 'KR', 'IN'] as const) {
+    for (const code of ['UK', 'CA', 'AU', 'JP', 'KR', 'IN', 'AR', 'CO', 'PE'] as const) {
       expect(list).toContain(code);
     }
   });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { computeHealthScore } from '../zettelkasten/healthEvent';
+import { computeOfflineNetworkHealthFromGraph } from '../../graphAnalytics';
 import type { RiskGraph } from '../../euler/graphConnectivity';
 
 const triangle: RiskGraph = {
@@ -66,5 +67,15 @@ describe('computeHealthScore', () => {
     const r = computeHealthScore({ graph: tooManyIslands });
     expect(r.score).toBeGreaterThanOrEqual(0);
     expect(r.score).toBeLessThanOrEqual(100);
+  });
+
+  it('matches canonical graphAnalytics score on non-trivial graphs and computes cyclomatic cycles', () => {
+    const tri = computeHealthScore({ graph: triangle });
+    expect(tri.score).toBe(computeOfflineNetworkHealthFromGraph(triangle).healthScore);
+    expect(tri.cycles).toBe(1);
+
+    const islands = computeHealthScore({ graph: twoIslands });
+    expect(islands.score).toBe(computeOfflineNetworkHealthFromGraph(twoIslands).healthScore);
+    expect(islands.cycles).toBe(0);
   });
 });
