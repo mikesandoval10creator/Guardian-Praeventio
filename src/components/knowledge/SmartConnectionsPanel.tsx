@@ -412,7 +412,7 @@ export function SmartConnectionsPanel() {
   const pendingManualMutations = pendingMutations.filter((m) => !isGraphExecutableMutation(m));
 
   return (
-    <div className="fixed bottom-6 right-6 z-40 flex flex-col items-end gap-2">
+    <div className="fixed bottom-2 left-2 right-2 sm:left-auto sm:bottom-6 sm:right-6 z-40 flex flex-col items-end gap-2 pointer-events-none">
       {/* ------------------------------------------------------------------ */}
       {/* Expanded card                                                        */}
       {/* ------------------------------------------------------------------ */}
@@ -420,11 +420,12 @@ export function SmartConnectionsPanel() {
         {isVisible && (
           <motion.div
             key="smart-panel"
+            data-testid="smart-connections-panel"
             initial={{ opacity: 0, y: 16, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 16, scale: 0.97 }}
             transition={{ duration: 0.22, ease: 'easeOut' }}
-            className="w-80 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/50 dark:border-white/10 shadow-2xl p-4 overflow-hidden"
+            className="pointer-events-auto w-full sm:w-80 max-h-28 sm:max-h-[70vh] overflow-y-auto rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200/50 dark:border-white/10 shadow-2xl p-3 sm:p-4"
           >
             {/* Header */}
             <div className="flex items-center justify-between mb-3">
@@ -642,7 +643,7 @@ export function SmartConnectionsPanel() {
             exit={{ opacity: 0, scale: 0.9 }}
             transition={{ duration: 0.18, ease: 'easeOut' }}
             onClick={() => setSmartPanelVisible(true)}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-full shadow-lg border
+            className="pointer-events-auto flex items-center gap-2 px-4 py-2.5 rounded-full shadow-lg border
               bg-white dark:bg-zinc-900
               border-zinc-200/60 dark:border-white/10
               hover:border-[#4db6ac]/50 dark:hover:border-[#4db6ac]/40
