@@ -721,4 +721,27 @@ describe('TransportFacade', () => {
     expect(plugin.__startCalls).toBe(1);
     await facade.stopMesh();
   });
+
+  it('snapshot() reads state without running queue.cleanup() or onReconcile', async () => {
+    const onReconcile = vi.fn();
+    const facade = new TransportFacade({
+      peerId: 'worker-self',
+      projectId: 'project-X',
+      queue,
+      plugin,
+      isNativePlatform: () => false,
+      onReconcile,
+    });
+    await facade.startMesh();
+    const cleanupSpy = vi.spyOn(queue, 'cleanup');
+    const snap = await facade.snapshot();
+    expect(snap.active).toBe(true);
+    expect(cleanupSpy).not.toHaveBeenCalled();
+    expect(onReconcile).not.toHaveBeenCalled();
+
+    await facade.reconcile();
+    expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    expect(onReconcile).toHaveBeenCalledTimes(1);
+    await facade.stopMesh();
+  });
 });

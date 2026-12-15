@@ -276,26 +276,30 @@ export class TransportFacade {
    */
   async reconcile(): Promise<TransportSnapshot> {
     this.queue.cleanup();
+    const snap = await this.readState();
+    this.onReconcile?.(snap);
+    return snap;
+  }
+
+  /** Snapshot for UI consumers without forcing a reconcile cycle or queue cleanup. */
+  async snapshot(): Promise<TransportSnapshot> {
+    return this.readState();
+  }
+
+  private async readState(): Promise<TransportSnapshot> {
     let pluginState: MeshState;
     try {
       pluginState = await this.plugin.getState();
     } catch {
       pluginState = { active: false, peers: [], packetsRelayed: 0 };
     }
-    const snap: TransportSnapshot = {
+    return {
       active: pluginState.active,
       peers: pluginState.peers,
       packetsRelayed: pluginState.packetsRelayed,
       queueDepth: this.queue.size(),
       platform: this.platform,
     };
-    this.onReconcile?.(snap);
-    return snap;
-  }
-
-  /** Snapshot for UI consumers without forcing a reconcile cycle. */
-  async snapshot(): Promise<TransportSnapshot> {
-    return this.reconcile();
   }
 
   /**
