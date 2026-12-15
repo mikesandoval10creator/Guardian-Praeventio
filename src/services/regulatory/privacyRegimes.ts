@@ -43,7 +43,10 @@ export type PrivacyRegimeCode =
   | 'PIPL-CN'
   | 'PIPA-TW'
   | '152-FZ-RU'
-  | 'LEY-21719-CL';
+  | 'LEY-21719-CL'
+  | 'LEY-25326-AR'
+  | 'LEY-1581-CO'
+  | 'LEY-29733-PE';
 
 export type DataSubjectRight =
   | 'access'
@@ -417,6 +420,96 @@ const REGIMES: Record<PrivacyRegimeCode, PrivacyRegime> = {
     dataResidencyRequired: false,
     minorConsentAge: 14, // Ley 21.719 (menores requieren representante legal).
     regulator: 'Agencia de Protección de Datos Personales (APDP)',
+  },
+  'LEY-25326-AR': {
+    code: 'LEY-25326-AR',
+    name: 'Ley 25.326 — Protección de los Datos Personales (Argentina)',
+    jurisdiction: 'Argentina',
+    effectiveYear: 2000,
+    dataSubjectRights: [
+      'access',
+      'rectification',
+      'erasure',
+      'object',
+      'withdraw_consent',
+    ],
+    validConsentBases: [
+      'explicit_consent',
+      'contract_performance',
+      'legal_obligation',
+      'vital_interests',
+      'public_task',
+    ],
+    alwaysRequireExplicitConsent: [
+      'biometric',
+      'health_medical',
+      'minor_data',
+      'genetic',
+    ],
+    breachNotificationHours: 72,
+    breachNotificationToIndividuals: true,
+    dataResidencyRequired: false,
+    minorConsentAge: 13,
+    regulator: 'Agencia de Acceso a la Información Pública (AAIP)',
+  },
+  'LEY-1581-CO': {
+    code: 'LEY-1581-CO',
+    name: 'Ley 1581 de 2012 — Régimen General de Protección de Datos Personales (Colombia)',
+    jurisdiction: 'Colombia',
+    effectiveYear: 2012,
+    dataSubjectRights: [
+      'access',
+      'rectification',
+      'erasure',
+      'withdraw_consent',
+    ],
+    validConsentBases: [
+      'explicit_consent',
+      'legal_obligation',
+      'vital_interests',
+      'public_task',
+    ],
+    alwaysRequireExplicitConsent: [
+      'biometric',
+      'health_medical',
+      'minor_data',
+      'genetic',
+    ],
+    breachNotificationHours: 72,
+    breachNotificationToIndividuals: false,
+    dataResidencyRequired: false,
+    minorConsentAge: 18,
+    regulator: 'Superintendencia de Industria y Comercio (SIC)',
+  },
+  'LEY-29733-PE': {
+    code: 'LEY-29733-PE',
+    name: 'Ley 29733 — Ley de Protección de Datos Personales (Perú)',
+    jurisdiction: 'Perú',
+    effectiveYear: 2011,
+    dataSubjectRights: [
+      'access',
+      'rectification',
+      'erasure',
+      'object',
+      'withdraw_consent',
+    ],
+    validConsentBases: [
+      'explicit_consent',
+      'contract_performance',
+      'legal_obligation',
+      'vital_interests',
+    ],
+    alwaysRequireExplicitConsent: [
+      'biometric',
+      'health_medical',
+      'minor_data',
+      'genetic',
+    ],
+    breachNotificationHours: 48,
+    breachNotificationToIndividuals: true,
+    dataResidencyRequired: false,
+    minorConsentAge: 14,
+    regulator: 'Autoridad Nacional de Protección de Datos Personales (ANPD)',
   },
 };
 
