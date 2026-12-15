@@ -27,6 +27,7 @@
 // a signature is the ONE exception, allowed via Admin-SDK write only —
 // the rules block client updates outright.
 
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   type SusesoForm,
   type SusesoFormKind,
@@ -184,8 +185,47 @@ export function folioToDocId(folio: string): string {
  * `baseUrl` defaults to relative path, but server-side renders may
  * need an absolute URL — we leave that decision to the caller.
  */
-export function buildVerificationUrl(folio: string, baseUrl = ''): string {
-  return `${baseUrl}/verificar/${encodeURIComponent(folio)}`;
+export function generateVerificationToken(): string {
+  return randomBytes(16).toString('base64url');
+}
+
+/**
+ * Mask a Chilean RUT for public QR verification so only the trailing digits
+ * and check digit remain visible for signer confirmation without exposing
+ * the full personal identifier.
+ */
+export function maskRutForPublicVerification(rut: string): string {
+  const trimmed = rut.trim();
+  const dashIdx = trimmed.lastIndexOf('-');
+  if (dashIdx <= 0) {
+    return trimmed.length <= 2 ? '*'.repeat(trimmed.length) : `${'*'.repeat(trimmed.length - 2)}${trimmed.slice(-2)}`;
+  }
+  const body = trimmed.slice(0, dashIdx);
+  const dv = trimmed.slice(dashIdx);
+  let digitsSeen = 0;
+  const maskedChars = Array.from(body).reverse().map((ch) => {
+    if (!/[0-9kK]/.test(ch)) return ch;
+    digitsSeen += 1;
+    return digitsSeen <= 3 && body.replace(/[^0-9kK]/g, '').length > 3 ? ch : '*';
+  });
+  return `${maskedChars.reverse().join('')}${dv}`;
+}
+
+function tokensMatchConstantTime(expected: string, provided?: string): boolean {
+  if (!provided) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function buildVerificationUrl(
+  folio: string,
+  baseUrl = '',
+  verificationToken?: string,
+): string {
+  const base = `${baseUrl}/verificar/${encodeURIComponent(folio)}`;
+  if (!verificationToken) return base;
+  return `${base}?t=${encodeURIComponent(verificationToken)}`;
 }
 
 /**
@@ -219,6 +259,7 @@ export async function createSusesoForm(
   const folio = await nextFolio(deps.folioStore, input.tenantId, input.kind, year);
 
   // 3. Build the form record.
+  const verificationToken = generateVerificationToken();
   const form: SusesoForm = {
     kind: input.kind,
     folio,
@@ -237,10 +278,11 @@ export async function createSusesoForm(
     witnesses: input.witnesses,
     reportedBy: input.reportedBy,
     createdAt: now.toISOString(),
+    verificationToken,
     // The QR lives INSIDE the signed body (renderer v2), so its URL has
     // to be fixed before hashing and stored with the document — see
     // `renderSusesoUnsignedPayload`.
-    qrCodeUrl: buildVerificationUrl(folio, deps.publicBaseUrl),
+    qrCodeUrl: buildVerificationUrl(folio, deps.publicBaseUrl, verificationToken),
     payloadRendererVersion: CURRENT_PAYLOAD_RENDERER_VERSION,
   };
 
@@ -315,6 +357,7 @@ export async function verifyFolio(
   folio: string,
   deps: {
     formStore: MinimalFormStore;
+    verificationToken?: string;
     verifySignature?(input: {
       context: ComplianceSigningContext;
       payloadBytes: Uint8Array;
@@ -331,6 +374,12 @@ export async function verifyFolio(
   }
   if ('ambiguous' in found) {
     return { valid: false, verificationStatus: 'unverifiable', reason: 'ambiguous_folio' };
+  }
+  if (
+    found.form.verificationToken &&
+    !tokensMatchConstantTime(found.form.verificationToken, deps.verificationToken)
+  ) {
+    return { valid: false, reason: 'unknown_folio' };
   }
   if (!found.form.signature) {
     return { valid: false, kind: found.form.kind, reason: 'unsigned' };
@@ -414,9 +463,9 @@ export async function verifyFolio(
     verificationStatus: 'verified',
     kind: found.form.kind,
     signedAt: found.form.signature.signedAt,
-    // Reveal ONLY the signer's RUT (the legally-responsible party),
-    // never the worker/victim's RUT.
-    signerRut: found.form.signature.signerRut,
+    // Reveal ONLY the masked signer's RUT (never the full personal RUT or
+    // the worker/victim's RUT).
+    signerRut: maskRutForPublicVerification(found.form.signature.signerRut),
   };
 }
 
