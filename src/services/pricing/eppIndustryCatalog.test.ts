@@ -1,6 +1,6 @@
 // Praeventio Guard — Sprint K §171-179 — EPP catalog tests.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   estimateMonthlyEppBudgetClp,
   getEppCatalogForIndustry,
@@ -8,6 +8,7 @@ import {
   EPP_INDUSTRY_CATALOG,
   SUPPORTED_INDUSTRY_OPTIONS,
 } from './eppIndustryCatalog';
+import { logger } from '../../utils/logger';
 
 describe('getEppCatalogForIndustry', () => {
   it('returns the mining catalog for GP-MIN', () => {
@@ -50,5 +51,25 @@ describe('estimateMonthlyEppBudgetClp', () => {
       expect(r.totalClp).toBeGreaterThan(0);
       expect(r.itemsCount).toBeGreaterThan(0);
     }
+  });
+
+  it('keeps EPP_INDUSTRY_CATALOG keys in exact 1:1 sync with SUPPORTED_INDUSTRY_OPTIONS', () => {
+    expect(Object.keys(EPP_INDUSTRY_CATALOG).sort()).toEqual(
+      SUPPORTED_INDUSTRY_OPTIONS.map((p) => p.prefix).sort(),
+    );
+  });
+
+  it('warns when an unknown non-empty industry prefix falls back to EPP_DEFAULT_CATALOG', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    expect(getEppCatalogForIndustry('GP-TYPO-UNKNOWN')).toBe(EPP_DEFAULT_CATALOG);
+    expect(warnSpy).toHaveBeenCalledWith('epp_industry_catalog_unknown_prefix', {
+      industryPrefix: 'GP-TYPO-UNKNOWN',
+    });
+
+    warnSpy.mockClear();
+    expect(getEppCatalogForIndustry(null)).toBe(EPP_DEFAULT_CATALOG);
+    expect(getEppCatalogForIndustry(undefined)).toBe(EPP_DEFAULT_CATALOG);
+    expect(warnSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
   });
 });

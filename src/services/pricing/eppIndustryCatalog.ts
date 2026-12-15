@@ -13,6 +13,21 @@
 //
 // Determinístico, sin LLM ni I/O.
 
+import { logger } from '../../utils/logger';
+
+export type IndustryPrefix =
+  | 'GP-MIN'
+  | 'GP-CONS'
+  | 'GP-AGR'
+  | 'GP-TRANS'
+  | 'GP-SAL'
+  | 'GP-MANU'
+  | 'GP-ELEC'
+  | 'GP-ENERG'
+  | 'GP-COM'
+  | 'GP-ALOJA'
+  | 'GP-ADM-SEG';
+
 export interface EppCatalogItem {
   /** EPP kind canonical (alineado con EppKind de eppBudgetTracker). */
   kind:
@@ -87,7 +102,7 @@ const HARNESS = (cost: number, life = 24): EppCatalogItem => ({
 // Catálogo por industria (prefijo INDUSTRY_SECTORS / EPP_BY_SECTOR)
 // ────────────────────────────────────────────────────────────────────────
 
-export const EPP_INDUSTRY_CATALOG: Record<string, EppCatalogItem[]> = {
+export const EPP_INDUSTRY_CATALOG: Record<IndustryPrefix, EppCatalogItem[]> = {
   'GP-MIN': [
     HELMET(25000, 18),
     GLOVES(8000, 3),
@@ -265,7 +280,11 @@ export const EPP_DEFAULT_CATALOG: EppCatalogItem[] = [
  */
 export function getEppCatalogForIndustry(industryPrefix: string | undefined | null): EppCatalogItem[] {
   if (!industryPrefix) return EPP_DEFAULT_CATALOG;
-  return EPP_INDUSTRY_CATALOG[industryPrefix] ?? EPP_DEFAULT_CATALOG;
+  if (Object.hasOwn(EPP_INDUSTRY_CATALOG, industryPrefix)) {
+    return EPP_INDUSTRY_CATALOG[industryPrefix as IndustryPrefix];
+  }
+  logger.warn('epp_industry_catalog_unknown_prefix', { industryPrefix });
+  return EPP_DEFAULT_CATALOG;
 }
 
 /**
@@ -298,7 +317,7 @@ export function estimateMonthlyEppBudgetClp(
  * Catálogo de industrias soportadas en el calculador (prefijo + label).
  */
 export interface IndustryOption {
-  prefix: string;
+  prefix: IndustryPrefix;
   label: string;
 }
 
