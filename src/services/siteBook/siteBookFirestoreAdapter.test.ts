@@ -128,8 +128,8 @@ function buildFakeDb(): SiteBookFirestoreDb & { _data: Map<string, Map<string, a
 
 const TENANT = 'tenant-1';
 const PROJECT = 'project-1';
-const COL_PATH = `tenants/${TENANT}/projects/${PROJECT}/sitebook_entries`;
-const COUNTER_PATH = `tenants/${TENANT}/projects/${PROJECT}/sitebook_counters`;
+const COL_PATH = `projects/${PROJECT}/site_book_entries`;
+const COUNTER_PATH = `projects/${PROJECT}/site_book_counters`;
 
 function buildAdapter() {
   const db = buildFakeDb();
@@ -179,8 +179,8 @@ describe('SiteBookAdapter — createAndPersist', () => {
     expect(entry.folio).toBe('SB-2026-000001');
     expect(entry.status).toBe('open');
 
-    // Verificar persistencia
-    const stored = db._data.get(COL_PATH)?.get('SB-2026-000001');
+    // Verificar persistencia bajo el doc ID canónico (entry.id)
+    const stored = db._data.get(COL_PATH)?.get(entry.id);
     expect(stored).toBeDefined();
     expect(stored.folio).toBe('SB-2026-000001');
   });
@@ -261,7 +261,7 @@ describe('SiteBookAdapter — signAndPersist', () => {
     expect(signed.status).toBe('signed');
     expect(signed.signature?.signerUid).toBe('p');
 
-    const stored = db._data.get(COL_PATH)?.get('SB-2026-000001');
+    const stored = db._data.get(COL_PATH)?.get(signed.id);
     expect(stored.status).toBe('signed');
   });
 
@@ -354,7 +354,7 @@ describe('SiteBookAdapter — listByYear', () => {
 // CRDT collaborative drafts (multi-supervisor concurrent edits)
 // ────────────────────────────────────────────────────────────────────────
 
-const CRDT_PATH = `tenants/${TENANT}/projects/${PROJECT}/sitebook_crdt_drafts`;
+const CRDT_PATH = `projects/${PROJECT}/site_book_crdt_drafts`;
 
 function stamp(ts: number, actor: string): CrdtStamp {
   return { ts, actor };

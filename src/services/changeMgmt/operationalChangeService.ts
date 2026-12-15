@@ -153,6 +153,12 @@ export interface OperationalChange {
   activatedAt?: string;
   /** Verificación post-implementación (PDCA Check). */
   verification?: ChangeVerification;
+  /** Timestamp cuando el MOC fue cerrado como implementado tras 100% ack. */
+  implementedAt?: string;
+  /** UID de quien cerró el MOC como implementado. */
+  implementedBy?: string;
+  /** Nota de cierre opcional. */
+  closingNote?: string | null;
 }
 
 export class ChangeValidationError extends Error {
@@ -484,6 +490,12 @@ export function acknowledgeChange(
     throw new ChangeValidationError(
       'CHANGE_REVERTED',
       'cannot acknowledge a reverted change',
+    );
+  }
+  if (!isInLiveState(change)) {
+    throw new ChangeValidationError(
+      'CHANGE_NOT_LIVE',
+      'cannot acknowledge a change before it is in_effect or verified',
     );
   }
   if (!change.affectedWorkerUids.includes(workerUid)) {

@@ -52,6 +52,7 @@ import {
   verifyEffectiveness,
   revertChange,
   summarizeAcknowledgments,
+  isInLiveState,
   ChangeValidationError,
   type OperationalChange,
   type ChangeKind,
@@ -117,6 +118,29 @@ async function guard(
 //    Persisted via OperationalChangeAdapter.save().
 // ────────────────────────────────────────────────────────────────────────
 
+const ELIGIBLE_MOC_ROLES: readonly ApproverRole[] = [
+  'supervisor',
+  'prevencionista',
+  'gerente',
+  'admin',
+];
+
+function requireEligibleRole(
+  req: import('express').Request,
+  res: import('express').Response,
+): ApproverRole | null {
+  const role = req.user?.role;
+  if (!role) {
+    res.status(403).json({ error: 'role_required' });
+    return null;
+  }
+  if (!(ELIGIBLE_MOC_ROLES as readonly string[]).includes(role)) {
+    res.status(403).json({ error: 'forbidden_role' });
+    return null;
+  }
+  return role as ApproverRole;
+}
+
 const declareSchema = z.object({
   id: z.string().min(1).max(200).optional(),
   kind: z.enum(KINDS as readonly [ChangeKind, ...ChangeKind[]]),
@@ -126,7 +150,7 @@ const declareSchema = z.object({
   rationale: z.string().min(20).max(5000),
   impact: z.enum(IMPACTS as readonly [ChangeImpact, ...ChangeImpact[]]),
   affectedWorkerUids: z.array(z.string().min(1).max(200)).max(10_000),
-  declaredByRole: z.string().min(1).max(200),
+  declaredByRole: z.string().min(1).max(200).optional(),
   effectiveFrom: z.string().min(10),
   referenceDocumentId: z.string().min(1).max(200).optional(),
 });
@@ -142,11 +166,32 @@ router.post(
     const body = req.body as z.infer<typeof declareSchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+    const verifiedRole = requireEligibleRole(req, res);
+    if (!verifiedRole) return undefined;
     try {
+      const uniqueAffectedUids = Array.from(new Set(body.affectedWorkerUids));
+      try {
+        await Promise.all(
+          uniqueAffectedUids.map((uid) =>
+            assertProjectMember(uid, projectId, getFirestore()),
+          ),
+        );
+      } catch (memberErr) {
+        if (memberErr instanceof ProjectMembershipError) {
+          return res.status(400).json({
+            error: 'validation_error',
+            code: 'INVALID_AFFECTED_WORKERS',
+            message: 'all affectedWorkerUids must be members of the project',
+          });
+        }
+        throw memberErr;
+      }
       const change = declareChange({
         ...body,
+        affectedWorkerUids: uniqueAffectedUids,
         projectId,
         declaredByUid: callerUid,
+        declaredByRole: verifiedRole,
       });
       const adapter = new OperationalChangeAdapter(
         getFirestore(),
@@ -198,10 +243,12 @@ router.get(
         g.tenantId,
         projectId,
       );
-      const recent = await adapter.listRecent(undefined, 100);
+      const recent = await adapter.listRecent(undefined, 200);
       const pending = recent.filter(
         (c) =>
+          isInLiveState(c) &&
           !c.revertedAt &&
+          !c.implementedAt &&
           c.affectedWorkerUids.includes(callerUid) &&
           !c.acknowledgments.some((a) => a.workerUid === callerUid),
       );
@@ -245,8 +292,15 @@ router.post(
       );
       const current = await adapter.getById(mocId);
       if (!current) return res.status(404).json({ error: 'moc_not_found' });
+      if (current.implementedAt) {
+        return res.status(400).json({
+          error: 'validation_error',
+          code: 'CHANGE_CLOSED',
+          message: 'cannot acknowledge an already closed MOC',
+        });
+      }
 
-      // Use engine to validate (will throw NOT_IN_AUDIENCE / CHANGE_REVERTED).
+      // Use engine to validate (will throw CHANGE_NOT_LIVE / NOT_IN_AUDIENCE / CHANGE_REVERTED).
       const ackedAt = body.ackedAt ?? new Date().toISOString();
       acknowledgeChange(current, callerUid, ackedAt);
 
@@ -317,6 +371,14 @@ router.post(
     try {
       const loaded = await loadChange(g, projectId, mocId, res);
       if (!loaded) return undefined;
+      const role = req.user?.role;
+      const isCreator = loaded.change.declaredByUid === callerUid;
+      const hasEligibleRole =
+        typeof role === 'string' &&
+        (ELIGIBLE_MOC_ROLES as readonly string[]).includes(role);
+      if (!isCreator && !hasEligibleRole) {
+        return res.status(403).json({ error: 'forbidden_role' });
+      }
       const updated = submitForReview(loaded.change, callerUid);
       await loaded.adapter.save(updated);
       await auditServerEvent(req, 'moc.submit_for_review', 'operationalChange', { mocId }, { projectId });
@@ -389,6 +451,8 @@ router.post(
     const { projectId, mocId } = scalarRouteParams(req.params);
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+    const verifiedRole = requireEligibleRole(req, res);
+    if (!verifiedRole) return undefined;
     try {
       const loaded = await loadChange(g, projectId, mocId, res);
       if (!loaded) return undefined;
@@ -423,6 +487,8 @@ router.post(
     const body = req.body as z.infer<typeof verifySchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+    const verifiedRole = requireEligibleRole(req, res);
+    if (!verifiedRole) return undefined;
     try {
       const loaded = await loadChange(g, projectId, mocId, res);
       if (!loaded) return undefined;
@@ -462,6 +528,8 @@ router.post(
     const body = req.body as z.infer<typeof revertSchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+    const verifiedRole = requireEligibleRole(req, res);
+    if (!verifiedRole) return undefined;
     try {
       const loaded = await loadChange(g, projectId, mocId, res);
       if (!loaded) return undefined;
@@ -509,9 +577,11 @@ router.get(
         g.tenantId,
         projectId,
       );
-      const items = await adapter.listRecent(kind, limitN);
+      const rawItems = await adapter.listRecent(kind, limitN + 1);
+      const hasMore = rawItems.length > limitN;
+      const items = hasMore ? rawItems.slice(0, limitN) : rawItems;
       const summaries = items.map((c) => summarizeAcknowledgments(c));
-      return res.json({ items, summaries });
+      return res.json({ items, summaries, hasMore });
     } catch (err) {
       logger.error?.('operationalChange.list.error', err);
       captureRouteError(err, 'operationalChange.list', {
@@ -544,6 +614,8 @@ router.post(
     const body = req.body as z.infer<typeof closeSchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+    const verifiedRole = requireEligibleRole(req, res);
+    if (!verifiedRole) return undefined;
     try {
       const adapter = new OperationalChangeAdapter(
         getFirestore(),
@@ -557,6 +629,20 @@ router.post(
           error: 'validation_error',
           code: 'CHANGE_REVERTED',
           message: 'cannot close a reverted MOC',
+        });
+      }
+      if (current.implementedAt) {
+        return res.status(409).json({
+          error: 'already_closed',
+          code: 'ALREADY_CLOSED',
+          message: 'MOC is already closed',
+        });
+      }
+      if (!isInLiveState(current)) {
+        return res.status(400).json({
+          error: 'validation_error',
+          code: 'CHANGE_NOT_LIVE',
+          message: 'cannot close a MOC before it is in_effect or verified',
         });
       }
       const summary = summarizeAcknowledgments(current);
