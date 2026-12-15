@@ -8,7 +8,7 @@ ficticia → no cablear contra ella. Generado de `server.ts` (mounts `app.use`) 
 `src/server/routes/*`. Para el detalle curado de auth/audit/idempotency de las rutas
 clave ver `docs/api-routes.md`.
 
-**209 routers montados · 763 rutas detectadas.**
+**209 routers montados · 765 rutas detectadas.**
 
 ### `src/server/routes/audit.ts` → `/api`
 - `POST /api/audit-log`
@@ -778,6 +778,8 @@ clave ver `docs/api-routes.md`.
 - `GET /api/sprint-k/:projectId/microtraining/recommend`
 - `POST /api/sprint-k/:projectId/microtraining/session`
 - `GET /api/sprint-k/:projectId/microtraining/certs`
+- `POST /api/sprint-k/:projectId/safety-capsules/complete`
+- `GET /api/sprint-k/:projectId/safety-capsules/history`
 
 ### `src/server/routes/multiProject.ts` → `/api/sprint-k`
 - `POST /api/sprint-k/:projectId/multi-project/compare`
