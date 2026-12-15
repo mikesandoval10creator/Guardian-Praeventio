@@ -61,6 +61,10 @@ export const generatePTSWithManufacturerData = async (taskName: string, taskDesc
 export const generateEmergencyScenario = async (context: string) => callGeminiAPI('generateEmergencyScenario', [context]);
 export const generateRealisticIoTEvent = async (context: string) => callGeminiAPI('generateRealisticIoTEvent', [context]);
 export const processDocumentToNodes = async (text: string) => callGeminiAPI('processDocumentToNodes', [text]);
+export const processDocumentToNodesDetailed = async (
+  text: string,
+  chunksOverride?: Array<{ chunkIndex: number; chunkText: string }>,
+) => callGeminiAPI('processDocumentToNodesDetailed', [text, chunksOverride]);
 export const simulateRiskPropagation = async (nodeTitle: string, context: string) => callGeminiAPI('simulateRiskPropagation', [nodeTitle, context]);
 export const enrichNodeData = async (nodeData: any) => callGeminiAPI('enrichNodeData', [nodeData]);
 export const analyzeRootCauses = async (riskTitle: string, riskDescription: string, context: string) => callGeminiAPI('analyzeRootCauses', [riskTitle, riskDescription, context]);
