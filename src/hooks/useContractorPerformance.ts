@@ -63,13 +63,16 @@ export interface ContractorPerformanceRow {
   contractorId: string;
   contractorName: string;
   totalHoursWorked: number;
+  ratesCalculable?: boolean;
   counts: IncidentCounts;
-  report: SafetyMetricsReport;
+  report: SafetyMetricsReport | null;
 }
 
 export interface ContractorPerformanceResponse {
   period: string;
   contractors: ContractorPerformanceRow[];
+  complete?: boolean;
+  degradedSources?: string[];
 }
 
 export async function fetchContractorPerformance(

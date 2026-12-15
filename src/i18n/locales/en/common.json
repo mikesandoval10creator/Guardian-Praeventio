@@ -5542,7 +5542,9 @@
     "noProject": "Select a project to see contractor performance (TRIR/LTIFR).",
     "colContractor": "Contractor",
     "colHours": "Hours",
-    "colRecordable": "Recordable"
+    "colRecordable": "Recordable",
+    "degradedWarning": "Partial incident read: some sources failed to respond, so rates may be understated.",
+    "nonCalculable": "Not calculable"
   },
   "contractors": {
     "title": "Contractor Ranking",
@@ -5554,7 +5556,8 @@
   "contractorRanking": {
     "noProject": "Select a project to see the contractor risk ranking.",
     "loading": "Loading contractor ranking…",
-    "error": "Could not load the ranking"
+    "error": "Could not load the ranking",
+    "omittedNonCalculable": "Contractors without valid hours (> 0) were omitted because their rate is not calculable."
   },
   "spi": {
     "aria": "Safety Performance Index",

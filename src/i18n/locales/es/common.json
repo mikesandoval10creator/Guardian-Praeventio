@@ -5542,7 +5542,9 @@
     "noProject": "Selecciona un proyecto para ver el desempeño de contratistas (TRIR/LTIFR).",
     "colContractor": "Contratista",
     "colHours": "Horas",
-    "colRecordable": "Recordables"
+    "colRecordable": "Recordables",
+    "degradedWarning": "Lectura parcial de incidentes: algunas fuentes no respondieron, por lo que las tasas podrían estar subestimadas.",
+    "nonCalculable": "No calculable"
   },
   "contractors": {
     "title": "Ranking de Contratistas",
@@ -5554,7 +5556,8 @@
   "contractorRanking": {
     "noProject": "Selecciona un proyecto para ver el ranking de contratistas por riesgo.",
     "loading": "Cargando ranking de contratistas…",
-    "error": "No se pudo cargar el ranking"
+    "error": "No se pudo cargar el ranking",
+    "omittedNonCalculable": "Se omitieron contratistas sin horas válidas (> 0) porque su tasa no es calculable."
   },
   "spi": {
     "aria": "Índice de Desempeño en Seguridad",

@@ -186,6 +186,17 @@ describe('contractorsRouter — contractor exposure capture', () => {
     expect(saved.data()!.recordedBy).toBe(MEMBER_UID); // server-stamped, not client
     expect(saved.data()!.totalHoursWorked).toBe(120000);
   });
+
+  it('400 rejects totalHoursWorked <= 0 (P48-04)', async () => {
+    for (const badHours of [0, -10]) {
+      const res = await request(buildApp())
+        .post(path)
+        .set('x-test-uid', MEMBER_UID)
+        .set('x-test-role', 'prevencionista')
+        .send({ ...body, totalHoursWorked: badHours });
+      expect(res.status).toBe(400);
+    }
+  });
 });
 
 describe('contractorsRouter — performance (real incidents + exposure)', () => {
@@ -268,5 +279,73 @@ describe('contractorsRouter — performance (real incidents + exposure)', () => 
     expect(row.totalHoursWorked).toBe(200000);
     // TRIR = 2 * 200000 / 200000 = 2
     expect(row.report.trir).toBe(2);
+    expect(row.ratesCalculable).toBe(true);
+    expect(res.body.complete).toBe(true);
+    expect(res.body.degradedSources).toEqual([]);
+  });
+
+  it('200 marks legacy 0-hour contractor as ratesCalculable=false and report=null (never TRIR=0) (P48-04)', async () => {
+    H.db!._seed(`contractor_exposure_hours/${PROJECT_ID}_${CID}_2026-05`, {
+      projectId: PROJECT_ID,
+      contractorId: CID,
+      contractorName: 'Constructora Cero SpA',
+      period: '2026-05',
+      totalHoursWorked: 0,
+    });
+    const base = `tenants/${TENANT_ID}/projects/${PROJECT_ID}/incidents`;
+    H.db!._seed(`${base}/i1`, {
+      incidentType: 'incident',
+      severity: 'high',
+      contractorId: CID,
+      ts: '2026-05-10T09:00:00.000Z',
+      projectId: PROJECT_ID,
+    });
+
+    const res = await request(buildApp())
+      .get(`${perfPath}?period=2026-05`)
+      .set('x-test-uid', MEMBER_UID);
+    expect(res.status).toBe(200);
+    expect(res.body.contractors).toHaveLength(1);
+    const row = res.body.contractors[0];
+    expect(row.ratesCalculable).toBe(false);
+    expect(row.report).toBeNull();
+    expect(row.counts.totalRecordable).toBe(1);
+  });
+
+  it('200 surfaces complete=false and degradedSources when an incident source fails (P48-04)', async () => {
+    H.db!._seed(`contractor_exposure_hours/${PROJECT_ID}_${CID}_2026-05`, {
+      projectId: PROJECT_ID,
+      contractorId: CID,
+      contractorName: 'Constructora Andes SpA',
+      period: '2026-05',
+      totalHoursWorked: 100000,
+    });
+
+    const origCollection = H.db!.collection.bind(H.db!);
+    const spy = vi.spyOn(H.db!, 'collection').mockImplementation((colPath: string) => {
+      if (colPath === 'incidents') {
+        return {
+          where: () => ({
+            where: () => ({
+              get: () => Promise.reject(new Error('firestore_unavailable')),
+            }),
+            get: () => Promise.reject(new Error('firestore_unavailable')),
+          }),
+          get: () => Promise.reject(new Error('firestore_unavailable')),
+        } as unknown as ReturnType<typeof origCollection>;
+      }
+      return origCollection(colPath);
+    });
+
+    try {
+      const res = await request(buildApp())
+        .get(`${perfPath}?period=2026-05`)
+        .set('x-test-uid', MEMBER_UID);
+      expect(res.status).toBe(200);
+      expect(res.body.complete).toBe(false);
+      expect(res.body.degradedSources).toContain('incidents_top');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

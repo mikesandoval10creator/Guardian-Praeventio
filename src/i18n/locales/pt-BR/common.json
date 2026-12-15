@@ -5542,7 +5542,9 @@
     "noProject": "Selecione um projeto para ver o desempenho das empreiteiras (TRIR/LTIFR).",
     "colContractor": "Empreiteira",
     "colHours": "Horas",
-    "colRecordable": "Registráveis"
+    "colRecordable": "Registráveis",
+    "degradedWarning": "Leitura parcial de incidentes: algumas fontes não responderam, portanto as taxas podem estar subestimadas.",
+    "nonCalculable": "Não calculável"
   },
   "contractors": {
     "title": "Ranking de Empreiteiras",
@@ -5554,7 +5556,8 @@
   "contractorRanking": {
     "noProject": "Selecione um projeto para ver o ranking de risco das empreiteiras.",
     "loading": "Carregando ranking de empreiteiras…",
-    "error": "Não foi possível carregar o ranking"
+    "error": "Não foi possível carregar o ranking",
+    "omittedNonCalculable": "Empreiteiras sem horas válidas (> 0) foram omitidas porque a taxa não é calculável."
   },
   "spi": {
     "aria": "Índice de Desempenho em Segurança",
