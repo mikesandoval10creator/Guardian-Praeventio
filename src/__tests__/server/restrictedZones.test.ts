@@ -647,6 +647,27 @@ describe('POST /api/zones/entry-event', () => {
   });
 
   it('200 server re-evaluates and wins when zoneSnapshot + workerSnapshot provided', async () => {
+    // Seed an active 'caliente' permit owned by WORKER_UID so server-side
+    // permit verification confirms ownership.
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/work_permits/wp-hot-1`, {
+      id: 'wp-hot-1',
+      kind: 'caliente',
+      workerUid: WORKER_UID,
+      approverUid: 'sup-1',
+      approverRole: 'supervisor',
+      zoneId: 'z1',
+      taskDescription: 'Soldadura',
+      status: 'active',
+      preconditions: { workerHasTraining: true, workerHasEpp: true, workerMedicallyFit: true, checklist: { items: [] } },
+      createdAt: '2020-01-01T00:00:00.000Z',
+      approvedAt: '2020-01-01T00:00:00.000Z',
+      validFrom: '2020-01-01T00:00:00.000Z',
+      validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      cancelledAt: null,
+      cancelledReason: null,
+      fulfilledAt: null,
+    });
+
     // Client says allowed:false (missing EPP), but server re-evaluates with
     // full EPP list → allowed:true. Server value must be persisted.
     const res = await request(buildApp())
@@ -674,9 +695,50 @@ describe('POST /api/zones/entry-event', () => {
       .get();
     const stored = events.docs[0].data() as Record<string, unknown>;
     expect(stored.allowed).toBe(true);
+    expect(stored.permitVerification).toBe('server_verified');
     // clientEvaluation preserved forensically.
     const clientEval = stored.clientEvaluation as Record<string, unknown>;
     expect(clientEval.allowed).toBe(false);
+  });
+
+  it('200 server rejects spoofed permit kinds owned by another worker during re-evaluation (P106-01)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/work_permits/wp-other-hot`, {
+      id: 'wp-other-hot',
+      kind: 'caliente',
+      workerUid: 'other-worker-2',
+      approverUid: 'sup-1',
+      approverRole: 'supervisor',
+      zoneId: 'z1',
+      taskDescription: 'Soldadura ajena',
+      status: 'active',
+      preconditions: { workerHasTraining: true, workerHasEpp: true, workerMedicallyFit: true, checklist: { items: [] } },
+      createdAt: '2020-01-01T00:00:00.000Z',
+      approvedAt: '2020-01-01T00:00:00.000Z',
+      validFrom: '2020-01-01T00:00:00.000Z',
+      validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      cancelledAt: null,
+      cancelledReason: null,
+      fulfilledAt: null,
+    });
+
+    const res = await request(buildApp())
+      .post('/api/zones/entry-event')
+      .set('x-test-uid', WORKER_UID)
+      .send({
+        ...baseEntryBody,
+        evaluation: allowedEval,
+        zoneSnapshot: ZONE_HOT,
+        workerSnapshot: {
+          workerEppLabels: ['casco', 'guantes_calor'],
+          workerTrainings: ['loto'],
+          workerActivePermitKinds: ['caliente'], // spoofed from other-worker-2
+        },
+      });
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
+    const evaluation = body.evaluation as { allowed: boolean; missing: string[] };
+    expect(evaluation.allowed).toBe(false);
+    expect(evaluation.missing).toContain('Permit activo: caliente');
   });
 
   it('200 falls back to client evaluation when only zoneSnapshot provided (no workerSnapshot)', async () => {

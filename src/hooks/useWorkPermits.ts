@@ -18,13 +18,14 @@ export interface WorkPermitsResponse {
 
 export function useWorkPermits(
   projectId: string | null,
-  opts: { status?: WorkPermitStatus; kind?: WorkPermitKind } = {},
+  opts: { status?: WorkPermitStatus; kind?: WorkPermitKind; scope?: 'mine' } = {},
 ) {
   let path: string | null = null;
   if (projectId) {
     const qs = new URLSearchParams();
     if (opts.status) qs.set('status', opts.status);
     if (opts.kind) qs.set('kind', opts.kind);
+    if (opts.scope) qs.set('scope', opts.scope);
     const query = qs.toString();
     path = `/api/sprint-k/${projectId}/work-permits${
       query ? `?${query}` : ''
