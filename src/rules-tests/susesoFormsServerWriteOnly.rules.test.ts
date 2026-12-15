@@ -539,7 +539,7 @@ describe('suseso_forms — server-write-only create (issue #1919)', () => {
 
       expect(result.valid).toBe(true);
       expect(result.verificationStatus).toBe('verified');
-      expect(result.signerRut).toBe(SERVER_SIGNATURE.signerRut);
+      expect(result.signerRut).toBe('**.***.444-K');
       expect(verifySignature).toHaveBeenCalledWith(
         expect.objectContaining({
           context: expect.objectContaining({
