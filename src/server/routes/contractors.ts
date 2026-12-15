@@ -232,7 +232,7 @@ const contractorExposureCaptureSchema = z.object({
   contractorId: z.string().min(1).max(200).regex(/^[^/]+$/, 'contractorId cannot contain "/"'),
   contractorName: z.string().min(1).max(500),
   period: z.string().regex(PERIOD_RE, 'period must be YYYY-MM'),
-  totalHoursWorked: z.number().nonnegative().max(1e12),
+  totalHoursWorked: z.number().positive().max(1e12),
 });
 
 router.post(
@@ -319,22 +319,26 @@ export interface ContractorPerformanceRow {
   contractorId: string;
   contractorName: string;
   totalHoursWorked: number;
+  ratesCalculable: boolean;
   counts: IncidentCounts;
-  report: SafetyMetricsReport;
+  report: SafetyMetricsReport | null;
 }
 
 /** Resolve tenantId from the project doc (incidents may be nested under it). */
-async function resolveTenantId(projectId: string): Promise<string | null> {
+async function resolveTenantId(
+  projectId: string,
+): Promise<{ tenantId: string | null; degraded: boolean }> {
   try {
     const snap = await getFirestore().collection('projects').doc(projectId).get();
     const data = snap.exists ? snap.data() : null;
     if (data && typeof data.tenantId === 'string' && data.tenantId.length > 0) {
-      return data.tenantId;
+      return { tenantId: data.tenantId, degraded: false };
     }
+    return { tenantId: null, degraded: false };
   } catch (err) {
     logger.warn?.('contractors.tenant_lookup_failed', err);
+    return { tenantId: null, degraded: true };
   }
-  return null;
 }
 
 /** Parse a string / Firestore-timestamp `ts`-like value into an ISO string. */
@@ -376,8 +380,9 @@ function incidentContractorId(rec: Record<string, unknown>): string | null {
 async function readProjectIncidents(
   projectId: string,
   tenantId: string | null,
-): Promise<Array<Record<string, unknown>>> {
+): Promise<{ incidents: Array<Record<string, unknown>>; degradedSources: string[] }> {
   const db = getFirestore();
+  const degradedSources: string[] = [];
   const safeRead = async (
     label: string,
     fn: () => Promise<Array<Record<string, unknown>>>,
@@ -386,6 +391,7 @@ async function readProjectIncidents(
       return await fn();
     } catch (err) {
       logger.warn?.(`contractors.performance.${label}.read_failed`, err);
+      degradedSources.push(label);
       return [];
     }
   };
@@ -414,7 +420,7 @@ async function readProjectIncidents(
     const id = String(rec.id ?? '');
     if (id && !byId.has(id)) byId.set(id, rec);
   }
-  return [...byId.values()];
+  return { incidents: [...byId.values()], degradedSources };
 }
 
 router.get(
@@ -442,12 +448,23 @@ router.get(
 
       // Honest empty-state: nothing captured → empty roster (no fake rows).
       if (exposures.length === 0) {
-        return res.json({ period, contractors: [] as ContractorPerformanceRow[] });
+        return res.json({
+          period,
+          contractors: [] as ContractorPerformanceRow[],
+          complete: true,
+          degradedSources: [] as string[],
+        });
       }
 
       // 2. Real incidents of the period, grouped by their REAL contractorId.
-      const tenantId = await resolveTenantId(projectId);
-      const allIncidents = await readProjectIncidents(projectId, tenantId);
+      const tenantLookup = await resolveTenantId(projectId);
+      const { incidents: allIncidents, degradedSources } = await readProjectIncidents(
+        projectId,
+        tenantLookup.tenantId,
+      );
+      if (tenantLookup.degraded) {
+        degradedSources.unshift('project_tenant');
+      }
       const inPeriod = allIncidents.filter((rec) => periodOf(rec) === period);
       const incidentsByContractor = new Map<string, Array<Record<string, unknown>>>();
       for (const rec of inPeriod) {
@@ -459,6 +476,7 @@ router.get(
       }
 
       // 3. Per-contractor TRIR/LTIFR via the REAL OSHA engine.
+      // Never compute a 0 rate when totalHoursWorked <= 0 (legacy/corrupt record).
       const contractors: ContractorPerformanceRow[] = exposures
         .map((ex) => {
           const contractorId = ex.contractorId as string;
@@ -468,17 +486,25 @@ router.get(
               : contractorId;
           const rawHours = ex.totalHoursWorked;
           const totalHoursWorked =
-            typeof rawHours === 'number' && Number.isFinite(rawHours) && rawHours >= 0
+            typeof rawHours === 'number' && Number.isFinite(rawHours) && rawHours > 0
               ? rawHours
               : 0;
           const incidents = (incidentsByContractor.get(contractorId) ?? []) as RawIncidentDoc[];
           const counts = classifyIncidents(incidents);
-          const report = buildSafetyMetricsReport(counts, { totalHoursWorked }, period);
-          return { contractorId, contractorName, totalHoursWorked, counts, report };
+          const ratesCalculable = totalHoursWorked > 0;
+          const report = ratesCalculable
+            ? buildSafetyMetricsReport(counts, { totalHoursWorked }, period)
+            : null;
+          return { contractorId, contractorName, totalHoursWorked, ratesCalculable, counts, report };
         })
-        .sort((a, b) => b.report.trir - a.report.trir);
+        .sort((a, b) => (b.report?.trir ?? -1) - (a.report?.trir ?? -1));
 
-      return res.json({ period, contractors });
+      return res.json({
+        period,
+        contractors,
+        complete: degradedSources.length === 0,
+        degradedSources,
+      });
     } catch (err) {
       logger.error?.('contractors.performance.error', err);
       captureRouteError(err, 'contractors.performance');
