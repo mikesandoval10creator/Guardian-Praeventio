@@ -199,12 +199,22 @@ export async function createDs67Form(
     folioStore: MinimalFolioStore;
     formStore: MinimalDs67FormStore;
     now?: () => Date;
+    resolveCountry?: ResolveCountryFn;
   },
 ): Promise<CreateDs67Result> {
   if (!input.tenantId) throw new Error('tenantId required');
   if (!input.companyName) throw new Error('companyName required');
   if (!input.companyRut) throw new Error('companyRut required');
   if (!input.scopeOfApplication) throw new Error('scopeOfApplication required');
+
+  const country = await resolveCountrySafely(deps.resolveCountry, {
+    docType: 'DS67',
+    tenantId: input.tenantId,
+    formId: 'create',
+  });
+  if (country !== 'CL') {
+    throw new JurisdictionNotSupportedError('DS67', country);
+  }
 
   const now = (deps.now ?? (() => new Date()))();
   const year = now.getUTCFullYear();
