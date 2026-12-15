@@ -5740,5 +5740,13 @@
       "correction_reason": "Correction reason",
       "correction_reason_placeholder": "Minimum 20 characters. Explain what is corrected from the original folio."
     }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Apply to project",
+      "adopting": "Applying…",
+      "adopted": "Applied",
+      "adoptError": "Could not record adoption. Please retry."
+    }
   }
 }

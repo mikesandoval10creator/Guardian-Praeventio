@@ -5740,5 +5740,13 @@
       "correction_reason": "Motivo de la corrección",
       "correction_reason_placeholder": "Mínimo 20 caracteres. Explica qué se corrige del folio original."
     }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Aplicar en proyecto",
+      "adopting": "Aplicando…",
+      "adopted": "Aplicada",
+      "adoptError": "No se pudo registrar la adopción. Reintenta."
+    }
   }
 }

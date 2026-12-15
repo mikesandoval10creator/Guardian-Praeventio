@@ -5740,5 +5740,13 @@
       "correction_reason": "Motivo da correção",
       "correction_reason_placeholder": "Mínimo 20 caracteres. Explique o que é corrigido do fólio original."
     }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Aplicar no projeto",
+      "adopting": "Aplicando…",
+      "adopted": "Aplicada",
+      "adoptError": "Não foi possível registrar a adoção. Tente novamente."
+    }
   }
 }

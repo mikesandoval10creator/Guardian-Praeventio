@@ -68,4 +68,27 @@ export async function createLesson(
   return { ok: true };
 }
 
+export async function adoptLesson(
+  projectId: string,
+  lessonId: string,
+): Promise<{ lesson: Lesson; alreadyAdopted: boolean }> {
+  const authHeader = await apiAuthHeader();
+  const res = await fetch(
+    `/api/sprint-k/${encodeURIComponent(projectId)}/lessons/${encodeURIComponent(lessonId)}/adopt`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authHeader ? { Authorization: authHeader } : {}),
+      },
+      body: JSON.stringify({}),
+    },
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `http_${res.status}`);
+  }
+  return (await res.json()) as { lesson: Lesson; alreadyAdopted: boolean };
+}
+
 export type { Lesson, LessonScope };
