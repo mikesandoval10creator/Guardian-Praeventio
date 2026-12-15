@@ -55,4 +55,13 @@ describe('aggregateCrewMedallaStats — real project-level crew stats', () => {
     expect(stats.daysWithoutIncident).toBe(0);
     expect(stats.alertsResponded).toBe(0);
   });
+
+  it('aggregates persisted wisdomCapsulesCompleted when provided or recorded on crews', () => {
+    const stats = aggregateCrewMedallaStats(
+      [{ totalProcessesCompleted: 2, wisdomCapsulesCompleted: 12 }],
+      [],
+    );
+    expect(stats.wisdomCapsulesCompleted).toBe(12);
+    expect(aggregateCrewMedallaStats([], [], 30).wisdomCapsulesCompleted).toBe(30);
+  });
 });
