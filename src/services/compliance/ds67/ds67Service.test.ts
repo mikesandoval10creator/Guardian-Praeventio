@@ -139,6 +139,23 @@ describe('createDs67Form', () => {
     expect((await renderDs67UnsignedPayload(signedView)).payloadHashHex).toBe(payloadHashHex);
   });
 
+  it('ignores non-allowlisted extra fields when recomputing unsigned payload digest', async () => {
+    const folioStore = buildFolioStore();
+    const formStore = buildFormStore();
+    const { form, payloadHashHex } = await createDs67Form(baseInput, {
+      folioStore,
+      formStore,
+      now: () => new Date('2026-05-04T15:00:00.000Z'),
+    });
+    const decoratedView = {
+      ...form,
+      auditTag: 'extra-field-not-in-allowlist',
+      updatedAt: '2099-01-01T00:00:00.000Z',
+    } as Ds67Form;
+
+    expect((await renderDs67UnsignedPayload(decoratedView)).payloadHashHex).toBe(payloadHashHex);
+  });
+
   it('persists the form so it can be loaded back', async () => {
     const folioStore = buildFolioStore();
     const formStore = buildFormStore();
