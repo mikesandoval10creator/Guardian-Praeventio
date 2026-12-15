@@ -16,7 +16,8 @@ import {
   Check,
 } from 'lucide-react';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { processDocumentToNodes } from '../services/geminiService';
+import { processDocumentToNodes, processDocumentToNodesDetailed } from '../services/geminiService';
+import type { DocumentChunkError, DocumentIngestionResult } from '../services/gemini/operations';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useFirebase } from '../contexts/FirebaseContext';
 import {
@@ -41,8 +42,20 @@ export function KnowledgeIngestion() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [drafts, setDrafts] = useState<IngestedNodeDraft[]>([]);
+  const [failedChunks, setFailedChunks] = useState<DocumentChunkError[]>([]);
+  const [lastProvenance, setLastProvenance] = useState<{
+    sourceName: string;
+    sourceHash: string;
+    sourceExcerpt: string;
+    promptVersion: string;
+  } | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
-  const [result, setResult] = useState<{ success: boolean; nodesAdded: number; message: string } | null>(null);
+  const [result, setResult] = useState<{
+    success: boolean;
+    partial?: boolean;
+    nodesAdded: number;
+    message: string;
+  } | null>(null);
   const { addNode } = useRiskEngine();
   const isOnline = useOnlineStatus();
   const { toasts, show: showToast, dismiss } = useToast();
@@ -69,43 +82,152 @@ export function KnowledgeIngestion() {
     reader.readAsText(file);
   };
 
-  const handleProcess = async () => {
-    if (!text.trim() || !isOnline || !selectedProject || !retentionConsent) return;
+  const normalizeIngestionResult = (raw: unknown): DocumentIngestionResult => {
+    if (Array.isArray(raw)) {
+      return {
+        status: 'complete',
+        nodes: raw,
+        totalChunks: 1,
+        succeededChunks: 1,
+        failedChunks: [],
+      };
+    }
+    if (raw && typeof raw === 'object' && 'status' in raw && 'nodes' in raw) {
+      return raw as DocumentIngestionResult;
+    }
+    return {
+      status: 'failed',
+      nodes: [],
+      totalChunks: 1,
+      succeededChunks: 0,
+      failedChunks: [],
+    };
+  };
 
+  const handleProcess = async () => {
+    if (!text.trim() || !isOnline || !selectedProject || !retentionConsent || isProcessing) return;
+
+    const processedText = text;
     setIsProcessing(true);
     setResult(null);
+    setFailedChunks([]);
 
     try {
       const { sanitizedText, sourceHash, sourceExcerpt } =
-        sanitizeUntrustedDocumentText(text);
-      const extractedNodes: unknown[] = await processDocumentToNodes(sanitizedText);
+        sanitizeUntrustedDocumentText(processedText);
+      const rawRes: unknown =
+        typeof processDocumentToNodesDetailed === 'function'
+          ? await processDocumentToNodesDetailed(sanitizedText)
+          : await processDocumentToNodes(sanitizedText);
+      const ingestion = normalizeIngestionResult(rawRes);
       const provenance = {
         sourceName,
         sourceHash,
         sourceExcerpt,
         promptVersion: INGESTION_PROMPT_VERSION,
       };
-      const validDrafts = extractedNodes
+      setLastProvenance(provenance);
+      const validDrafts = ingestion.nodes
         .map((node: unknown, idx: number) => validateIngestedNodeDto(node, provenance, idx))
         .filter((d: IngestedNodeDraft | null): d is IngestedNodeDraft => d !== null);
 
       setDrafts(validDrafts);
+      setFailedChunks(ingestion.failedChunks);
+
+      if (ingestion.status === 'failed') {
+        setResult({
+          success: false,
+          nodesAdded: 0,
+          message: `Error: fallaron ${ingestion.failedChunks.length || ingestion.totalChunks} de ${ingestion.totalChunks} fragmentos. El texto fuente se conservó para reintentar.`,
+        });
+        return;
+      }
+
+      if (ingestion.status === 'partial') {
+        setResult({
+          success: false,
+          partial: true,
+          nodesAdded: 0,
+          message: `Procesamiento parcial: se extrajeron ${validDrafts.length} borradores, pero fallaron ${ingestion.failedChunks.length} de ${ingestion.totalChunks} fragmentos. El texto fuente se conservó.`,
+        });
+        return;
+      }
+
+      if (validDrafts.length === 0) {
+        setResult({
+          success: false,
+          nodesAdded: 0,
+          message: 'No se obtuvieron nodos válidos tras la validación de seguridad. El texto fuente se conservó.',
+        });
+        return;
+      }
+
       setResult({
         success: true,
         nodesAdded: 0,
-        message:
-          validDrafts.length > 0
-            ? `Se extrajeron ${validDrafts.length} borradores para revisión humana. Ningún nodo entra al grafo sin aprobación.`
-            : 'No se obtuvieron nodos válidos tras la validación de seguridad.',
+        message: `Se extrajeron ${validDrafts.length} borradores para revisión humana. Ningún nodo entra al grafo sin aprobación.`,
       });
-      // Retention minimization: clear raw source text after extraction.
-      setText('');
+      // Retention minimization: clear raw source text only on complete extraction of valid drafts,
+      // and never wipe concurrent edits made after capture.
+      setText((curr) => (curr === processedText ? '' : curr));
     } catch (error) {
       logger.error('Error processing document:', error);
       setResult({
         success: false,
         nodesAdded: 0,
-        message: 'Hubo un error al procesar el documento. Por favor, intenta de nuevo.',
+        message: 'Hubo un error al procesar el documento. El texto fuente se conservó para reintentar.',
+      });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleRetryFailedChunks = async () => {
+    if (failedChunks.length === 0 || isProcessing || !isOnline || !lastProvenance) return;
+    setIsProcessing(true);
+    try {
+      const overrides = failedChunks.map((c) => ({
+        chunkIndex: c.chunkIndex,
+        chunkText: c.chunkText,
+      }));
+      const rawRes: unknown =
+        typeof processDocumentToNodesDetailed === 'function'
+          ? await processDocumentToNodesDetailed('', overrides)
+          : await processDocumentToNodes(overrides.map((c) => c.chunkText).join('\n\n'));
+      const retryResult = normalizeIngestionResult(rawRes);
+      const baseIndex = drafts.length;
+      const newDrafts = retryResult.nodes
+        .map((node: unknown, idx: number) =>
+          validateIngestedNodeDto(node, lastProvenance, baseIndex + idx),
+        )
+        .filter((d: IngestedNodeDraft | null): d is IngestedNodeDraft => d !== null);
+
+      const mergedDrafts = [...drafts, ...newDrafts];
+      setDrafts(mergedDrafts);
+      setFailedChunks(retryResult.failedChunks);
+
+      if (retryResult.failedChunks.length === 0 && mergedDrafts.length > 0) {
+        setResult({
+          success: true,
+          nodesAdded: 0,
+          message: `Reintento completado: ${mergedDrafts.length} borradores listos para revisión humana.`,
+        });
+        setText('');
+      } else {
+        setResult({
+          success: false,
+          partial: mergedDrafts.length > 0,
+          nodesAdded: 0,
+          message: `Persisten ${retryResult.failedChunks.length} fragmentos con error. El texto fuente se conservó.`,
+        });
+      }
+    } catch (error) {
+      logger.error('Error retrying failed chunks:', error);
+      setResult({
+        success: false,
+        partial: drafts.length > 0,
+        nodesAdded: 0,
+        message: 'Falló el reintento de fragmentos. El texto fuente se conservó.',
       });
     } finally {
       setIsProcessing(false);
@@ -203,14 +325,16 @@ export function KnowledgeIngestion() {
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
+              disabled={isProcessing || isUploading}
               placeholder="Ej: PROCEDIMIENTO DE TRABAJO SEGURO EN ALTURA. 1. Objetivo: Establecer las normas... 2. Alcance... 3. Responsabilidades..."
-              className="w-full h-64 bg-elevated border border-default-token rounded-xl p-4 text-sm text-primary-token placeholder:text-zinc-400 dark:placeholder:text-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all resize-none mb-4"
+              className="w-full h-64 bg-elevated border border-default-token rounded-xl p-4 text-sm text-primary-token placeholder:text-zinc-400 dark:placeholder:text-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all resize-none mb-4 disabled:opacity-60 disabled:cursor-not-allowed"
             />
 
             <label className="flex items-start gap-2.5 text-xs text-secondary-token mb-4 cursor-pointer">
               <input
                 type="checkbox"
                 checked={retentionConsent}
+                disabled={isProcessing}
                 onChange={(e) => setRetentionConsent(e.target.checked)}
                 data-testid="ingestion-retention-consent"
                 className="mt-0.5 rounded border-default-token"
@@ -233,7 +357,7 @@ export function KnowledgeIngestion() {
                     accept=".txt,.md,.json" 
                     className="hidden" 
                     onChange={handleFileUpload}
-                    disabled={isUploading}
+                    disabled={isUploading || isProcessing}
                   />
                 </label>
                 <button
@@ -277,8 +401,25 @@ export function KnowledgeIngestion() {
               >
                 {result.success ? <CheckCircle2 className="w-5 h-5 shrink-0" /> : <AlertTriangle className="w-5 h-5 shrink-0" />}
                 <div>
-                  <h4 className="text-sm font-bold mb-1">{result.success ? 'Revisión de Conocimiento' : 'Error de Procesamiento'}</h4>
+                  <h4 className="text-sm font-bold mb-1">
+                    {result.success
+                      ? 'Revisión de Conocimiento'
+                      : result.partial
+                        ? 'Procesamiento Parcial'
+                        : 'Error de Procesamiento'}
+                  </h4>
                   <p className="text-xs opacity-80">{result.message}</p>
+                  {failedChunks.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="retry-failed-chunks"
+                      onClick={handleRetryFailedChunks}
+                      disabled={isProcessing || !isOnline}
+                      className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold disabled:opacity-50"
+                    >
+                      Reintentar {failedChunks.length} fragmento(s) fallido(s)
+                    </button>
+                  )}
                 </div>
               </motion.div>
             )}

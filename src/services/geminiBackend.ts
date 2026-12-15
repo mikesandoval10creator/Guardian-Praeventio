@@ -107,6 +107,7 @@ export {
 export {
   generateISOAuditChecklist,
   processDocumentToNodes,
+  processDocumentToNodesDetailed,
   auditAISuggestion,
   analyzeDocumentCompliance,
   investigateIncidentWithAI,

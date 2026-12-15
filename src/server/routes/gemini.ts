@@ -221,6 +221,7 @@ const ALLOWED_GEMINI_ACTIONS = [
   'generateEmergencyScenario',
   'generateRealisticIoTEvent',
   'processDocumentToNodes',
+  'processDocumentToNodesDetailed',
   'simulateRiskPropagation',
   'enrichNodeData',
   'analyzeRootCauses',
@@ -319,6 +320,7 @@ const GEMINI_ACTION_MODEL: Record<string, string> = {
   // ── Reasoning (Gemini Pro) — the expensive path that was under-billed ──
   generateISOAuditChecklist: AI_MODEL_REASONING, // gemini/operations.ts
   processDocumentToNodes: AI_MODEL_REASONING, // gemini/operations.ts
+  processDocumentToNodesDetailed: AI_MODEL_REASONING, // gemini/operations.ts
   investigateIncidentWithAI: AI_MODEL_REASONING, // gemini/operations.ts
   evaluateMinsalCompliance: AI_MODEL_REASONING, // gemini/compliance.ts
   processGlobalSafetyAudit: AI_MODEL_REASONING, // gemini/compliance.ts
