@@ -565,6 +565,10 @@ describe('POST /api/zones/entry-event', () => {
   });
 
   it('200 persists allowed entry event + audit log (founder directive: always records)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/restricted_zones/${ZONE_HOT.id}`, {
+      ...ZONE_HOT,
+      rules: { requiredEpp: [], requiredTrainings: [], requiresPermit: false, responsibleUid: SUPERVISOR_UID },
+    });
     const res = await request(buildApp())
       .post('/api/zones/entry-event')
       .set('x-test-uid', WORKER_UID)
@@ -646,7 +650,8 @@ describe('POST /api/zones/entry-event', () => {
     expect(Array.isArray(clientEval.missing)).toBe(true);
   });
 
-  it('200 server re-evaluates and wins when zoneSnapshot + workerSnapshot provided', async () => {
+  it('200 server re-evaluates against canonical zone and wins when zoneSnapshot + workerSnapshot provided', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/restricted_zones/${ZONE_HOT.id}`, ZONE_HOT as unknown as Record<string, unknown>);
     // Seed an active 'caliente' permit owned by WORKER_UID so server-side
     // permit verification confirms ownership.
     H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/work_permits/wp-hot-1`, {
@@ -702,6 +707,7 @@ describe('POST /api/zones/entry-event', () => {
   });
 
   it('200 server rejects spoofed permit kinds owned by another worker during re-evaluation (P106-01)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/restricted_zones/${ZONE_HOT.id}`, ZONE_HOT as unknown as Record<string, unknown>);
     H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/work_permits/wp-other-hot`, {
       id: 'wp-other-hot',
       kind: 'caliente',
@@ -741,8 +747,72 @@ describe('POST /api/zones/entry-event', () => {
     expect(evaluation.missing).toContain('Permit activo: caliente');
   });
 
-  it('200 falls back to client evaluation when only zoneSnapshot provided (no workerSnapshot)', async () => {
-    // Server skips re-evaluation if EITHER snapshot is absent.
+  it('200 ignores client zoneSnapshot config and uses canonical zone (P106-02)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/restricted_zones/${ZONE_HOT.id}`, ZONE_HOT as unknown as Record<string, unknown>);
+    const spoofedEasyZone = { ...ZONE_HOT, rules: { requiredEpp: [], requiredTrainings: [], requiresPermit: false, responsibleUid: SUPERVISOR_UID } };
+    const res = await request(buildApp())
+      .post('/api/zones/entry-event')
+      .set('x-test-uid', WORKER_UID)
+      .send({
+        ...baseEntryBody,
+        evaluation: allowedEval,
+        zoneSnapshot: spoofedEasyZone,
+        workerSnapshot: {
+          workerEppLabels: [],
+          workerTrainings: [],
+          workerActivePermitKinds: [],
+        },
+      });
+    expect(res.status).toBe(200);
+    const body = res.body as { verified: boolean; evaluationSource: string; evaluation: { allowed: boolean; missing: string[] } };
+    expect(body.verified).toBe(true);
+    expect(body.evaluationSource).toBe('server_canonical');
+    expect(body.evaluation.allowed).toBe(false);
+    expect(body.evaluation.missing.length).toBeGreaterThan(0);
+  });
+
+  it('200 marks unknown_unverified (allowed=false) on snapshot ID mismatch without physical block (P106-02)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/restricted_zones/${ZONE_HOT.id}`, ZONE_HOT as unknown as Record<string, unknown>);
+    const res = await request(buildApp())
+      .post('/api/zones/entry-event')
+      .set('x-test-uid', WORKER_UID)
+      .send({
+        ...baseEntryBody,
+        evaluation: allowedEval,
+        zoneSnapshot: { ...ZONE_HOT, id: 'z-other' },
+      });
+    expect(res.status).toBe(200);
+    const body = res.body as { verified: boolean; evaluationSource: string; evaluation: { allowed: boolean } };
+    expect(body.verified).toBe(false);
+    expect(body.evaluationSource).toBe('unknown_unverified');
+    expect(body.evaluation.allowed).toBe(false);
+
+    const events = await H.db!
+      .collection(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/zone_entry_events`)
+      .get();
+    const stored = events.docs[0].data() as Record<string, unknown>;
+    expect(stored.zoneSnapshotMismatch).toBe(true);
+    expect(stored.allowed).toBe(false);
+  });
+
+  it('200 marks unknown_unverified (allowed=false) when zone belongs to another project (P106-02)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/other-project/restricted_zones/${ZONE_HOT.id}`, ZONE_HOT as unknown as Record<string, unknown>);
+    const res = await request(buildApp())
+      .post('/api/zones/entry-event')
+      .set('x-test-uid', WORKER_UID)
+      .send({
+        ...baseEntryBody,
+        evaluation: allowedEval,
+      });
+    expect(res.status).toBe(200);
+    const body = res.body as { verified: boolean; evaluationSource: string; evaluation: { allowed: boolean } };
+    expect(body.verified).toBe(false);
+    expect(body.evaluationSource).toBe('unknown_unverified');
+    expect(body.evaluation.allowed).toBe(false);
+  });
+
+  it('200 evaluates canonical zone even when workerSnapshot is omitted (P106-02)', async () => {
+    H.db!._seed(`tenants/${TENANT_ID}/projects/${PROJECT_ID}/restricted_zones/${ZONE_HOT.id}`, ZONE_HOT as unknown as Record<string, unknown>);
     const res = await request(buildApp())
       .post('/api/zones/entry-event')
       .set('x-test-uid', WORKER_UID)
@@ -750,12 +820,18 @@ describe('POST /api/zones/entry-event', () => {
         ...baseEntryBody,
         evaluation: allowedEval,
         zoneSnapshot: ZONE_HOT,
-        // workerSnapshot omitted → no server re-evaluation
       });
     expect(res.status).toBe(200);
-    const body = res.body as Record<string, unknown>;
-    const evaluation = body.evaluation as Record<string, unknown>;
-    expect(evaluation.allowed).toBe(true);
+    const body = res.body as {
+      verified: boolean;
+      evaluationSource: string;
+      workerDeclarationSource: string;
+      evaluation: { allowed: boolean };
+    };
+    expect(body.verified).toBe(true);
+    expect(body.evaluationSource).toBe('server_canonical');
+    expect(body.workerDeclarationSource).toBe('omitted');
+    expect(body.evaluation.allowed).toBe(false);
   });
 
   it('eventId shape matches zev_<ts>_<uuid> contract', async () => {

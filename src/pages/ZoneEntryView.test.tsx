@@ -24,8 +24,9 @@ vi.mock('../components/zones/RestrictedZonesMapOverlay', () => ({
   ),
 }));
 
+const projectState = { selectedProject: { id: 'p1', name: 'Faena 1' } };
 vi.mock('../contexts/ProjectContext', () => ({
-  useProject: () => ({ selectedProject: { id: 'p1', name: 'Faena 1' } }),
+  useProject: () => projectState,
 }));
 
 vi.mock('../hooks/useOnlineStatus', () => ({
@@ -64,6 +65,7 @@ const HOT_ZONE: RestrictedZone = {
 };
 
 beforeEach(() => {
+  projectState.selectedProject = { id: 'p1', name: 'Faena 1' };
   listZonesMock.mockReset();
   logEntryMock.mockReset();
   useWorkPermitsMock.mockReset();
@@ -179,5 +181,30 @@ describe('<ZoneEntryView /> — worker restricted-zones surface', () => {
     expect(payload.workerSnapshot.workerActivePermitKinds).toEqual([]);
     expect(payload.evaluation.missing).toContain('Permit activo: caliente');
     expect(payload.evaluation.allowed).toBe(false);
+  });
+
+  it('limpia zonas, selección, checkboxes y gateInput al cambiar projectId (P106-02)', async () => {
+    listZonesMock.mockResolvedValue({ zones: [HOT_ZONE] });
+    const { rerender } = render(<ZoneEntryView />);
+
+    await screen.findByTestId('zone-row-z1');
+    fireEvent.click(screen.getByTestId('zone-prepare-z1'));
+    expect(screen.getByTestId('zone-prepare-panel')).toBeInTheDocument();
+
+    // Switch to project B with a pending load
+    let resolveB!: (v: { zones: typeof HOT_ZONE[] }) => void;
+    listZonesMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveB = resolve;
+      }),
+    );
+    projectState.selectedProject = { id: 'proj-B', name: 'Faena B' };
+    rerender(<ZoneEntryView />);
+
+    expect(screen.queryByTestId('zone-prepare-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('zone-row-z1')).not.toBeInTheDocument();
+
+    resolveB({ zones: [{ ...HOT_ZONE, id: 'z-b1', name: 'Zona B1' }] });
+    expect(await screen.findByTestId('zone-row-z-b1')).toBeInTheDocument();
   });
 });
