@@ -161,8 +161,14 @@ export interface MinimalCollectionRef {
   where(field: string, op: string, value: any): MinimalCollectionRef;
 }
 
+export interface MinimalTransaction {
+  get(ref: MinimalDocRef): Promise<MinimalDocSnap>;
+  update(ref: MinimalDocRef, data: any): void | Promise<void>;
+}
+
 export interface MinimalComplianceDb {
   collection(name: string): MinimalCollectionRef;
+  runTransaction?<T>(fn: (tx: MinimalTransaction) => Promise<T>): Promise<T>;
 }
 
 // ---------------------------------------------------------------------------
@@ -409,15 +415,52 @@ export async function processDataAccessRequest(
   } = {},
 ): Promise<DataAccessRequest> {
   const ref = db.collection(REQUESTS_COLLECTION).doc(requestId);
-  const snap = await ref.get();
-  if (!snap.exists) {
-    throw new ComplianceError('not_found', 'Request not found', 404);
+  const claim = async (): Promise<
+    { outcome: 'claimed'; current: DataAccessRequest } | { outcome: 'completed'; current: DataAccessRequest }
+  > => {
+    const evaluateAndClaim = async (
+      readSnap: () => Promise<MinimalDocSnap>,
+      writeClaim: (data: Record<string, unknown>) => void | Promise<void>,
+    ) => {
+      const snap = await readSnap();
+      if (!snap.exists) {
+        throw new ComplianceError('not_found', 'Request not found', 404);
+      }
+      const current = { id: snap.id, ...(snap.data() as Omit<DataAccessRequest, 'id'>) };
+      if (current.status === 'completed') {
+        return { outcome: 'completed' as const, current };
+      }
+      if (current.status === 'processing') {
+        throw new ComplianceError('already_processing', 'Request is already being processed', 409);
+      }
+      const processingClaimedAt = Date.now();
+      await writeClaim({
+        status: 'processing' as DataAccessRequestStatus,
+        processingClaimedAt,
+      });
+      return { outcome: 'claimed' as const, current: { ...current, processingClaimedAt } };
+    };
+
+    if (typeof db.runTransaction === 'function') {
+      return db.runTransaction((tx) =>
+        evaluateAndClaim(
+          () => tx.get(ref),
+          (patch) => tx.update(ref, patch),
+        ),
+      );
+    }
+
+    return evaluateAndClaim(
+      () => ref.get(),
+      (patch) => ref.update(patch),
+    );
+  };
+
+  const claimResult = await claim();
+  if (claimResult.outcome === 'completed') {
+    return claimResult.current;
   }
-  const current = { id: snap.id, ...(snap.data() as Omit<DataAccessRequest, 'id'>) };
-  if (current.status === 'completed') {
-    return current;
-  }
-  await ref.update({ status: 'processing' as DataAccessRequestStatus });
+  const current = claimResult.current;
 
   let exportedToUrl: string | undefined;
   try {
