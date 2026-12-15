@@ -64,7 +64,11 @@ export function calculateInvoiceTotals(
     0,
   );
 
-  if (!applyIVA || currency !== 'CLP') {
+  if (currency === 'CLP' && !applyIVA) {
+    throw new Error('CLP invoices require 19% IVA (SII Chile)');
+  }
+
+  if (currency !== 'CLP') {
     return { subtotal, iva: 0, total: subtotal, currency };
   }
 
