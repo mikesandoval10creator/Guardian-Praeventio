@@ -289,4 +289,25 @@ describe('SmartConnectionsPanel', () => {
     expect(h.createNode).not.toHaveBeenCalled();
     expect(h.createEdge).not.toHaveBeenCalled();
   });
+
+  it('mantiene el contenedor externo pointer-events-none y acota altura móvil (max-h-28) para no bloquear tarjetas inferiores', () => {
+    h.smartActions = [
+      {
+        id: 'suggest-normatives-for-project',
+        label: 'Sugerir normativas del proyecto',
+        description: 'Identifica normativas aplicables según el contexto.',
+        context: ['general'],
+        icon: 'BookOpen',
+        priority: 'medium',
+      },
+    ];
+
+    const { container } = render(<SmartConnectionsPanel />);
+    const wrapper = container.firstElementChild as HTMLElement;
+    expect(wrapper.className).toContain('pointer-events-none');
+    const panel = screen.getByTestId('smart-connections-panel');
+    expect(panel.className).toContain('pointer-events-auto');
+    expect(panel.className).toContain('max-h-28');
+    expect(panel.className).toContain('sm:max-h-[70vh]');
+  });
 });

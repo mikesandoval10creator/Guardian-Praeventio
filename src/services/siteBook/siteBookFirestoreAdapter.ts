@@ -2,9 +2,9 @@
 //
 // Mapea el servicio puro `siteBookService.ts` a Firestore Admin SDK.
 //
-// Schema:
-//   tenants/{tid}/projects/{pid}/sitebook_entries/{folio}
-//   tenants/{tid}/projects/{pid}/sitebook_counters/{year}  (atomic counter)
+// Schema (canónico — compartido con SiteBook.tsx, siteBookStore.ts y sitebookSignRoutes.ts):
+//   projects/{pid}/site_book_entries/{entry.id}
+//   projects/{pid}/site_book_counters/{year}  (atomic counter)
 //
 // Indexes mínimos (firestore.indexes.json):
 //   (year DESC, sequenceNumber DESC)
@@ -22,7 +22,7 @@ import type {
   SiteBookEntry,
   SiteBookEntryKind,
 } from './siteBookService.js';
-import { createEntry, signEntry } from './siteBookService.js';
+import { createCorrection, createEntry, signEntry, SiteBookValidationError } from './siteBookService.js';
 import { getFirestore } from 'firebase-admin/firestore';
 import {
   crdtToEntry,
@@ -76,18 +76,18 @@ interface SbTransaction {
 // Path helpers
 // ────────────────────────────────────────────────────────────────────────
 
-const SITEBOOK_PATH = (tid: string, pid: string) =>
-  `tenants/${tid}/projects/${pid}/sitebook_entries`;
-const COUNTER_PATH = (tid: string, pid: string) =>
-  `tenants/${tid}/projects/${pid}/sitebook_counters`;
+const SITEBOOK_PATH = (_tid: string | undefined, pid: string) =>
+  `projects/${pid}/site_book_entries`;
+const COUNTER_PATH = (_tid: string | undefined, pid: string) =>
+  `projects/${pid}/site_book_counters`;
 /**
  * Drafts CRDT — solo se materializan mientras la entry está open. Al
  * firmar, el draft se borra (atomic en `signAndPersist`) y solo queda
  * la entry flat. Cada doc almacena `CrdtSiteBookEntry` completo (stamps
  * + OR-Set metadata) para soportar merges multi-supervisor.
  */
-const CRDT_DRAFT_PATH = (tid: string, pid: string) =>
-  `tenants/${tid}/projects/${pid}/sitebook_crdt_drafts`;
+const CRDT_DRAFT_PATH = (_tid: string | undefined, pid: string) =>
+  `projects/${pid}/site_book_crdt_drafts`;
 
 // ────────────────────────────────────────────────────────────────────────
 // Adapter
@@ -121,7 +121,9 @@ export class SiteBookAdapter {
   }
 
   /**
-   * Crea una entry usando el counter atómico. Persiste status='open'.
+   * Crea una entry usando el counter atómico. Persiste status='open'
+   * bajo el doc ID canónico (`entry.id`, compartido con siteBookStore y
+   * sitebookSignRoutes).
    */
   async createAndPersist(
     input: Omit<CreateEntryInput, 'sequenceNumber' | 'year'>,
@@ -131,18 +133,65 @@ export class SiteBookAdapter {
     const entry = createEntry({ ...input, year, sequenceNumber: seq });
     const ref = this.deps.db
       .collection(SITEBOOK_PATH(this.deps.tenantId, this.deps.projectId))
-      .doc(entry.folio);
+      .doc(entry.id);
     await ref.set(serialize(entry));
     return entry;
   }
 
-  async getByFolio(folio: string): Promise<SiteBookEntry | null> {
+  /**
+   * Crea una nueva entrada de corrección referenciando una entrada firmada
+   * original. La entrada original permanece inmutable.
+   */
+  async createCorrectionAndPersist(
+    originalFolio: string,
+    input: Omit<CreateEntryInput, 'sequenceNumber' | 'year' | 'kind'> & {
+      correctionReason: string;
+    },
+    year: number,
+  ): Promise<SiteBookEntry> {
+    const original = await this.getByFolio(originalFolio);
+    if (!original) {
+      throw new SiteBookValidationError(
+        'ORIGINAL_NOT_FOUND',
+        `original entry '${originalFolio}' not found`,
+      );
+    }
+    if (original.status !== 'signed') {
+      throw new SiteBookValidationError(
+        'CAN_ONLY_CORRECT_SIGNED',
+        `only signed entries can be corrected, got '${original.status}'`,
+      );
+    }
+    if (input.correctionReason.trim().length < 20) {
+      throw new SiteBookValidationError(
+        'REASON_TOO_SHORT',
+        'correctionReason must be at least 20 chars',
+      );
+    }
+    const seq = await this.nextSequenceNumber(year);
+    const correction = createCorrection(original, {
+      ...input,
+      year,
+      sequenceNumber: seq,
+    });
     const ref = this.deps.db
       .collection(SITEBOOK_PATH(this.deps.tenantId, this.deps.projectId))
-      .doc(folio);
-    const snap = await ref.get();
-    if (!snap.exists) return null;
-    return deserialize(snap.data());
+      .doc(correction.id);
+    await ref.set(serialize(correction));
+    return correction;
+  }
+
+  async getByFolio(folio: string): Promise<SiteBookEntry | null> {
+    const col = this.deps.db.collection(
+      SITEBOOK_PATH(this.deps.tenantId, this.deps.projectId),
+    );
+    const byField = await col.where('folio', '==', folio).limit(1).get();
+    if (!byField.empty) {
+      return deserialize(byField.docs[0].data());
+    }
+    const legacySnap = await col.doc(folio).get();
+    if (!legacySnap.exists) return null;
+    return deserialize(legacySnap.data());
   }
 
   /**
@@ -154,9 +203,12 @@ export class SiteBookAdapter {
     folio: string,
     signature: NonNullable<SiteBookEntry['signature']>,
   ): Promise<SiteBookEntry> {
-    const ref = this.deps.db
-      .collection(SITEBOOK_PATH(this.deps.tenantId, this.deps.projectId))
-      .doc(folio);
+    const col = this.deps.db.collection(
+      SITEBOOK_PATH(this.deps.tenantId, this.deps.projectId),
+    );
+    const byField = await col.where('folio', '==', folio).limit(1).get();
+    const docId = !byField.empty ? byField.docs[0].id : folio;
+    const ref = col.doc(docId);
     return this.deps.db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists) throw new Error(`siteBook entry ${folio} not found`);

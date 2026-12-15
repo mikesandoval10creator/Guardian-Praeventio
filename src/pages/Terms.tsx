@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, FileText } from 'lucide-react';
+import { ArrowLeft, FileText, AlertTriangle, Globe } from 'lucide-react';
 import { TERMS_CONTENT_ES_CL } from '../services/legal/termsContent';
 
 /**
@@ -11,16 +11,19 @@ import { TERMS_CONTENT_ES_CL } from '../services/legal/termsContent';
  * dentro del flujo de listado público (Marketplace / Play Store / web).
  */
 export function Terms() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const content = TERMS_CONTENT_ES_CL;
 
-  // Formato es-CL para la fecha — coincide con el patrón usado en PrivacyPolicy.
+  // Format date-only ISO in UTC so America/Santiago (UTC-3/-4) never shifts
+  // '2026-06-21' back to '20 de junio de 2026' (P09-F03).
   const lastUpdatedFormatted = new Date(content.lastUpdatedISO).toLocaleDateString('es-CL', {
     year: 'numeric',
     month: 'long',
     day: 'numeric',
+    timeZone: 'UTC',
   });
+  const isSpanishLocale = (i18n.language || 'es-CL').toLowerCase().startsWith('es');
 
   return (
     <div className="min-h-screen bg-surface text-primary-token font-sans">
@@ -45,9 +48,36 @@ export function Terms() {
           </div>
         </div>
 
-        <p className="text-muted-token text-sm mb-8">
-          {t('terms.lastUpdated', 'Última actualización')}: {lastUpdatedFormatted}
+        <p className="text-muted-token text-sm mb-6">
+          {t('terms.lastUpdated', 'Última actualización')}: {lastUpdatedFormatted} · Versión {content.lastUpdatedISO}
         </p>
+
+        {/* P09-F01: visible draft status banner */}
+        <div
+          data-testid="terms-draft-banner"
+          className="mb-6 p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs flex items-start gap-3"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-bold">Documento en borrador — pendiente de certificación legal</p>
+            <p className="mt-1 opacity-90">
+              Esta página publica el texto de referencia vigente ({content.lastUpdatedISO}) bajo jurisdicción chilena (es-CL) mientras se completa la revisión legal definitiva.
+            </p>
+          </div>
+        </div>
+
+        {/* P09-F02: explicit scope notice for non-Spanish locales */}
+        {!isSpanishLocale && (
+          <div
+            data-testid="terms-locale-notice"
+            className="mb-6 p-3 rounded-xl border border-default-token bg-elevated text-secondary-token text-xs flex items-center gap-2.5"
+          >
+            <Globe className="w-4 h-4 shrink-0 text-emerald-500" />
+            <span>
+              Este documento se publica actualmente en español (Chile, es-CL) como referencia de la jurisdicción aplicable.
+            </span>
+          </div>
+        )}
 
         <div className="space-y-8 text-secondary-token text-sm leading-relaxed">
           {content.sections.map((section, idx) => (

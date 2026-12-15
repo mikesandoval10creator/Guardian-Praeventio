@@ -20,6 +20,7 @@ import { type MedallaStats } from './positiveXp';
 export interface CrewStatDoc {
   totalProcessesCompleted?: number;
   daysWithoutIncident?: number;
+  wisdomCapsulesCompleted?: number;
 }
 
 export interface ProcessStatDoc {
@@ -31,13 +32,15 @@ const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)
 export function aggregateCrewMedallaStats(
   crews: CrewStatDoc[],
   processes: ProcessStatDoc[],
+  wisdomCapsulesCompleted?: number,
 ): MedallaStats {
+  const fromCrews = crews.reduce((s, c) => s + num(c.wisdomCapsulesCompleted), 0);
   return {
     totalProcessesCompleted: crews.reduce((s, c) => s + num(c.totalProcessesCompleted), 0),
     daysWithoutIncident: crews.reduce((m, c) => Math.max(m, num(c.daysWithoutIncident)), 0),
     alertsResponded: processes.reduce((s, p) => s + num(p.alertsResponded), 0),
-    // Not tracked at project/crew level yet — honest 0, never a fabricated count.
-    wisdomCapsulesCompleted: 0,
+    wisdomCapsulesCompleted:
+      wisdomCapsulesCompleted !== undefined ? num(wisdomCapsulesCompleted) : fromCrews,
     nearMissesReported: 0,
   };
 }

@@ -15,9 +15,16 @@ import {
 } from 'lucide-react';
 import { useUniversalKnowledge } from '../../contexts/UniversalKnowledgeContext';
 import { useFirebase } from '../../contexts/FirebaseContext';
+import { useProject } from '../../contexts/ProjectContext';
+import { apiAuthHeaders } from '../../lib/apiAuth';
 import { generateSafetyCapsule } from '../../services/geminiService';
 import type { SafetyCapsuleDto } from '../../lib/safetyCapsule';
 import { logger } from '../../utils/logger';
+
+interface SafetyCapsuleHistoryItem extends SafetyCapsuleDto {
+  id: string;
+  completedAt?: string;
+}
 
 function CapsulePlayback({ capsule }: { capsule: SafetyCapsuleDto }) {
   const { t, i18n } = useTranslation();
@@ -87,10 +94,19 @@ export function SafetyCapsules() {
   const { t } = useTranslation();
   const { nodes } = useUniversalKnowledge();
   const { user } = useFirebase();
+  const { selectedProject } = useProject();
+  const projectId = selectedProject?.id ?? null;
   const [generated, setGenerated] = useState<{ capsule: SafetyCapsuleDto; ownerUid: string } | null>(null);
   const capsule = generated?.ownerUid === user?.uid ? generated?.capsule : null;
   const [loading, setLoading] = useState(false);
   const [generationFailed, setGenerationFailed] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [completed, setCompleted] = useState(false);
+  const [completeFailed, setCompleteFailed] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [history, setHistory] = useState<SafetyCapsuleHistoryItem[]>([]);
 
   const workerContext = useMemo(() => {
     if (!user) return '';
@@ -105,6 +121,8 @@ export function SafetyCapsules() {
   const handleGenerate = async () => {
     if (!user) return;
     setGenerationFailed(false);
+    setCompleted(false);
+    setCompleteFailed(false);
     setLoading(true);
     try {
       const result = await generateSafetyCapsule(
@@ -126,6 +144,69 @@ export function SafetyCapsules() {
       handleGenerate();
     }
   }, [user, nodes]);
+
+  useEffect(() => {
+    setCompleted(false);
+    setCompleteFailed(false);
+    setHistory([]);
+    setHistoryFailed(false);
+    setShowHistory(false);
+  }, [user?.uid, projectId]);
+
+  const loadHistory = async () => {
+    if (!user || !projectId) {
+      setHistoryFailed(true);
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryFailed(false);
+    try {
+      const headers = await apiAuthHeaders();
+      const res = await fetch(`/api/sprint-k/${encodeURIComponent(projectId)}/safety-capsules/history`, {
+        headers,
+      });
+      if (!res.ok) throw new Error(`http_${res.status}`);
+      const body = (await res.json()) as { items?: SafetyCapsuleHistoryItem[] };
+      setHistory(Array.isArray(body.items) ? body.items : []);
+    } catch (err) {
+      logger.warn('safety_capsule_history_failed', { err: String(err) });
+      setHistoryFailed(true);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const handleToggleHistory = () => {
+    const next = !showHistory;
+    setShowHistory(next);
+    if (next) void loadHistory();
+  };
+
+  const handleComplete = async () => {
+    if (!user || !capsule || !projectId || completing || completed) return;
+    setCompleting(true);
+    setCompleteFailed(false);
+    try {
+      const headers = await apiAuthHeaders();
+      const res = await fetch(`/api/sprint-k/${encodeURIComponent(projectId)}/safety-capsules/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(capsule),
+      });
+      if (!res.ok) throw new Error(`http_${res.status}`);
+      const body = (await res.json()) as { capsule?: SafetyCapsuleHistoryItem };
+      setCompleted(true);
+      const savedCapsule = body.capsule;
+      if (savedCapsule) {
+        setHistory((prev) => [savedCapsule, ...prev.filter((item) => item.id !== savedCapsule.id)]);
+      }
+    } catch (err) {
+      logger.warn('safety_capsule_complete_failed', { err: String(err) });
+      setCompleteFailed(true);
+    } finally {
+      setCompleting(false);
+    }
+  };
 
   return (
     <section className="bg-zinc-900/50 border border-white/10 rounded-3xl p-8 space-y-6">
@@ -186,10 +267,33 @@ export function SafetyCapsules() {
               </p>
               <div className="flex items-center gap-4">
                 {user && !loading && <CapsulePlayback key={user.uid} capsule={capsule} />}
-                <button className="w-12 h-12 bg-zinc-800 rounded-xl flex items-center justify-center text-zinc-400 hover:text-white transition-colors">
-                  <CheckCircle2 className="w-5 h-5" />
+                <button
+                  type="button"
+                  onClick={() => void handleComplete()}
+                  disabled={!projectId || completing || completed}
+                  aria-label={completed ? t('safety_capsules.completed', 'Cápsula completada') : t('safety_capsules.complete', 'Completar cápsula')}
+                  className={`w-12 h-12 rounded-xl flex items-center justify-center transition-colors ${
+                    completed
+                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                      : 'bg-zinc-800 text-zinc-400 hover:text-white disabled:opacity-50'
+                  }`}
+                >
+                  {completing ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle2 className="w-5 h-5" />}
                 </button>
               </div>
+              {completed && (
+                <p role="status" className="mt-3 text-xs font-bold text-emerald-400">
+                  {t('safety_capsules.completed_notice', 'Cápsula completada y registrada.')}
+                </p>
+              )}
+              {completeFailed && (
+                <div role="alert" className="mt-3 flex items-center justify-between gap-2 text-xs text-rose-400">
+                  <span>{t('safety_capsules.complete_error', 'No se pudo registrar la finalización. Reintenta.')}</span>
+                  <button type="button" onClick={() => void handleComplete()} className="underline font-bold">
+                    {t('common.retry', 'Reintentar')}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="p-4 bg-black/20 rounded-2xl border border-white/5 flex items-start gap-4">
@@ -205,11 +309,42 @@ export function SafetyCapsules() {
         ) : null}
       </AnimatePresence>
 
-      <div className="pt-4 border-t border-white/5">
-        <button className="w-full flex items-center justify-between text-zinc-500 hover:text-white transition-colors group">
+      <div className="pt-4 border-t border-white/5 space-y-3">
+        <button
+          type="button"
+          onClick={handleToggleHistory}
+          aria-expanded={showHistory}
+          className="w-full flex items-center justify-between text-zinc-500 hover:text-white transition-colors group"
+        >
           <span className="text-[10px] font-black uppercase tracking-widest">{t('safety_capsules.view_history', 'Ver historial de cápsulas')}</span>
-          <ChevronRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+          <ChevronRight className={`w-4 h-4 transition-transform ${showHistory ? 'rotate-90' : 'group-hover:translate-x-1'}`} />
         </button>
+
+        {showHistory && (
+          <div className="space-y-2 pt-2" data-testid="safety-capsules-history">
+            {historyLoading ? (
+              <p className="text-xs text-zinc-400">{t('safety_capsules.history_loading', 'Cargando historial…')}</p>
+            ) : historyFailed ? (
+              <div role="alert" className="flex items-center justify-between text-xs text-rose-400">
+                <span>{t('safety_capsules.history_error', 'No se pudo cargar el historial.')}</span>
+                <button type="button" onClick={() => void loadHistory()} className="underline font-bold">
+                  {t('common.retry', 'Reintentar')}
+                </button>
+              </div>
+            ) : history.length === 0 ? (
+              <p className="text-xs text-zinc-500">{t('safety_capsules.history_empty', 'Aún no hay cápsulas completadas en este proyecto.')}</p>
+            ) : (
+              <ul className="space-y-2">
+                {history.map((item) => (
+                  <li key={item.id} className="p-3 rounded-xl bg-black/20 border border-white/5 text-xs">
+                    <p className="font-bold text-white">{item.title}</p>
+                    <p className="text-zinc-400 mt-0.5">{item.content}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

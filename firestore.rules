@@ -670,7 +670,7 @@ service cloud.firestore {
             // real de control de acceso— no era operable desde la UI.
             subCollection == 'inductions' ||
             subCollection == 'iso_improvements' || subCollection == 'morning_checkins' ||
-            subCollection == 'stoppages' || subCollection == 'operational_changes' ||
+            subCollection == 'stoppages' ||
             subCollection == 'root_causes' || subCollection == 'root_cause_analyses' ||
             subCollection == 'deas' || subCollection == 'clinical_alerts' ||
             subCollection == 'documents' || subCollection == 'comite_actas' ||
@@ -1077,12 +1077,12 @@ service cloud.firestore {
           && incoming().declaredByUid == existing().declaredByUid;
         allow delete: if false;
       }
+      // Operational Changes (MOC — Management of Change): server-only writes via
+      // audited API endpoints (operationalChangeApi / Admin SDK); project members
+      // retain live read access (subscribeChanges).
       match /operational_changes/{changeId} {
-        allow create: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)
-          && incoming().declaredByUid == request.auth.uid;
-        allow update: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)
-          && incoming().declaredByUid == existing().declaredByUid;
-        allow delete: if false;
+        allow read: if isValidId(projectId) && isProjectMemberTenantScoped(projectId);
+        allow create, update, delete: if false;
       }
       match /root_causes/{rcId} {
         allow create: if isValidId(projectId) && isProjectMemberTenantScoped(projectId)

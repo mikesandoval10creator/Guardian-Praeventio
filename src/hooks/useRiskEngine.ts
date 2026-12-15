@@ -9,6 +9,7 @@ import { matrixSyncManager } from '../services/syncManager';
 import { useProject } from '../contexts/ProjectContext';
 import { logger } from '../utils/logger';
 import { connectGraphNodes } from '../services/zettelkasten/graphMutations';
+import { isNodeActiveForCalculations } from '../services/knowledge/ingestionReview';
 import type { EdgeType } from '../services/zettelkasten/edges';
 
 export const useRiskEngine = () => {
@@ -131,9 +132,12 @@ export const useRiskEngine = () => {
         return updatedNode;
       });
 
-    return [...pendingNodes, ...syncNewNodes, ...mergedNodes].sort((a, b) => 
-      new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-    );
+    return [...pendingNodes, ...syncNewNodes, ...mergedNodes]
+      .filter(isNodeActiveForCalculations)
+      .sort(
+        (a, b) =>
+          new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+      );
   }, [fetchedNodes, pendingActions, syncOperations, selectedProject]);
 
   useEffect(() => {

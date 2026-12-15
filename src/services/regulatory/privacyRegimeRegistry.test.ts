@@ -29,10 +29,14 @@ describe('privacyRegimeRegistry — catálogo de 12', () => {
       '152-FZ-RU',
       // Nuevo 2026-06
       'LEY-21719-CL',
+      // Nuevos AR/CO/PE
+      'LEY-25326-AR',
+      'LEY-1581-CO',
+      'LEY-29733-PE',
     ] as const) {
       expect(codes).toContain(c);
     }
-    expect(codes.length).toBe(12);
+    expect(codes.length).toBe(15);
   });
 
   it('getRegime(XX) → null', () => {

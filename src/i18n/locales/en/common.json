@@ -1157,7 +1157,14 @@
     "stop_playback": "Stop audio",
     "local_audio_unavailable": "No local voice is available to play this capsule. You can read it on screen.",
     "key_tip": "Guardian Key Tip",
-    "view_history": "View capsule history"
+    "view_history": "View capsule history",
+    "complete": "Complete capsule",
+    "completed": "Capsule completed",
+    "completed_notice": "Capsule completed and recorded.",
+    "complete_error": "Could not record completion. Please retry.",
+    "history_loading": "Loading history…",
+    "history_error": "Could not load history.",
+    "history_empty": "No completed capsules in this project yet."
   },
   "module_groups": {
     "heading": "Modules",
@@ -5723,6 +5730,15 @@
   "inbox": {
     "page": {
       "action_not_recorded": "The Inbox does not record this action. We take you to the screen where it is recorded; the obligation stays pending until you complete it there."
+    }
+  },
+  "sitebook": {
+    "corrected_by": "Corrected by: {{folios}}",
+    "new_form": {
+      "corrects_folio": "Correct signed entry (optional)",
+      "no_correction": "New standalone entry",
+      "correction_reason": "Correction reason",
+      "correction_reason_placeholder": "Minimum 20 characters. Explain what is corrected from the original folio."
     }
   },
   "lessons": {

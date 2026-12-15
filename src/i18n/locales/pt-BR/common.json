@@ -1157,7 +1157,14 @@
     "stop_playback": "Parar áudio",
     "local_audio_unavailable": "Não há uma voz local disponível para reproduzir a cápsula. Você pode ler o conteúdo na tela.",
     "key_tip": "Dica-Chave do Guardião",
-    "view_history": "Ver histórico de cápsulas"
+    "view_history": "Ver histórico de cápsulas",
+    "complete": "Concluir cápsula",
+    "completed": "Cápsula concluída",
+    "completed_notice": "Cápsula concluída e registrada.",
+    "complete_error": "Não foi possível registrar a conclusão. Tente novamente.",
+    "history_loading": "Carregando histórico…",
+    "history_error": "Não foi possível carregar o histórico.",
+    "history_empty": "Ainda não há cápsulas concluídas neste projeto."
   },
   "module_groups": {
     "heading": "Módulos",
@@ -5723,6 +5730,15 @@
   "inbox": {
     "page": {
       "action_not_recorded": "O Inbox não registra esta ação. Levamos você à tela onde ela é registrada; a obrigação continua pendente até você concluí-la lá."
+    }
+  },
+  "sitebook": {
+    "corrected_by": "Corrigida por: {{folios}}",
+    "new_form": {
+      "corrects_folio": "Corrigir entrada assinada (opcional)",
+      "no_correction": "Nova entrada independente",
+      "correction_reason": "Motivo da correção",
+      "correction_reason_placeholder": "Mínimo 20 caracteres. Explique o que é corrigido do fólio original."
     }
   },
   "lessons": {

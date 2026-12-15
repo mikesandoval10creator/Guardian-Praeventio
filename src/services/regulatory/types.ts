@@ -19,7 +19,10 @@ export type JurisdictionCode =
   | 'IN'
   | 'CN'
   | 'TW'
-  | 'RU';
+  | 'RU'
+  | 'AR'
+  | 'CO'
+  | 'PE';
 
 /**
  * Referencia a una norma concreta. Un control puede tener varias por

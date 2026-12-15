@@ -399,7 +399,7 @@ export function RootLayout() {
         tabIndex={-1}
         role="main"
         aria-label="Contenido principal"
-        className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar w-full px-2 sm:px-4 py-2 pb-2 flex flex-col lg:ml-[300px] lg:w-[calc(100%-300px)] focus:outline-none"
+        className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar w-full px-2 sm:px-4 py-2 pb-32 sm:pb-2 flex flex-col lg:ml-[300px] lg:w-[calc(100%-300px)] focus:outline-none"
       >
         <AnimatePresence mode="wait">
           <motion.div

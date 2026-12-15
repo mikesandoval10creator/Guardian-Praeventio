@@ -6,11 +6,12 @@ import { useRiskEngine } from '../../hooks/useRiskEngine';
 import { useZkEdges } from '../../hooks/useZkEdges';
 import { useProject } from '../../contexts/ProjectContext';
 import {
-  computeOfflineNetworkHealth,
   computeOfflineNetworkHealthFromGraph,
+  nodesToRiskGraph,
   nodesToRiskGraphWithEdges,
   type OfflineHealthInsights,
 } from '../../services/graphAnalytics';
+import { emitZettelkastenHealth } from '../../services/systemEngine/zettelkasten/healthEvent';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { logger } from '../../utils/logger';
 import { NodeType } from '../../types';
@@ -73,20 +74,24 @@ export function RiskNetworkHealth() {
   }, [nodes, zkEdges, edgesLoading, edgesError]);
 
   const analyzeHealth = async () => {
-    if (nodes.length === 0 || !isOnline) return;
+    if (nodes.length === 0) return;
     setAnalyzing(true);
     try {
-      // Deterministic offline analysis — no Gemini, no network.
-      // PR-3c: si tenemos aristas ZkEdge[], construimos el grafo con
-      // effectiveWeight aplicado (expira/decae aristas). Si el hook aún
-      // carga o falló, usamos el path legacy (node.connections, sin peso).
-      if (zkEdges.length > 0 && !edgesLoading) {
-        const graph = nodesToRiskGraphWithEdges(nodes, zkEdges);
-        const data = computeOfflineNetworkHealthFromGraph(graph);
-        setInsights(data);
-      } else {
-        const data = computeOfflineNetworkHealth(nodes);
-        setInsights(data);
+      // Deterministic offline analysis — works offline and online; when
+      // online with a selected project, also emits the canonical health event.
+      const graph =
+        zkEdges.length > 0 && !edgesLoading
+          ? nodesToRiskGraphWithEdges(nodes, zkEdges)
+          : nodesToRiskGraph(nodes);
+      const data = computeOfflineNetworkHealthFromGraph(graph);
+      setInsights(data);
+      if (selectedProject?.id && isOnline) {
+        const tenantId = (selectedProject as { tenantId?: string }).tenantId ?? selectedProject.id;
+        void emitZettelkastenHealth({
+          tenantId,
+          projectId: selectedProject.id,
+          graph,
+        });
       }
     } catch (error) {
       logger.error('Error analyzing Risk Network health:', error);

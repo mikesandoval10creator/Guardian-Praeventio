@@ -21,15 +21,11 @@ import { useProject } from '../contexts/ProjectContext';
 import { NewEntryForm, type NewEntryFormPayload } from '../components/siteBook/NewEntryForm';
 import { SiteBookViewer } from '../components/siteBook/SiteBookViewer';
 import {
-  createEntry,
   summarizeSiteBook,
   type SiteBookEntry,
 } from '../services/siteBook/siteBookService';
-import {
-  nextSequenceForYear,
-  saveSiteBookEntry,
-  subscribeSiteBookEntries,
-} from '../services/siteBook/siteBookStore';
+import { subscribeSiteBookEntries } from '../services/siteBook/siteBookStore';
+import { readJsonResponse } from '../lib/humanError';
 import {
   signSiteBookEntryWithWebAuthn,
   AlreadySignedError,
@@ -137,21 +133,28 @@ export function SiteBook() {
         return;
       }
       try {
-        const year = new Date().getFullYear();
-        const sequenceNumber = await nextSequenceForYear(selectedProject.id, year);
-        const entry = createEntry({
-          projectId: selectedProject.id,
-          year,
-          sequenceNumber,
-          kind: payload.kind,
-          occurredAt: payload.occurredAt,
-          recordedByUid: payload.recordedByUid,
-          recordedByRole: payload.recordedByRole,
-          description: payload.description,
-          location: payload.location,
-          involvedWorkerUids: payload.involvedWorkerUids,
+        const authHeader = await apiAuthHeader();
+        if (!authHeader) {
+          throw new Error('No auth header — re-iniciar sesión.');
+        }
+        const res = await fetch(`/api/sitebook/${encodeURIComponent(selectedProject.id)}/entries`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({
+            kind: payload.kind,
+            occurredAt: payload.occurredAt,
+            description: payload.description,
+            location: payload.location,
+            involvedWorkerUids: payload.involvedWorkerUids,
+            correctsEntryFolio: payload.correctsEntryFolio,
+            correctionReason: payload.correctionReason,
+          }),
         });
-        await saveSiteBookEntry(selectedProject.id, entry);
+        const entry = await readJsonResponse<SiteBookEntry>(res);
+        setEntries((prev) => (prev.some((e) => e.id === entry.id) ? prev : [entry, ...prev]));
         setFeedback(
           t('site_book.feedback.created', {
             defaultValue: 'Entrada {{folio}} registrada.',
@@ -166,7 +169,7 @@ export function SiteBook() {
         throw err;
       }
     },
-    [user, selectedProject],
+    [user, selectedProject, t],
   );
 
   return (
@@ -218,6 +221,7 @@ export function SiteBook() {
                   projectId={selectedProject.id}
                   recordedByUid={user.uid}
                   recordedByRole="supervisor"
+                  signedEntries={entries.filter((e) => e.status === 'signed')}
                   onSubmit={handleCreate}
                   onCancel={() => setShowForm(false)}
                 />

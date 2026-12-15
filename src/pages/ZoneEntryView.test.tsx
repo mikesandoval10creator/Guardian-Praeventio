@@ -5,8 +5,8 @@
 // real engine evaluation, and acknowledging an entry ALWAYS logs (founder
 // directive: never block — inform + record), passing the worker snapshot.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import type { RestrictedZone } from '../services/zones/restrictedZonesEngine';
 
 // ── i18n: return the fallback string (same shape as ZoneEntryGate.test) ──
@@ -24,8 +24,9 @@ vi.mock('../components/zones/RestrictedZonesMapOverlay', () => ({
   ),
 }));
 
+const projectState = { selectedProject: { id: 'p1', name: 'Faena 1' } };
 vi.mock('../contexts/ProjectContext', () => ({
-  useProject: () => ({ selectedProject: { id: 'p1', name: 'Faena 1' } }),
+  useProject: () => projectState,
 }));
 
 vi.mock('../hooks/useOnlineStatus', () => ({
@@ -64,6 +65,7 @@ const HOT_ZONE: RestrictedZone = {
 };
 
 beforeEach(() => {
+  projectState.selectedProject = { id: 'p1', name: 'Faena 1' };
   listZonesMock.mockReset();
   logEntryMock.mockReset();
   useWorkPermitsMock.mockReset();
@@ -76,11 +78,15 @@ beforeEach(() => {
   });
   // Worker holds an ACTIVE 'caliente' permit (real data).
   useWorkPermitsMock.mockReturnValue({
-    data: { permits: [{ kind: 'caliente' }] },
+    data: { permits: [{ id: 'wp-1', kind: 'caliente', workerUid: 'w1' }] },
     loading: false,
     error: null,
     refetch: vi.fn(),
   });
+});
+
+afterEach(() => {
+  cleanup();
 });
 
 describe('<ZoneEntryView /> — worker restricted-zones surface', () => {
@@ -151,5 +157,54 @@ describe('<ZoneEntryView /> — worker restricted-zones surface', () => {
     expect(payload.workerSnapshot.workerEppLabels).toContain('casco');
     expect(payload.evaluation.missing).not.toContain('EPP: casco');
     expect(payload.evaluation.allowed).toBe(true);
+  });
+
+  it('ignores active permits belonging to other workers (P106-01)', async () => {
+    useWorkPermitsMock.mockReturnValue({
+      data: { permits: [{ id: 'wp-other', kind: 'caliente', workerUid: 'worker-2' }] },
+      loading: false,
+      error: null,
+      refetch: vi.fn(),
+    });
+    render(<ZoneEntryView />);
+    expect(useWorkPermitsMock).toHaveBeenCalledWith('p1', {
+      status: 'active',
+      scope: 'mine',
+    });
+    fireEvent.click(await screen.findByTestId('zone-prepare-z1'));
+    fireEvent.click(screen.getByTestId('zone-epp-casco'));
+    fireEvent.click(screen.getByTestId('zone-continue'));
+    fireEvent.click(await screen.findByTestId('zone-gate-ack'));
+
+    await waitFor(() => expect(logEntryMock).toHaveBeenCalledTimes(1));
+    const payload = logEntryMock.mock.calls[0][0];
+    expect(payload.workerSnapshot.workerActivePermitKinds).toEqual([]);
+    expect(payload.evaluation.missing).toContain('Permit activo: caliente');
+    expect(payload.evaluation.allowed).toBe(false);
+  });
+
+  it('limpia zonas, selección, checkboxes y gateInput al cambiar projectId (P106-02)', async () => {
+    listZonesMock.mockResolvedValue({ zones: [HOT_ZONE] });
+    const { rerender } = render(<ZoneEntryView />);
+
+    await screen.findByTestId('zone-row-z1');
+    fireEvent.click(screen.getByTestId('zone-prepare-z1'));
+    expect(screen.getByTestId('zone-prepare-panel')).toBeInTheDocument();
+
+    // Switch to project B with a pending load
+    let resolveB!: (v: { zones: typeof HOT_ZONE[] }) => void;
+    listZonesMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveB = resolve;
+      }),
+    );
+    projectState.selectedProject = { id: 'proj-B', name: 'Faena B' };
+    rerender(<ZoneEntryView />);
+
+    expect(screen.queryByTestId('zone-prepare-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('zone-row-z1')).not.toBeInTheDocument();
+
+    resolveB({ zones: [{ ...HOT_ZONE, id: 'z-b1', name: 'Zona B1' }] });
+    expect(await screen.findByTestId('zone-row-z-b1')).toBeInTheDocument();
   });
 });

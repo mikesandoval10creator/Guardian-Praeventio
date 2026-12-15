@@ -328,6 +328,65 @@ describe('GET /api/sprint-k/:projectId/work-permits', () => {
     const body = res.body as { permits: Array<Record<string, unknown>> };
     expect(body.permits.some((p) => p.kind === 'caliente')).toBe(true);
   });
+
+  it('200 worker without issuer role only sees own permits and never preconditions.workerMedicallyFit (P106-01)', async () => {
+    H.db!._seed('tenants/t1/projects/p1/work_permits/wp-w2-caliente', {
+      id: 'wp-w2-caliente',
+      kind: 'caliente',
+      workerUid: 'w2',
+      approverUid: 'sup-1',
+      approverRole: 'supervisor',
+      zoneId: null,
+      taskDescription: 'Soldadura ajena',
+      status: 'active',
+      preconditions: { workerHasTraining: true, workerHasEpp: true, workerMedicallyFit: true, checklist: { items: [] } },
+      createdAt: new Date().toISOString(),
+      approvedAt: new Date().toISOString(),
+      validFrom: new Date().toISOString(),
+      validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      cancelledAt: null,
+      cancelledReason: null,
+      fulfilledAt: null,
+    });
+    H.db!._seed('tenants/t1/projects/p1/work_permits/wp-w1-altura', {
+      id: 'wp-w1-altura',
+      kind: 'altura',
+      workerUid: 'w1',
+      approverUid: 'sup-1',
+      approverRole: 'supervisor',
+      zoneId: null,
+      taskDescription: 'Trabajo propio',
+      status: 'active',
+      preconditions: { workerHasTraining: true, workerHasEpp: true, workerMedicallyFit: true, checklist: { items: [] } },
+      createdAt: new Date().toISOString(),
+      approvedAt: new Date().toISOString(),
+      validFrom: new Date().toISOString(),
+      validUntil: new Date(Date.now() + 3_600_000).toISOString(),
+      cancelledAt: null,
+      cancelledReason: null,
+      fulfilledAt: null,
+    });
+
+    // Even if w1 passes ?workerUid=w2, server ignores query param and returns only w1's permits.
+    const w1Res = await request(buildApp())
+      .get('/api/sprint-k/p1/work-permits?status=active&workerUid=w2')
+      .set('x-test-uid', 'w1')
+      .set('x-test-role', 'trabajador');
+    expect(w1Res.status).toBe(200);
+    const w1Permits = (w1Res.body as { permits: Array<Record<string, unknown>> }).permits;
+    expect(w1Permits.map((p) => p.id)).toEqual(['wp-w1-altura']);
+    const pre = w1Permits[0].preconditions as Record<string, unknown>;
+    expect(pre).not.toHaveProperty('workerMedicallyFit');
+
+    // Authorized supervisor can still see the full active list.
+    const supRes = await request(buildApp())
+      .get('/api/sprint-k/p1/work-permits?status=active')
+      .set('x-test-uid', 'sup-1')
+      .set('x-test-role', 'supervisor');
+    expect(supRes.status).toBe(200);
+    const supPermits = (supRes.body as { permits: Array<Record<string, unknown>> }).permits;
+    expect(supPermits.some((p) => p.id === 'wp-w2-caliente')).toBe(true);
+  });
 });
 
 // ══════════════════════════════════════════════════════════════════════════
