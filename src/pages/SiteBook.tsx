@@ -149,6 +149,8 @@ export function SiteBook() {
             description: payload.description,
             location: payload.location,
             involvedWorkerUids: payload.involvedWorkerUids,
+            correctsEntryFolio: payload.correctsEntryFolio,
+            correctionReason: payload.correctionReason,
           }),
         });
         const entry = await readJsonResponse<SiteBookEntry>(res);
@@ -219,6 +221,7 @@ export function SiteBook() {
                   projectId={selectedProject.id}
                   recordedByUid={user.uid}
                   recordedByRole="supervisor"
+                  signedEntries={entries.filter((e) => e.status === 'signed')}
                   onSubmit={handleCreate}
                   onCancel={() => setShowForm(false)}
                 />

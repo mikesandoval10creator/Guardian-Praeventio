@@ -10,7 +10,7 @@
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Save, X } from 'lucide-react';
-import type { SiteBookEntryKind } from '../../services/siteBook/siteBookService.js';
+import type { SiteBookEntry, SiteBookEntryKind } from '../../services/siteBook/siteBookService.js';
 import { humanErrorMessage } from '../../lib/humanError';
 
 
@@ -18,6 +18,7 @@ interface NewEntryFormProps {
   projectId: string;
   recordedByUid: string;
   recordedByRole: string;
+  signedEntries?: SiteBookEntry[];
   onSubmit: (input: NewEntryFormPayload) => Promise<void> | void;
   onCancel?: () => void;
 }
@@ -31,6 +32,8 @@ export interface NewEntryFormPayload {
   description: string;
   location?: string;
   involvedWorkerUids?: string[];
+  correctsEntryFolio?: string;
+  correctionReason?: string;
 }
 
 const KIND_OPTIONS: Array<{ value: SiteBookEntryKind; labelKey: string; fallback: string }> = [
@@ -54,6 +57,7 @@ export function NewEntryForm({
   projectId,
   recordedByUid,
   recordedByRole,
+  signedEntries,
   onSubmit,
   onCancel,
 }: NewEntryFormProps) {
@@ -63,11 +67,17 @@ export function NewEntryForm({
   const [description, setDescription] = useState('');
   const [location, setLocation] = useState('');
   const [involvedUids, setInvolvedUids] = useState('');
+  const [correctsEntryFolio, setCorrectsEntryFolio] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const trimmedDescription = description.trim();
-  const valid = trimmedDescription.length >= MIN_DESCRIPTION_LEN;
+  const trimmedReason = correctionReason.trim();
+  const isCorrection = Boolean(correctsEntryFolio);
+  const valid =
+    trimmedDescription.length >= MIN_DESCRIPTION_LEN &&
+    (!isCorrection || trimmedReason.length >= MIN_DESCRIPTION_LEN);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -77,7 +87,7 @@ export function NewEntryForm({
     try {
       const payload: NewEntryFormPayload = {
         projectId,
-        kind,
+        kind: isCorrection ? 'observation' : kind,
         occurredAt: new Date(occurredAt).toISOString(),
         recordedByUid,
         recordedByRole,
@@ -87,12 +97,20 @@ export function NewEntryForm({
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean),
+        ...(isCorrection
+          ? {
+              correctsEntryFolio,
+              correctionReason: trimmedReason,
+            }
+          : {}),
       };
       await onSubmit(payload);
       // Reset form after success
       setDescription('');
       setLocation('');
       setInvolvedUids('');
+      setCorrectsEntryFolio('');
+      setCorrectionReason('');
     } catch (err) {
       setError(humanErrorMessage(err instanceof Error ? err.message : 'submit_failed'));
     } finally {
@@ -113,13 +131,70 @@ export function NewEntryForm({
         </h2>
       </header>
 
+      {signedEntries && signedEntries.length > 0 && (
+        <div className="space-y-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-900/10 p-3">
+          <label className="block">
+            <span className="text-xs font-semibold text-secondary-token">
+              {t('sitebook.new_form.corrects_folio', 'Corregir entrada firmada (opcional)')}
+            </span>
+            <select
+              value={correctsEntryFolio}
+              onChange={(e) => {
+                const folio = e.target.value;
+                setCorrectsEntryFolio(folio);
+                if (folio) setKind('observation');
+              }}
+              data-testid="sitebook-corrects-folio"
+              className="mt-1 w-full rounded-md border border-default-token bg-surface px-2 py-1.5 text-sm text-primary-token"
+            >
+              <option value="">
+                {t('sitebook.new_form.no_correction', 'Nueva entrada independiente')}
+              </option>
+              {signedEntries.map((entry) => (
+                <option key={entry.id} value={entry.folio}>
+                  {entry.folio} — {entry.description.slice(0, 60)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {isCorrection && (
+            <label className="block">
+              <span className="text-xs font-semibold text-secondary-token">
+                {t('sitebook.new_form.correction_reason', 'Motivo de la corrección')}
+                <span className="text-rose-500 ml-1">*</span>
+              </span>
+              <textarea
+                value={correctionReason}
+                onChange={(e) => setCorrectionReason(e.target.value)}
+                data-testid="sitebook-correction-reason"
+                minLength={MIN_DESCRIPTION_LEN}
+                rows={2}
+                className="mt-1 w-full rounded-md border border-default-token bg-surface px-2 py-1.5 text-sm text-primary-token"
+                placeholder={t(
+                  'sitebook.new_form.correction_reason_placeholder',
+                  'Mínimo 20 caracteres. Explica qué se corrige del folio original.',
+                ) as string}
+                required
+              />
+              <span
+                className={`text-[10px] mt-0.5 inline-block ${trimmedReason.length >= MIN_DESCRIPTION_LEN ? 'text-emerald-600' : 'text-muted-token'}`}
+              >
+                {trimmedReason.length}/{MIN_DESCRIPTION_LEN}
+              </span>
+            </label>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <label className="block">
           <span className="text-xs font-semibold text-secondary-token">
             {t('sitebook.new_form.kind', 'Tipo')}
           </span>
           <select
-            value={kind}
+            value={isCorrection ? 'observation' : kind}
+            disabled={isCorrection}
             onChange={(e) => setKind(e.target.value as SiteBookEntryKind)}
             data-testid="sitebook-kind"
             className="mt-1 w-full rounded-md border border-default-token bg-surface px-2 py-1.5 text-sm text-primary-token"
