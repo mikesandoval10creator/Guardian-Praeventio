@@ -158,18 +158,18 @@ export function LessonsLearned() {
   );
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   const [adoptedIds, setAdoptedIds] = useState<Record<string, boolean>>({});
-  const [adoptError, setAdoptError] = useState<string | null>(null);
+  const [adoptFailed, setAdoptFailed] = useState(false);
 
   const handleAdopt = async (lessonId: string) => {
     if (!projectId || adoptingId) return;
     setAdoptingId(lessonId);
-    setAdoptError(null);
+    setAdoptFailed(false);
     try {
       await adoptLesson(projectId, lessonId);
       setAdoptedIds((prev) => ({ ...prev, [lessonId]: true }));
       refetch();
-    } catch (err) {
-      setAdoptError(err instanceof Error ? err.message : 'Error al registrar adopción');
+    } catch {
+      setAdoptFailed(true);
     } finally {
       setAdoptingId(null);
     }
@@ -469,9 +469,9 @@ export function LessonsLearned() {
                   </button>
                 </div>
               </div>
-              {adoptError && (
+              {adoptFailed && (
                 <p role="alert" className="text-xs text-rose-400">
-                  {adoptError}
+                  {t('lessons.card.adoptError', 'No se pudo registrar la adopción. Reintenta.')}
                 </p>
               )}
 
