@@ -48,7 +48,7 @@ const KIND_OPTIONS: Array<{ value: SiteBookEntryKind; labelKey: string; fallback
   { value: 'observation', labelKey: 'sitebook.kind.observation', fallback: 'Observación' },
 ];
 
-const MIN_DESCRIPTION_LEN = 15;
+const MIN_DESCRIPTION_LEN = 20;
 
 export function NewEntryForm({
   projectId,

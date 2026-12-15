@@ -52,7 +52,7 @@ const VALID_KINDS: SiteBookEntryKind[] = [
 const createEntrySchema = z.object({
   kind: z.enum(VALID_KINDS as [SiteBookEntryKind, ...SiteBookEntryKind[]]),
   occurredAt: z.string().min(10),
-  description: z.string().min(15).max(4000),
+  description: z.string().min(20).max(4000),
   location: z.string().max(200).optional(),
   involvedWorkerUids: z.array(z.string().min(1).max(128)).max(50).optional(),
 });
