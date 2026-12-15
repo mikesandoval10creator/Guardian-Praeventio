@@ -5719,11 +5719,18 @@
   "siteMap": {
     "title": "Mapa del sitio",
     "subtitle": "Inteligencia operativa"
-  }
-,
+  },
   "inbox": {
     "page": {
       "action_not_recorded": "El Inbox no registra esta acción. Te llevamos a la pantalla donde sí se registra; la obligación sigue pendiente hasta que la completes allí."
+    }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Aplicar en proyecto",
+      "adopting": "Aplicando…",
+      "adopted": "Aplicada",
+      "adoptError": "No se pudo registrar la adopción. Reintenta."
     }
   }
 }

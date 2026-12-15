@@ -5719,11 +5719,18 @@
   "siteMap": {
     "title": "Site Map",
     "subtitle": "Operational Intelligence"
-  }
-,
+  },
   "inbox": {
     "page": {
       "action_not_recorded": "The Inbox does not record this action. We take you to the screen where it is recorded; the obligation stays pending until you complete it there."
+    }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Apply to project",
+      "adopting": "Applying…",
+      "adopted": "Applied",
+      "adoptError": "Could not record adoption. Please retry."
     }
   }
 }
