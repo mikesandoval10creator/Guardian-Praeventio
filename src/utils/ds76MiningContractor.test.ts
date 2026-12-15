@@ -39,6 +39,7 @@ vi.mock('jspdf-autotable', () => ({ default: vi.fn() }));
 import {
   generateDs76Pdf,
   downloadDs76Pdf,
+  resolveSgsstAccreditation,
   type Ds76Input,
 } from './ds76MiningContractor';
 
@@ -123,5 +124,86 @@ describe('downloadDs76Pdf', () => {
     downloadDs76Pdf(baseInput);
     expect(saveCalls.length).toBe(1);
     expect(saveCalls[0]).toMatch(/^DS76_Servicios_Mineros_del_Sur_SpA_2026-05-04\.pdf$/);
+  });
+});
+
+describe('resolveSgsstAccreditation (P48-02: never claim accreditation without evidence)', () => {
+  const now = new Date('2026-12-15T12:00:00Z');
+
+  it("returns 'none' for ninguno regardless of certificate data", () => {
+    const r = resolveSgsstAccreditation(
+      { sgsstStandard: 'ninguno', sgsstCertificateNumber: 'X-1', sgsstCertificateExpiry: '2099-01-01' },
+      now,
+    );
+    expect(r.status).toBe('none');
+    expect(r.title).not.toMatch(/ACREDITADO/);
+  });
+
+  it("returns 'unverified' when a standard is selected without certificate number", () => {
+    const r = resolveSgsstAccreditation(
+      { sgsstStandard: 'iso45001', sgsstCertificateNumber: '', sgsstCertificateExpiry: '' },
+      now,
+    );
+    expect(r.status).toBe('unverified');
+    expect(r.title).not.toMatch(/^SISTEMA DE GESTI/);
+  });
+
+  it("returns 'unverified' when the certificate has no valid expiry date", () => {
+    const r = resolveSgsstAccreditation(
+      { sgsstStandard: 'iso45001', sgsstCertificateNumber: 'BV-1', sgsstCertificateExpiry: 'no-es-fecha' },
+      now,
+    );
+    expect(r.status).toBe('unverified');
+  });
+
+  it("returns 'expired' when the expiry date is in the past", () => {
+    const r = resolveSgsstAccreditation(
+      { sgsstStandard: 'iso45001', sgsstCertificateNumber: 'BV-1', sgsstCertificateExpiry: '2026-12-14' },
+      now,
+    );
+    expect(r.status).toBe('expired');
+    expect(r.title).toMatch(/VENCIDA/);
+    expect(r.detail).toContain('BV-1');
+  });
+
+  it("returns 'accredited' only with certificate number and non-expired expiry (today counts as valid)", () => {
+    const r = resolveSgsstAccreditation(
+      { sgsstStandard: 'iso45001', sgsstCertificateNumber: 'BV-1', sgsstCertificateExpiry: '2026-12-15' },
+      now,
+    );
+    expect(r.status).toBe('accredited');
+    expect(r.detail).toContain('BV-1');
+    expect(r.detail).toContain('2026-12-15');
+  });
+});
+
+describe('generateDs76Pdf SGSST banner honesty (P48-02)', () => {
+  const FAR_FUTURE = '2099-01-01';
+
+  it('prints ACREDITADO only with certificate + valid expiry', () => {
+    generateDs76Pdf({ ...baseInput, sgsstCertificateNumber: 'BV-1', sgsstCertificateExpiry: FAR_FUTURE });
+    expect(textCalls.join(' | ')).toContain('SISTEMA DE GESTI\u00d3N SST ACREDITADO');
+  });
+
+  it('never prints ACREDITADO when the standard is ninguno', () => {
+    generateDs76Pdf({ ...baseInput, sgsstStandard: 'ninguno', sgsstCertificateNumber: '', sgsstCertificateExpiry: '' });
+    const all = textCalls.join(' | ');
+    expect(all).not.toContain('SISTEMA DE GESTI\u00d3N SST ACREDITADO');
+    expect(all).toContain('SIN ACREDITACI\u00d3N SGSST DECLARADA');
+    expect(all).toContain('Sin acreditaci\u00f3n');
+  });
+
+  it('never prints ACREDITADO for a selected standard without certificate', () => {
+    generateDs76Pdf({ ...baseInput, sgsstCertificateNumber: '', sgsstCertificateExpiry: '' });
+    const all = textCalls.join(' | ');
+    expect(all).not.toContain('SISTEMA DE GESTI\u00d3N SST ACREDITADO');
+    expect(all).toContain('SIN EVIDENCIA DOCUMENTAL');
+  });
+
+  it('never prints ACREDITADO for an expired certificate', () => {
+    generateDs76Pdf({ ...baseInput, sgsstCertificateNumber: 'BV-1', sgsstCertificateExpiry: '2020-01-01' });
+    const all = textCalls.join(' | ');
+    expect(all).not.toContain('SISTEMA DE GESTI\u00d3N SST ACREDITADO');
+    expect(all).toContain('VENCIDA');
   });
 });
