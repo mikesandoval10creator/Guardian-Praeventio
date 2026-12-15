@@ -183,12 +183,22 @@ export async function createDs76Form(
     folioStore: MinimalFolioStore;
     formStore: MinimalDs76FormStore;
     now?: () => Date;
+    resolveCountry?: ResolveCountryFn;
   },
 ): Promise<CreateDs76Result> {
   if (!input.tenantId) throw new Error('tenantId required');
   if (!input.principalCompanyName) throw new Error('principalCompanyName required');
   if (!input.contractorCompanyName) throw new Error('contractorCompanyName required');
   if (!input.worksiteName) throw new Error('worksiteName required');
+
+  const country = await resolveCountrySafelyDs76(
+    deps.resolveCountry,
+    input.tenantId,
+    'create',
+  );
+  if (country !== 'CL') {
+    throw new JurisdictionNotSupportedError('DS76', country);
+  }
 
   const now = (deps.now ?? (() => new Date()))();
   const year = now.getUTCFullYear();

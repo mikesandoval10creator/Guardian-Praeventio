@@ -42,12 +42,16 @@ import {
   persistComplianceDigestAtomically,
 } from '../services/firestoreComplianceDocument.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { resolveComplianceCountry } from './ds67ds76.js';
 
 
 type KmsDocumentKind = 'suseso' | 'ds67' | 'ds76';
 type SignedDocument = SusesoForm | Ds67Form | Ds76Form;
 
-const bodySchema = z.object({ tenantId: z.string().min(1) }).strict();
+const bodySchema = z.object({
+  tenantId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
+}).strict();
 
 function collectionName(kind: KmsDocumentKind): string {
   return kind === 'suseso' ? 'suseso_forms' : `${kind}_forms`;
@@ -115,6 +119,7 @@ async function signDocumentWithKms(
   kind: KmsDocumentKind,
   tenantId: string,
   formId: string,
+  projectId?: string,
 ): Promise<SignedDocument> {
   if (process.env.COMPLIANCE_KMS_SIGNING_ENABLED !== 'true') {
     throw new ComplianceKmsSigningError('kms_not_configured');
@@ -147,6 +152,7 @@ async function signDocumentWithKms(
         ...atomicStore,
         listVersions: async () => [],
       } as MinimalDs67FormStore,
+      resolveCountry: () => resolveComplianceCountry(tenantId, projectId),
     });
   }
   return signDs76Form(tenantId, formId, signature, {
@@ -154,6 +160,7 @@ async function signDocumentWithKms(
       ...atomicStore,
       listVersions: async () => [],
     } as MinimalDs76FormStore,
+    resolveCountry: () => resolveComplianceCountry(tenantId, projectId),
   });
 }
 
@@ -163,6 +170,7 @@ export interface ComplianceKmsSigningRouterDependencies {
     kind: KmsDocumentKind,
     tenantId: string,
     formId: string,
+    projectId?: string,
   ): Promise<SignedDocument>;
   auditSignature(
     req: Request,
@@ -174,6 +182,9 @@ export interface ComplianceKmsSigningRouterDependencies {
 }
 
 function errorStatus(error: unknown): number {
+  if (error instanceof Error && error.name === 'JurisdictionNotSupportedError') {
+    return 400;
+  }
   if (error instanceof ComplianceSigningFlowError) {
     if (error.code === 'not_found') return 404;
     if (error.code === 'evidence_attestation_unavailable') return 503;
@@ -199,20 +210,24 @@ export function createComplianceKmsSigningRouter(
   const router = Router();
   const register = (path: string, kind: KmsDocumentKind, param: 'id' | 'formId') => {
     router.post(path, deps.verifyCaller, validate(bodySchema), async (req, res) => {
-      const { tenantId } = req.validated as z.infer<typeof bodySchema>;
+      const { tenantId, projectId } = req.validated as z.infer<typeof bodySchema>;
       const formId = scalarRouteParams(req.params)[param];
       try {
-        const form = await deps.signDocument(kind, tenantId, formId);
+        const form = projectId
+          ? await deps.signDocument(kind, tenantId, formId, projectId)
+          : await deps.signDocument(kind, tenantId, formId);
         await deps.auditSignature(req, kind, tenantId, formId, form);
         return res.json({ form });
       } catch (error) {
         const status = errorStatus(error);
         const code =
-          error instanceof ComplianceSigningFlowError ||
-          error instanceof ComplianceSignerIdentityError ||
-          error instanceof ComplianceKmsSigningError
-            ? error.code
-            : 'compliance_kms_sign_failed';
+          error instanceof Error && error.name === 'JurisdictionNotSupportedError'
+            ? 'jurisdiction_not_supported'
+            : error instanceof ComplianceSigningFlowError ||
+                error instanceof ComplianceSignerIdentityError ||
+                error instanceof ComplianceKmsSigningError
+              ? error.code
+              : 'compliance_kms_sign_failed';
         return res.status(status).json({ error: code });
       }
     });
