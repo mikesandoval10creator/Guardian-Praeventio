@@ -10,6 +10,7 @@
 
 import { analyzeConnectivity, analyzeEulerianStructure, type RiskGraph } from '../../euler/graphConnectivity';
 import { degreeCentrality } from '../../euler/zettelkastenTopology';
+import { computeOfflineNetworkHealthFromGraph } from '../../graphAnalytics';
 import { buildEnvelope, emit } from '../eventLog';
 import { logger } from '../../../utils/logger';
 
@@ -72,43 +73,19 @@ export function computeHealthScore(inputs: HealthScoreInputs): HealthScoreResult
     };
   }
 
-  let score = 100;
-
-  // Component penalty: every extra disconnected component is dead weight.
-  if (connectivity.componentCount > 1) {
-    score -= componentPenalty * (connectivity.componentCount - 1);
-  }
-
-  // Density bonus / penalty: too sparse = under-explored model; too dense
-  // = over-linked / noisy.
-  const [minDensity, maxDensity] = densityRange;
-  if (density < minDensity) {
-    score -= 15 * (1 - density / minDensity);
-  } else if (density > maxDensity) {
-    score -= 10 * Math.min(1, (density - maxDensity) / (1 - maxDensity));
-  }
-
-  // Hub penalty: a knowledge graph where a single node dominates is
-  // fragile (single point of failure for the cascade).
   let hubCount = 0;
   for (const node of graph.nodes) {
     if (degreeCentrality(graph, node.id) > hubMaxFraction) hubCount++;
   }
-  if (hubCount > 0) score -= hubPenalty * hubCount;
 
-  // Reward the existence of a clean Eulerian path: it means a single
-  // audit run can cover every relation without backtracking.
-  if (eulerian.hasEulerianCircuit) score += 5;
-  else if (eulerian.hasEulerianPath) score += 3;
-
-  // Cycles surfaced by analyzeEulerianStructure as oddDegreeNodes/2 is a
-  // rough proxy; eulerian-path absence with many odd nodes => likely cycles.
-  // We don't enumerate cycles here (Johnson's algorithm is O(N+E)·(c+1));
-  // a follow-up integration with a cycle-counter can populate `cycles`.
-  const cycles = 0;
+  // Canonical score shared with RiskNetworkHealth / graphAnalytics so every
+  // surface and SystemEngine policy observes the exact same health score.
+  const canonical = computeOfflineNetworkHealthFromGraph(graph);
+  // Cyclomatic complexity M = E - V + C for undirected graphs.
+  const cycles = Math.max(0, e - v + connectivity.componentCount);
 
   return {
-    score: Math.max(0, Math.min(100, Math.round(score))),
+    score: Math.max(0, Math.min(100, Math.round(canonical.healthScore))),
     components: connectivity.componentCount,
     cycles,
     hasEulerianPath: eulerian.hasEulerianPath,
