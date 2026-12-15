@@ -22,7 +22,7 @@ import type {
   SiteBookEntry,
   SiteBookEntryKind,
 } from './siteBookService.js';
-import { createEntry, signEntry } from './siteBookService.js';
+import { createCorrection, createEntry, signEntry, SiteBookValidationError } from './siteBookService.js';
 import { getFirestore } from 'firebase-admin/firestore';
 import {
   crdtToEntry,
@@ -136,6 +136,49 @@ export class SiteBookAdapter {
       .doc(entry.id);
     await ref.set(serialize(entry));
     return entry;
+  }
+
+  /**
+   * Crea una nueva entrada de corrección referenciando una entrada firmada
+   * original. La entrada original permanece inmutable.
+   */
+  async createCorrectionAndPersist(
+    originalFolio: string,
+    input: Omit<CreateEntryInput, 'sequenceNumber' | 'year' | 'kind'> & {
+      correctionReason: string;
+    },
+    year: number,
+  ): Promise<SiteBookEntry> {
+    const original = await this.getByFolio(originalFolio);
+    if (!original) {
+      throw new SiteBookValidationError(
+        'ORIGINAL_NOT_FOUND',
+        `original entry '${originalFolio}' not found`,
+      );
+    }
+    if (original.status !== 'signed') {
+      throw new SiteBookValidationError(
+        'CAN_ONLY_CORRECT_SIGNED',
+        `only signed entries can be corrected, got '${original.status}'`,
+      );
+    }
+    if (input.correctionReason.trim().length < 20) {
+      throw new SiteBookValidationError(
+        'REASON_TOO_SHORT',
+        'correctionReason must be at least 20 chars',
+      );
+    }
+    const seq = await this.nextSequenceNumber(year);
+    const correction = createCorrection(original, {
+      ...input,
+      year,
+      sequenceNumber: seq,
+    });
+    const ref = this.deps.db
+      .collection(SITEBOOK_PATH(this.deps.tenantId, this.deps.projectId))
+      .doc(correction.id);
+    await ref.set(serialize(correction));
+    return correction;
   }
 
   async getByFolio(folio: string): Promise<SiteBookEntry | null> {

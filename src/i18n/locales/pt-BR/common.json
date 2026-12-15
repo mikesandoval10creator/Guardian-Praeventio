@@ -5719,11 +5719,19 @@
   "siteMap": {
     "title": "Mapa do site",
     "subtitle": "Inteligência Operacional"
-  }
-,
+  },
   "inbox": {
     "page": {
       "action_not_recorded": "O Inbox não registra esta ação. Levamos você à tela onde ela é registrada; a obrigação continua pendente até você concluí-la lá."
+    }
+  },
+  "sitebook": {
+    "corrected_by": "Corrigida por: {{folios}}",
+    "new_form": {
+      "corrects_folio": "Corrigir entrada assinada (opcional)",
+      "no_correction": "Nova entrada independente",
+      "correction_reason": "Motivo da correção",
+      "correction_reason_placeholder": "Mínimo 20 caracteres. Explique o que é corrigido do fólio original."
     }
   }
 }

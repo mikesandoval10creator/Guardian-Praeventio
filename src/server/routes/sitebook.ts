@@ -55,6 +55,8 @@ const createEntrySchema = z.object({
   description: z.string().min(20).max(4000),
   location: z.string().max(200).optional(),
   involvedWorkerUids: z.array(z.string().min(1).max(128)).max(50).optional(),
+  correctsEntryFolio: z.string().min(1).max(64).optional(),
+  correctionReason: z.string().min(20).max(1000).optional(),
 });
 
 /**
@@ -153,22 +155,41 @@ router.post(
     const year = new Date(body.occurredAt).getUTCFullYear();
 
     try {
-      // createAndPersist orquesta counter atómico + createEntry + set().
-      // El servicio puro ya valida description >= 15 chars.
-      const entry = await adapter.createAndPersist(
-        {
-          projectId,
-          kind: body.kind,
-          occurredAt: body.occurredAt,
-          recordedByUid: callerUid,
-          recordedByRole: callerRole,
-          description: body.description,
-          location: body.location,
-          involvedWorkerUids: body.involvedWorkerUids,
-        },
-        year,
+      const entry = body.correctsEntryFolio
+        ? await adapter.createCorrectionAndPersist(
+            body.correctsEntryFolio,
+            {
+              projectId,
+              occurredAt: body.occurredAt,
+              recordedByUid: callerUid,
+              recordedByRole: callerRole,
+              description: body.description,
+              location: body.location,
+              involvedWorkerUids: body.involvedWorkerUids,
+              correctionReason: body.correctionReason ?? '',
+            },
+            year,
+          )
+        : await adapter.createAndPersist(
+            {
+              projectId,
+              kind: body.kind,
+              occurredAt: body.occurredAt,
+              recordedByUid: callerUid,
+              recordedByRole: callerRole,
+              description: body.description,
+              location: body.location,
+              involvedWorkerUids: body.involvedWorkerUids,
+            },
+            year,
+          );
+      await auditServerEvent(
+        req,
+        body.correctsEntryFolio ? 'sitebook.correction' : 'sitebook.create',
+        'sitebook',
+        { projectId, folio: entry.folio, entryId: entry.id, correctsEntryFolio: entry.correctsEntryFolio },
+        { projectId },
       );
-      await auditServerEvent(req, 'sitebook.create', 'sitebook', { projectId, folio: entry.folio, entryId: entry.id }, { projectId });
       return res.status(201).json(entry);
     } catch (err) {
       if (err instanceof SiteBookValidationError) {
