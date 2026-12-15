@@ -22,12 +22,29 @@ export const MAX_ASESOR_QUERY_CHARS = 2000;
  * open/close tags, including attributes, in any case. Caps length. Returns
  * trimmed, fence-safe text.
  */
+/**
+ * Decode HTML angle-bracket entities (named, decimal, hex, and double-encoded)
+ * so encoded fence tags like `&lt;/situacion_reportada&gt;` or `&#60;...&#62;`
+ * cannot slip past tag stripping and be decoded downstream.
+ */
+function decodeAngleBracketEntities(input: string): string {
+  let current = input;
+  for (let pass = 0; pass < 3; pass++) {
+    const next = current
+      .replace(/&amp;?/gi, '&')
+      .replace(/&lt;?|&#0*60;?|&#x0*3c;?/gi, '<')
+      .replace(/&gt;?|&#0*62;?|&#x0*3e;?/gi, '>');
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 export function sanitizeAsesorQuery(rawQuery: string): string {
-  return rawQuery
-    .slice(0, MAX_ASESOR_QUERY_CHARS)
-    // Remove forged fence tags (case-insensitive) so user content can't close
-    // the block early and append its own out-of-band instructions.
-    .replace(/<\/?\s*situacion_reportada(?:\s+[^>]*?)?\s*>/gi, '')
+  return decodeAngleBracketEntities(rawQuery.slice(0, MAX_ASESOR_QUERY_CHARS))
+    // Remove forged fence tags (case-insensitive, incl. decoded entities and
+    // attributes) so user content can't close the block early.
+    .replace(/<\s*\/?\s*situacion_reportada(?:\s+[^>]*?)?\s*>/gi, '')
     .trim();
 }
 
