@@ -104,6 +104,7 @@ export class TransportFacade {
   private listeners: PluginListenerHandle[] = [];
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private active = false;
+  private startPromise: Promise<void> | null = null;
   private pendingDeliveries = new Map<string, PendingDelivery>();
   // null reserves a packet in the batch, before its actual send begins.
   private relayInFlight = new Map<string, { peerId: string; ackReceived: boolean } | null>();
@@ -133,6 +134,15 @@ export class TransportFacade {
    * call is a no-op until `stopMesh()` is invoked.
    */
   async startMesh(): Promise<void> {
+    if (this.active) return;
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = this.doStartMesh().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async doStartMesh(): Promise<void> {
     if (this.active) return;
     if (!this.plugin) {
       throw new Error(
@@ -189,6 +199,9 @@ export class TransportFacade {
    * Stop the transport, detach listeners, and clear timers. Idempotent.
    */
   async stopMesh(): Promise<void> {
+    if (this.startPromise) {
+      await this.startPromise.catch(() => undefined);
+    }
     if (!this.active) return;
     this.active = false;
     if (this.reconcileTimer) {
