@@ -46,6 +46,8 @@ function makeDb(
   let autoIdSeq = 0;
   const nextAutoId = (): string => `auto-${++autoIdSeq}`;
 
+  let txQueue: Promise<unknown> = Promise.resolve();
+
   function collection(name: string, filter?: { field: string; value: any }): MinimalCollectionRef {
     if (!store[name]) store[name] = new Map();
     const ref: MinimalCollectionRef = {
@@ -113,7 +115,24 @@ function makeDb(
     return ref;
   }
 
-  return { collection: (name: string) => collection(name) };
+  return {
+    collection: (name: string) => collection(name),
+    async runTransaction<T>(
+      fn: (tx: {
+        get: (r: MinimalDocRef) => Promise<MinimalDocSnap>;
+        update: (r: MinimalDocRef, d: any) => Promise<void>;
+      }) => Promise<T>,
+    ): Promise<T> {
+      const run = txQueue.then(() =>
+        fn({
+          get: (r) => r.get(),
+          update: (r, d) => r.update(d),
+        }),
+      );
+      txQueue = run.catch(() => undefined);
+      return run;
+    },
+  };
 }
 
 describe('compliance/ley19628', () => {
@@ -740,5 +759,32 @@ describe('compliance/ley19628', () => {
     const stored = (await db.collection('compliance_data_requests').doc(req.id).get()).data();
     expect(stored).toMatchObject({ status: 'rejected', rejectionReason: 'processing_failed' });
     expect(JSON.stringify(stored)).not.toContain('private');
+  });
+
+  it('prevents double handler execution on concurrent processDataAccessRequest calls (atomic claim)', async () => {
+    const req = await requestDataAccess(db, 'uid-A', 'erasure');
+    let releaseHandler!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const onErase = vi.fn(async () => {
+      await gate;
+    });
+
+    const first = processDataAccessRequest(db, req.id, { onErase });
+    const second = processDataAccessRequest(db, req.id, { onErase });
+    const resultsPromise = Promise.allSettled([first, second]);
+
+    // Wait a tick so both callers reach/finish the claim transaction, then release handler
+    await new Promise((r) => setTimeout(r, 20));
+    releaseHandler();
+
+    const results = await resultsPromise;
+    expect(onErase).toHaveBeenCalledTimes(1);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toMatchObject({ code: 'already_processing', httpStatus: 409 });
   });
 });
