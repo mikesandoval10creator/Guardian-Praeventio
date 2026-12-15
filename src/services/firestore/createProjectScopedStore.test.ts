@@ -59,6 +59,7 @@ vi.mock('../firebase', () => ({
 
 import { createProjectScopedStore } from './createProjectScopedStore';
 import { subscribeLoneWorkerSessions, subscribeActiveLoneWorkerSessions } from '../loneWorker/loneWorkerStore';
+import { logger } from '../../utils/logger';
 
 interface FakeDoc {
   id: string;
@@ -288,6 +289,55 @@ describe('createProjectScopedStore', () => {
       const store = createProjectScopedStore<FakeDoc>('stoppages');
       store.subscribe('p1', vi.fn());
       expect(orderBySpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('error logging on subscription failure', () => {
+    it('logs logger.warn on subscribe error even when onError is omitted', () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const store = createProjectScopedStore<FakeDoc>('lone_workers');
+      const onSnap = vi.fn();
+      store.subscribe('p1', onSnap);
+
+      lastErrorCallback?.(new Error('permission-denied'));
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'project_scoped_store_subscription_error',
+        expect.objectContaining({
+          collection: 'lone_workers',
+          projectId: 'p1',
+          filtered: false,
+          message: 'permission-denied',
+        }),
+      );
+      expect(onSnap).toHaveBeenCalledWith([]);
+      warnSpy.mockRestore();
+    });
+
+    it('logs logger.warn and forwards onError on subscribeFiltered error', () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const store = createProjectScopedStore<FakeDoc>('lone_workers', {
+        activeFilter: { field: 'status', op: '==', value: 'active' },
+      });
+      const onSnap = vi.fn();
+      const onError = vi.fn();
+      store.subscribeFiltered('p1', onSnap, onError);
+
+      const err = new Error('unavailable');
+      lastErrorCallback?.(err);
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'project_scoped_store_subscription_error',
+        expect.objectContaining({
+          collection: 'lone_workers',
+          projectId: 'p1',
+          filtered: true,
+          message: 'unavailable',
+        }),
+      );
+      expect(onError).toHaveBeenCalledWith(err);
+      expect(onSnap).toHaveBeenCalledWith([]);
+      warnSpy.mockRestore();
     });
   });
 });
