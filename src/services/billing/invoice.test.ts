@@ -123,6 +123,21 @@ describe('calculateInvoiceTotals', () => {
       currency: 'CLP',
     });
   });
+
+  it('throws when applyIVA is false for CLP invoices (SII Chile requires 19% IVA)', () => {
+    const lineItems: InvoiceLineItem[] = [
+      {
+        tierId: 'comite-paritario',
+        description: 'Suscripción Comité Paritario',
+        quantity: 1,
+        unitAmount: 10075,
+        currency: 'CLP',
+      },
+    ];
+    expect(() => calculateInvoiceTotals(lineItems, false)).toThrow(
+      /CLP invoices require 19% IVA/,
+    );
+  });
 });
 
 describe('buildInvoice', () => {
