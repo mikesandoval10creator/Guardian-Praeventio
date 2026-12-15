@@ -101,8 +101,8 @@ it('shows error and retry button when capsule completion fails', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn()
-      .mockResolvedValueOnce(new Response('err', { status: 500 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ capsule: { id: 'sc_1', title: 'Pausa segura', content: 'Revisa el equipo.' } }), { status: 201 })),
+      .mockImplementationOnce(async () => new Response('err', { status: 500 }))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({ capsule: { id: 'sc_1', title: 'Pausa segura', content: 'Revisa el equipo.' } }), { status: 201 })),
   );
 
   await renderCapsule();
