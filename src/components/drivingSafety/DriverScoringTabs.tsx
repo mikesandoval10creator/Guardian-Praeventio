@@ -48,6 +48,13 @@ import {
   type DrivingRankingEntry,
 } from '../../hooks/useDrivingSafety';
 import { DriverScoreCard } from './DriverScoreCard';
+import {
+  computeDriverScore,
+  scoreRouteRisk,
+  canAssignDriverToRoute,
+  type AssignmentDecision,
+  type CriticalRoute,
+} from '../../services/drivingSafety/drivingSafetyService';
 import { logger } from '../../utils/logger';
 import { humanErrorMessage } from '../../lib/humanError';
 
@@ -193,6 +200,29 @@ interface DriverScoringTabsProps {
   tab: DriverScoringTab;
 }
 
+export function evaluateDriverRouteRecommendation(
+  driver: DrivingDriver,
+  route: DrivingRoute,
+): AssignmentDecision {
+  const driverReport = computeDriverScore({
+    workerUid: driver.workerUid,
+    licenseClass: driver.licenseClass,
+    licenseExpiresAt: driver.licenseExpiresAt,
+    yearsExperience: driver.yearsExperience,
+    incidents12m: driver.incidents12m,
+    speedingEvents30d: driver.speedingEvents30d,
+    fatigueScore: driver.fatigueScore,
+  });
+  const routeRisk = scoreRouteRisk({
+    id: route.id,
+    name: route.name,
+    distanceKm: route.distanceKm,
+    hazards: route.hazards as CriticalRoute['hazards'],
+    recommendedMaxSpeedKmh: route.recommendedMaxSpeedKmh,
+  });
+  return canAssignDriverToRoute(driverReport, routeRisk);
+}
+
 export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
   const [status, setStatus] = useState<DrivingRoutesStatus>('all');
   const routesResp = useDrivingRoutes(projectId, { status });
@@ -201,6 +231,7 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
   const [journeyDriverUid, setJourneyDriverUid] = useState<string | null>(null);
   const [showCreateRoute, setShowCreateRoute] = useState(false);
   const [alertRouteId, setAlertRouteId] = useState<string | null>(null);
+  const [selectedRecommendationRouteId, setSelectedRecommendationRouteId] = useState<string>('');
 
   const routes: DrivingRoute[] = useMemo(
     () => routesResp.data?.routes ?? [],
@@ -213,6 +244,10 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
   const ranking: DrivingRankingEntry[] = useMemo(
     () => rankingResp.data?.ranking ?? [],
     [rankingResp.data],
+  );
+  const selectedRecommendationRoute: DrivingRoute | null = useMemo(
+    () => routes.find((r) => r.id === selectedRecommendationRouteId) ?? routes[0] ?? null,
+    [routes, selectedRecommendationRouteId],
   );
 
   return (
@@ -418,10 +453,37 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
           )}
 
           {!driversResp.loading && !driversResp.error && drivers.length > 0 && (
-            <ul className="space-y-2" data-testid="driving-safety-drivers-list">
-              {drivers.map((d) => {
-                const daysToExpiry = daysUntil(d.licenseExpiresAt);
-                return (
+            <>
+              {routes.length > 0 && (
+                <div className="rounded-xl border border-default-token bg-surface p-3 flex flex-wrap items-center gap-3">
+                  <label
+                    htmlFor="driver-route-recommendation-select"
+                    className="text-xs font-bold text-secondary-token"
+                  >
+                    Recomendación conductor↔ruta (orientativa, no bloquea):
+                  </label>
+                  <select
+                    id="driver-route-recommendation-select"
+                    data-testid="driver-route-recommendation-select"
+                    value={selectedRecommendationRoute?.id ?? ''}
+                    onChange={(e) => setSelectedRecommendationRouteId(e.target.value)}
+                    className="rounded-lg border border-default-token bg-surface px-2.5 py-1.5 text-xs font-semibold text-primary-token"
+                  >
+                    {routes.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({CRITICALITY_META[r.criticality].label})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <ul className="space-y-2" data-testid="driving-safety-drivers-list">
+                {drivers.map((d) => {
+                  const daysToExpiry = daysUntil(d.licenseExpiresAt);
+                  const recommendation = selectedRecommendationRoute
+                    ? evaluateDriverRouteRecommendation(d, selectedRecommendationRoute)
+                    : null;
+                  return (
                   <li
                     key={d.workerUid}
                     className="rounded-xl border border-default-token bg-surface p-3 shadow-mode"
@@ -476,6 +538,27 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
                             </span>
                           </span>
                         </div>
+                        {recommendation && (
+                          <p
+                            data-testid={`driver-route-recommendation-${d.workerUid}`}
+                            data-allowed={String(recommendation.allowed)}
+                            className={`mt-2 inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-semibold ${
+                              recommendation.allowed
+                                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {recommendation.allowed ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>
+                              {recommendation.allowed ? 'Recomendado: ' : 'Recomendación preventiva: '}
+                              {recommendation.reason}
+                            </span>
+                          </p>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -487,9 +570,10 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
                       </button>
                     </div>
                   </li>
-                );
-              })}
-            </ul>
+                  );
+                })}
+              </ul>
+            </>
           )}
 
           {!driversResp.loading && !driversResp.error && drivers.length > 0 && (
