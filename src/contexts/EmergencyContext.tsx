@@ -52,7 +52,37 @@ export function EmergencyProvider({ children }: { children: React.ReactNode }) {
     setEmergencyStartTime(startedAt);
 
     if (!projectId) {
-      setEmergencyDeliveryStatus(null);
+      const clientEventId = `activation-${startedAt}-${randomId()}`;
+      const unscopedProjectId = 'unscoped_sos';
+      logger.error('EmergencyContext: triggerEmergency called without projectId — attempting mesh fallback', {
+        type,
+      });
+      captureEmergencyError(new Error('emergency_missing_project_id'), {
+        trigger: type,
+        path: 'missing_project_id',
+      });
+      setEmergencyDeliveryStatus({
+        clientEventId,
+        operation: 'activation',
+        projectId: unscopedProjectId,
+        status: 'failed',
+        queued: false,
+        failureKind: 'unknown',
+        error: 'Sin proyecto activo: alerta local activada y reintentada por malla cercana.',
+      });
+      const uid = auth.currentUser?.uid ?? 'anonymous';
+      try {
+        await meshEnqueueOutbound({
+          projectId: unscopedProjectId,
+          clientEventId,
+          emergencyType: type,
+          uid,
+          triggeredAtMs: startedAt,
+        });
+      } catch (err) {
+        logger.error('EmergencyContext: unscoped mesh fallback threw', { err });
+        captureEmergencyError(err, { trigger: type, projectId: unscopedProjectId, path: 'mesh_fallback' });
+      }
       return;
     }
 
