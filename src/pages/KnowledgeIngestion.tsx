@@ -1,10 +1,31 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { Brain, Upload, FileText, CheckCircle2, Loader2, Sparkles, Database, AlertTriangle, WifiOff } from 'lucide-react';
+import {
+  Brain,
+  Upload,
+  FileText,
+  CheckCircle2,
+  Loader2,
+  Sparkles,
+  Database,
+  AlertTriangle,
+  WifiOff,
+  ShieldAlert,
+  XCircle,
+  Check,
+} from 'lucide-react';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { processDocumentToNodes } from '../services/geminiService';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useFirebase } from '../contexts/FirebaseContext';
+import {
+  INGESTION_PROMPT_VERSION,
+  canPromoteNormativeNode,
+  sanitizeUntrustedDocumentText,
+  validateIngestedNodeDto,
+  type IngestedNodeDraft,
+} from '../services/knowledge/ingestionReview';
 
 import { NodeType } from '../types';
 import { logger } from '../utils/logger';
@@ -15,19 +36,26 @@ import { useProject } from '../contexts/ProjectContext';
 export function KnowledgeIngestion() {
   const { t } = useTranslation();
   const [text, setText] = useState('');
+  const [sourceName, setSourceName] = useState('texto-manual');
+  const [retentionConsent, setRetentionConsent] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [drafts, setDrafts] = useState<IngestedNodeDraft[]>([]);
+  const [promotingId, setPromotingId] = useState<string | null>(null);
   const [result, setResult] = useState<{ success: boolean; nodesAdded: number; message: string } | null>(null);
   const { addNode } = useRiskEngine();
   const isOnline = useOnlineStatus();
   const { toasts, show: showToast, dismiss } = useToast();
   const { selectedProject } = useProject();
+  const { user, userRole, isAdmin } = useFirebase();
+  const canPromote = canPromoteNormativeNode(userRole, isAdmin);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsUploading(true);
+    setSourceName(file.name);
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
@@ -42,51 +70,104 @@ export function KnowledgeIngestion() {
   };
 
   const handleProcess = async () => {
-    if (!text.trim() || !isOnline || !selectedProject) return;
-    
+    if (!text.trim() || !isOnline || !selectedProject || !retentionConsent) return;
+
     setIsProcessing(true);
     setResult(null);
-    
+
     try {
-      // Process text with Gemini to extract Master Nodes
-      const extractedNodes = await processDocumentToNodes(text);
-      
-      // Add nodes to Universal Knowledge
-      let addedCount = 0;
-      for (const node of extractedNodes) {
-        await addNode({
-          title: node.title,
-          description: node.content,
-          type: NodeType.NORMATIVE,
-          tags: ['master-node', 'manual-prevencion', ...node.tags],
-          metadata: {
-            source: 'manual-ingestion',
-            isMasterNode: true,
-            scope: 'global-pending-publication',
-          },
-          // Keep ingestion tenant/project-scoped until a server-authorized
-          // publication flow exists for genuinely global knowledge.
-          projectId: selectedProject.id,
-          connections: []
-        });
-        addedCount++;
-      }
-      
+      const { sanitizedText, sourceHash, sourceExcerpt } =
+        sanitizeUntrustedDocumentText(text);
+      const extractedNodes: unknown[] = await processDocumentToNodes(sanitizedText);
+      const provenance = {
+        sourceName,
+        sourceHash,
+        sourceExcerpt,
+        promptVersion: INGESTION_PROMPT_VERSION,
+      };
+      const validDrafts = extractedNodes
+        .map((node: unknown, idx: number) => validateIngestedNodeDto(node, provenance, idx))
+        .filter((d: IngestedNodeDraft | null): d is IngestedNodeDraft => d !== null);
+
+      setDrafts(validDrafts);
       setResult({
         success: true,
-        nodesAdded: addedCount,
-        message: `Se han extraído y asimilado ${addedCount} Nodos Maestros exitosamente.`
+        nodesAdded: 0,
+        message:
+          validDrafts.length > 0
+            ? `Se extrajeron ${validDrafts.length} borradores para revisión humana. Ningún nodo entra al grafo sin aprobación.`
+            : 'No se obtuvieron nodos válidos tras la validación de seguridad.',
       });
+      // Retention minimization: clear raw source text after extraction.
       setText('');
     } catch (error) {
       logger.error('Error processing document:', error);
       setResult({
         success: false,
         nodesAdded: 0,
-        message: 'Hubo un error al procesar el documento. Por favor, intenta de nuevo.'
+        message: 'Hubo un error al procesar el documento. Por favor, intenta de nuevo.',
       });
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleUpdateDraft = (
+    draftId: string,
+    patch: Partial<Pick<IngestedNodeDraft, 'title' | 'content' | 'tags'>>,
+  ) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.draftId === draftId ? { ...d, ...patch } : d)),
+    );
+  };
+
+  const handleRejectDraft = (draftId: string) => {
+    setDrafts((prev) => prev.filter((d) => d.draftId !== draftId));
+  };
+
+  const handleApproveDraft = async (draft: IngestedNodeDraft) => {
+    if (!selectedProject || !canPromote) return;
+    const revalidated = validateIngestedNodeDto(
+      { title: draft.title, content: draft.content, tags: draft.tags },
+      draft.provenance,
+    );
+    if (!revalidated) {
+      showToast('El borrador contiene datos inválidos o no permitidos.', 'error');
+      return;
+    }
+    setPromotingId(draft.draftId);
+    try {
+      await addNode({
+        title: revalidated.title,
+        description: revalidated.content,
+        type: NodeType.NORMATIVE,
+        tags: ['master-node', 'manual-prevencion', ...revalidated.tags],
+        metadata: {
+          source: 'manual-ingestion',
+          isMasterNode: true,
+          scope: 'project-approved',
+          reviewStatus: 'approved',
+          approvedBy: user?.uid ?? 'curator',
+          approvedAt: new Date().toISOString(),
+          sourceName: draft.provenance.sourceName,
+          sourceHash: draft.provenance.sourceHash,
+          sourceExcerpt: draft.provenance.sourceExcerpt,
+          promptVersion: draft.provenance.promptVersion,
+        },
+        projectId: selectedProject.id,
+        connections: [],
+      });
+      setDrafts((prev) => prev.filter((d) => d.draftId !== draft.draftId));
+      setResult((prev) => ({
+        success: true,
+        nodesAdded: (prev?.nodesAdded ?? 0) + 1,
+        message: `Nodo "${revalidated.title}" aprobado y promovido con procedencia verificada.`,
+      }));
+    } catch (error) {
+      logger.error('Error promoting reviewed draft:', error);
+      showToast('No se pudo promover el nodo aprobado.', 'error');
+    } finally {
+      setPromotingId(null);
     }
   };
 
@@ -126,6 +207,19 @@ export function KnowledgeIngestion() {
               className="w-full h-64 bg-elevated border border-default-token rounded-xl p-4 text-sm text-primary-token placeholder:text-zinc-400 dark:placeholder:text-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all resize-none mb-4"
             />
 
+            <label className="flex items-start gap-2.5 text-xs text-secondary-token mb-4 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={retentionConsent}
+                onChange={(e) => setRetentionConsent(e.target.checked)}
+                data-testid="ingestion-retention-consent"
+                className="mt-0.5 rounded border-default-token"
+              />
+              <span>
+                Confirmo que el texto fuente es apto para análisis IA; no se almacenará el documento completo, solo los nodos aprobados con su hash SHA-256 y extracto de procedencia.
+              </span>
+            </label>
+
             <div className="flex items-center justify-between">
               <div className="text-[10px] font-bold text-muted-token uppercase tracking-widest">
                 {text.length} caracteres
@@ -144,7 +238,7 @@ export function KnowledgeIngestion() {
                 </label>
                 <button
                   onClick={handleProcess}
-                  disabled={!text.trim() || isProcessing || !isOnline}
+                  disabled={!text.trim() || !retentionConsent || isProcessing || !isOnline}
                   className={`flex items-center gap-2 px-6 py-2.5 rounded-xl font-bold text-sm transition-all ${
                     !isOnline 
                       ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-500 cursor-not-allowed'
@@ -183,10 +277,85 @@ export function KnowledgeIngestion() {
               >
                 {result.success ? <CheckCircle2 className="w-5 h-5 shrink-0" /> : <AlertTriangle className="w-5 h-5 shrink-0" />}
                 <div>
-                  <h4 className="text-sm font-bold mb-1">{result.success ? 'Asimilación Completada' : 'Error de Procesamiento'}</h4>
+                  <h4 className="text-sm font-bold mb-1">{result.success ? 'Revisión de Conocimiento' : 'Error de Procesamiento'}</h4>
                   <p className="text-xs opacity-80">{result.message}</p>
                 </div>
               </motion.div>
+            )}
+
+            {drafts.length > 0 && (
+              <div className="mt-6 space-y-4" data-testid="ingestion-drafts-panel">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-primary-token">
+                    Borradores pendientes de revisión ({drafts.length})
+                  </h3>
+                  {!canPromote && (
+                    <span
+                      data-testid="curator-role-warning"
+                      className="inline-flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400 font-medium"
+                    >
+                      <ShieldAlert className="w-4 h-4" />
+                      Solo un rol supervisor, prevencionista o curador puede promover Nodos Maestros.
+                    </span>
+                  )}
+                </div>
+
+                {drafts.map((draft) => (
+                  <div
+                    key={draft.draftId}
+                    data-testid={`draft-card-${draft.draftId}`}
+                    className="p-4 rounded-xl border border-default-token bg-elevated space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-token">
+                      <span>
+                        Origen: <strong>{draft.provenance.sourceName}</strong> · Hash:{' '}
+                        <code>{draft.provenance.sourceHash.slice(0, 12)}</code> ·{' '}
+                        {draft.provenance.promptVersion}
+                      </span>
+                    </div>
+                    <p className="text-xs text-secondary-token italic bg-surface/60 p-2 rounded border border-default-token">
+                      “{draft.provenance.sourceExcerpt}”
+                    </p>
+                    <input
+                      type="text"
+                      value={draft.title}
+                      onChange={(e) =>
+                        handleUpdateDraft(draft.draftId, { title: e.target.value })
+                      }
+                      aria-label="Título del nodo borrador"
+                      className="w-full px-3 py-1.5 rounded-lg border border-default-token bg-surface text-sm font-semibold text-primary-token"
+                    />
+                    <textarea
+                      value={draft.content}
+                      onChange={(e) =>
+                        handleUpdateDraft(draft.draftId, { content: e.target.value })
+                      }
+                      aria-label="Contenido del nodo borrador"
+                      rows={3}
+                      className="w-full px-3 py-1.5 rounded-lg border border-default-token bg-surface text-xs text-primary-token"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleRejectDraft(draft.draftId)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-default-token text-secondary-token hover:bg-rose-500/10 hover:text-rose-500"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Rechazar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canPromote || promotingId === draft.draftId}
+                        onClick={() => handleApproveDraft(draft)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Aprobar y promover
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>
