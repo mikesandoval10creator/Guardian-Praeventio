@@ -60,6 +60,77 @@ export const DS76_STANDARD_LABELS: Record<Ds76SgsstStandard, string> = {
   ninguno: 'Sin acreditación',
 };
 
+/**
+ * Accreditation status derived from the evidence actually captured in the form.
+ *  - `accredited`   : a standard is selected AND a certificate number AND a valid,
+ *                     non-expired expiry date are present.
+ *  - `expired`      : certificate evidence exists but the expiry date is in the past.
+ *  - `unverified`   : a standard is selected but the certificate number or a valid
+ *                     expiry date is missing (no documentary evidence).
+ *  - `none`         : the contractor declares no SGSST accreditation (`ninguno`).
+ */
+export type Ds76SgsstAccreditationStatus = 'accredited' | 'expired' | 'unverified' | 'none';
+
+export interface Ds76SgsstAccreditation {
+  status: Ds76SgsstAccreditationStatus;
+  /** Short banner title printed in the PDF / shown in the UI (es-CL). */
+  title: string;
+  /** Optional certificate evidence line (es-CL). Empty when there is none. */
+  detail: string;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function toIsoDay(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * Pure resolver — never claims accreditation without verifiable evidence
+ * (certificate number + a non-expired ISO expiry date). A selected standard on
+ * its own is only a declaration, not an accreditation.
+ */
+export function resolveSgsstAccreditation(
+  input: Pick<Ds76Input, 'sgsstStandard' | 'sgsstCertificateNumber' | 'sgsstCertificateExpiry'>,
+  now: Date = new Date(),
+): Ds76SgsstAccreditation {
+  if (input.sgsstStandard === 'ninguno') {
+    return {
+      status: 'none',
+      title: 'SIN ACREDITACIÓN SGSST DECLARADA',
+      detail: '',
+    };
+  }
+
+  const certificate = (input.sgsstCertificateNumber ?? '').trim();
+  const expiry = (input.sgsstCertificateExpiry ?? '').trim();
+  const hasValidExpiry = ISO_DATE_RE.test(expiry) && !Number.isNaN(Date.parse(expiry));
+
+  if (!certificate || !hasValidExpiry) {
+    return {
+      status: 'unverified',
+      title: 'SGSST DECLARADO — SIN EVIDENCIA DOCUMENTAL',
+      detail: certificate
+        ? `Certificado N° ${certificate} · Vencimiento no informado o inválido`
+        : 'Certificado de acreditación no informado',
+    };
+  }
+
+  if (expiry < toIsoDay(now)) {
+    return {
+      status: 'expired',
+      title: 'ACREDITACIÓN SGSST VENCIDA — REQUIERE RENOVACIÓN',
+      detail: `Certificado N° ${certificate} · Venció: ${expiry}`,
+    };
+  }
+
+  return {
+    status: 'accredited',
+    title: 'SISTEMA DE GESTIÓN SST ACREDITADO',
+    detail: `Certificado N° ${certificate} · Vence: ${expiry}`,
+  };
+}
+
 export interface Ds76Input {
   // Faena
   /** Nombre de la faena minera. */
@@ -300,21 +371,16 @@ export function generateDs76Pdf(input: Ds76Input): jsPDF {
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(8);
   doc.setFont('helvetica', 'bold');
-  doc.text('SISTEMA DE GESTIÓN SST ACREDITADO', W / 2, 71, { align: 'center' });
+  const accreditation = resolveSgsstAccreditation(input);
+  doc.text(accreditation.title, W / 2, 71, { align: 'center' });
   doc.setFontSize(14);
   doc.text(DS76_STANDARD_LABELS[input.sgsstStandard], W / 2, 82, { align: 'center' });
 
-  if (input.sgsstCertificateNumber) {
+  if (accreditation.detail) {
     doc.setTextColor(80, 80, 80);
     doc.setFontSize(8);
     doc.setFont('helvetica', 'normal');
-    doc.text(
-      `Certificado N° ${input.sgsstCertificateNumber}` +
-        (input.sgsstCertificateExpiry ? ` · Vence: ${input.sgsstCertificateExpiry}` : ''),
-      W / 2,
-      94,
-      { align: 'center' },
-    );
+    doc.text(accreditation.detail, W / 2, 94, { align: 'center' });
   }
 
   // Procedimientos críticos

@@ -28,6 +28,7 @@ import {
   type Ds76Input,
   type Ds76CriticalProcedure,
   type Ds76SgsstStandard,
+  resolveSgsstAccreditation,
 } from '../utils/ds76MiningContractor';
 import { useProject } from '../contexts/ProjectContext';
 import { ContractorPerformanceDashboard } from '../components/contractors/ContractorPerformanceDashboard';
@@ -47,7 +48,8 @@ function emptyContractor(): Ds76Input {
     contractStartDate: today,
     contractEndDate: today,
     workers: [],
-    sgsstStandard: 'iso45001',
+    // Default is NOT accredited: accreditation requires captured evidence.
+    sgsstStandard: 'ninguno',
     sgsstCertificateNumber: '',
     sgsstCertificateExpiry: '',
     criticalProcedures: [],
@@ -89,6 +91,7 @@ export function MiningContractors() {
   const [activeIdx, setActiveIdx] = useState(0);
 
   const active = contractors[activeIdx];
+  const accreditation = resolveSgsstAccreditation(active);
 
   const updateActive = <K extends keyof Ds76Input>(key: K, value: Ds76Input[K]) =>
     setContractors(prev =>
@@ -249,8 +252,22 @@ export function MiningContractors() {
           <div className="bg-white dark:bg-zinc-900/50 border border-default-token rounded-3xl p-6 shadow-sm space-y-4">
             <h3 className="text-xs font-black uppercase tracking-widest text-secondary-token flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-teal-500" />
-              SGSST acreditado
+              Acreditación SGSST
             </h3>
+            <p
+              data-testid="sgsst-accreditation-status"
+              data-status={accreditation.status}
+              className={`text-[11px] font-bold uppercase tracking-widest ${
+                accreditation.status === 'accredited'
+                  ? 'text-emerald-600'
+                  : accreditation.status === 'expired'
+                    ? 'text-red-600'
+                    : 'text-amber-600'
+              }`}
+            >
+              {accreditation.title}
+              {accreditation.detail ? ` — ${accreditation.detail}` : ''}
+            </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-[10px] font-bold uppercase tracking-widest text-muted-token">Estándar</span>
