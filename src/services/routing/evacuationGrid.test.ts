@@ -29,7 +29,7 @@ let idSeq = 0;
 function feature(
   type: SiteGeometryType,
   ring: [number, number][],
-  label = type,
+  label: string = type,
 ): SiteGeometryFeature {
   idSeq += 1;
   const id = `f${idSeq}`;
