@@ -339,13 +339,18 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '21'
+          # JDK 25: firebase-tools@13 no longer supports Java < 25 and the
+          # Firestore emulator would not boot (job died before running a test).
+          java-version: '25'
 
       - name: Install dependencies
         run: npm install -g npm@12 && npm ci --ignore-scripts
 
       - name: Install firebase-tools (provides Firestore emulator)
-        run: npm install -g firebase-tools
+        # Pinned to 13 — matches .github/workflows/e2e.yml. An unpinned
+        # `firebase-tools` pulled a release that requires JDK 25 and broke this
+        # job on every PR; pinning stops "latest" from changing CI under us.
+        run: npm install -g firebase-tools@13
 
       - name: Run rules tests against emulator
         # `firebase emulators:exec` boots the Firestore emulator, runs the
@@ -390,13 +395,16 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
-          java-version: '21'
+          # JDK 25 + firebase-tools pinned: see the rules-tests job above.
+          java-version: '25'
 
       - name: Install dependencies
         run: npm install -g npm@12 && npm ci --ignore-scripts
 
       - name: Install firebase-tools (provides Firestore emulator)
-        run: npm install -g firebase-tools
+        # Pinned to 13 — matches .github/workflows/e2e.yml; unpinned `latest`
+        # started requiring JDK 25 and broke both Firestore jobs on every PR.
+        run: npm install -g firebase-tools@13
 
       - name: Run firestore-stores tests against emulator
         # PROJECT_ID = 'praeventio-test' coincide con el default de
