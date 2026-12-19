@@ -850,13 +850,18 @@ service cloud.firestore {
       }
       
       // Admin/Creator-only write for remaining sub-collections
-      match /events/{eventId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
-      match /emergency_protocols/{protocolId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
-      match /epp_items/{itemId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
-      match /epp_assignments/{assignmentId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
-      match /controls/{controlId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
-      match /materials/{materialId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
-      match /assets/{assetId} { allow write: if isAdmin() || isSupervisor() || isProjectCreator(projectId); }
+      // P0 [Seguridad] — tenant-scoped: the global isAdmin()/isSupervisor()
+      // branch let a supervisor of tenant B write/delete records of another
+      // tenant's project (no membership, no creator). Scoped to the project's
+      // OWNING tenant (isSupervisorOfTenant(projectTenantId(projectId))) with
+      // the creator branch preserved, mirroring reconstruction_jobs/locations.
+      match /events/{eventId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
+      match /emergency_protocols/{protocolId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
+      match /epp_items/{itemId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
+      match /epp_assignments/{assignmentId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
+      match /controls/{controlId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
+      match /materials/{materialId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
+      match /assets/{assetId} { allow write: if isValidId(projectId) && (isSupervisorOfTenant(projectTenantId(projectId)) || isProjectCreator(projectId)); }
       match /workers/{workerId} {
         // Bloque E1 (2026-07-06): a worker record is legally-retained evidence
         // (personnel records, DS44 / Ley 16.744) — a CLIENT hard-delete is an
