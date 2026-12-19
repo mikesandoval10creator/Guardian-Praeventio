@@ -190,7 +190,9 @@ describe('Evacuation — route shape guard (P136)', () => {
 
     expect(screen.getByTestId('evacuation-meeting-point').textContent).toBe('Zona Segura Sur');
     expect(screen.getByTestId('evacuation-eta').textContent).toBe('3 min');
-    expect(screen.getByText('Mantener la calma')).toBeInTheDocument();
+    expect(screen.getByTestId('evacuation-primary-instruction')).toHaveTextContent(
+      'Mantener la calma',
+    );
     expect(screen.getByText('Salir por acceso sur')).toBeInTheDocument();
   });
 
@@ -206,7 +208,9 @@ describe('Evacuation — route shape guard (P136)', () => {
       expect(screen.getByTestId('evacuation-instructions-list')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Evacuar por pasillo este')).toBeInTheDocument();
+    expect(screen.getByTestId('evacuation-primary-instruction')).toHaveTextContent(
+      'Evacuar por pasillo este',
+    );
     expect(screen.getByText('Dirigirse a zona segura')).toBeInTheDocument();
   });
 
