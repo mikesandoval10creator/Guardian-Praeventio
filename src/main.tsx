@@ -18,8 +18,12 @@ import { installOfflineRejectionGuard } from './lib/offlineErrorGuard';
 import { registerSW } from 'virtual:pwa-register';
 import { logger } from './utils/logger';
 import { ErrorFallback } from './components/shared/ErrorFallback';
-import { dispatchDeepLink } from './services/notifications/deepLinkBridge';
-import { installNativePushActionBridge } from './services/notifications/nativePushActionBridge';
+import {
+  checkColdStartLaunchUrl,
+  dispatchNativeAppUrl,
+  drainDeliveredPushNotifications,
+  installNativePushActionBridge,
+} from './services/notifications/nativePushActionBridge';
 
 // Neutralise the benign "Firestore read while offline" unhandled rejection
 // BEFORE Sentry attaches its own global handler (see offlineErrorGuard.ts).
@@ -60,24 +64,15 @@ installBatteryOptimizationBridge();
 // belongs in App.tsx (hasEntered flow), not a history rewrite here.
 
 if (Capacitor.isNativePlatform()) {
-  // Register before React renders: a cold-start push action may arrive before
-  // the lazy router/RootLayout mounts its own subscribers.
+  // Register before React renders: a cold-start push action, launch App Link,
+  // or delivered notification may already be waiting before the lazy router
+  // mounts its own subscribers. `deepLinkBridge` buffers until subscribed.
   void installNativePushActionBridge();
+  void checkColdStartLaunchUrl();
+  void drainDeliveredPushNotifications();
 
   CapacitorApp.addListener('appUrlOpen', (event) => {
-    try {
-      // event.url example: 'https://app.praeventio.net/sos?lat=-33.4&lng=-70.6'.
-      // Use URL parsing so we get pathname+search+hash even if the host
-      // changes (staging domain, custom dev tunnel, etc.).
-      const parsed = new URL(event.url);
-      const slug = `${parsed.pathname}${parsed.search}${parsed.hash}` || '/';
-      dispatchDeepLink({ url: slug });
-    } catch (err) {
-      logger.warn('appUrlOpen: failed to parse incoming URL', {
-        url: event.url,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    dispatchNativeAppUrl(event.url);
   }).catch((err) => {
     logger.warn('appUrlOpen: failed to register listener', {
       error: err instanceof Error ? err.message : String(err),

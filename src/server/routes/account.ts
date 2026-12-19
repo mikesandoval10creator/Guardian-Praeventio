@@ -32,11 +32,15 @@ import { getWebauthnRpId, getWebauthnExpectedOrigin } from '../auth/rpId.js';
 import { logger } from '../../utils/logger.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
 import { anonymizeUser } from '../services/anonymizeUser.js';
+import { mfaRouter } from './mfa.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 
 export const accountRouter = Router();
+
+// Server-authoritative TOTP MFA sub-router (`/api/account/mfa/*`).
+accountRouter.use('/mfa', mfaRouter);
 
 /** Deterministic JSON (recursively sorted keys) so the export checksum is stable. */
 function canonicalJson(value: unknown): string {
