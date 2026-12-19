@@ -65,6 +65,7 @@ import {
 import { makeServerWriteNodes, serverNodeIdFor } from '../services/serverZkNodeWriter.js';
 import { createEdge } from '../../services/zettelkasten/edges.js';
 import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import { consumeAssertionSignatureHash } from './curriculum.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
@@ -264,6 +265,8 @@ const completeTaskSchema = z.object({
   // POST /api/auth/webauthn/verify. Optional because the native Capacitor
   // flow proves presence locally and yields no server-verifiable assertion —
   // in that case the honest value is ABSENT, never a fabricated fingerprint.
+  // When present, it MUST match an unconsumed, non-expired server-issued
+  // digest belonging to the caller uid (verified atomically below).
   biometricSignatureHash: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
@@ -417,6 +420,32 @@ router.post(
     if (!g) return undefined;
     const db = getFirestore() as Firestore;
     try {
+      // Server-issued WebAuthn digest verification: if the client sends a
+      // biometricSignatureHash, it MUST correspond to an unconsumed,
+      // non-expired digest emitted by POST /api/auth/webauthn/verify for this
+      // exact uid. Rejecting forged/replayed/foreign hashes prevents storing
+      // arbitrary 64-hex strings as legal maintenance-closure evidence.
+      let signatureVerified = false;
+      if (body.biometricSignatureHash) {
+        const verdict = await consumeAssertionSignatureHash(db, {
+          signatureHash: body.biometricSignatureHash,
+          uid: callerUid,
+        });
+        if (!verdict.valid) {
+          logger.warn?.('horometro.completeTask.unverifiable_signature_hash', {
+            callerUid,
+            projectId,
+            taskId,
+            reason: verdict.reason,
+          });
+          return res.status(400).json({
+            error: 'signature_hash_unverifiable',
+            reason: verdict.reason,
+          });
+        }
+        signatureVerified = true;
+      }
+
       const taskStore = buildTaskStore(db, g.tenantId);
       let updated: MaintenanceTask;
       try {
@@ -479,10 +508,17 @@ router.post(
         captureRouteError(err, 'horometro.completeTask.evidence', { callerUid, projectId });
         return { ok: false, reason: 'completion_evidence_failed' } as const;
       });
-      await auditServerEvent(req, 'horometro.complete', 'horometro', { projectId, taskId }, { projectId });
+      await auditServerEvent(
+        req,
+        'horometro.complete',
+        'horometro',
+        { projectId, taskId, signatureVerified },
+        { projectId },
+      );
       return res.json({
         task: updated,
         flow: flowResult,
+        signatureVerified,
       });
     } catch (err) {
       logger.error?.('horometro.completeTask.error', err);

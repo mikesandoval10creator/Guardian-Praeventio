@@ -37,7 +37,7 @@ import {
 import { logger } from '../../utils/logger.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
 
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 
 import {
@@ -99,6 +99,88 @@ export function computeAssertionSignatureHash(input: {
       `webauthn-assertion-v1.${input.challengeId}.${input.credentialId}.${input.clientDataJSON}.${input.authenticatorData}.${input.signature}`,
     )
     .digest('hex');
+}
+
+/** Server-only Firestore collection recording WebAuthn assertion digests. */
+export const WEBAUTHN_ASSERTION_DIGESTS_COLLECTION = 'webauthn_assertion_digests';
+
+/** Digest TTL (10 min): attests recent cryptographic presence, never indefinite. */
+export const ASSERTION_DIGEST_TTL_MS = 10 * 60 * 1000;
+
+export interface RecordAssertionSignatureHashInput {
+  signatureHash: string;
+  uid: string;
+  challengeId: string;
+  credentialId: string;
+  purpose: string;
+  nowMs?: number;
+}
+
+/**
+ * Persist a server-issued WebAuthn assertion digest so downstream routes
+ * (e.g. horometro maintenance completion) can verify and atomically consume
+ * it instead of accepting arbitrary client-supplied 64-hex strings.
+ */
+export async function recordAssertionSignatureHash(
+  db: Pick<Firestore, 'collection'>,
+  input: RecordAssertionSignatureHashInput,
+): Promise<void> {
+  const nowMs = input.nowMs ?? Date.now();
+  await db
+    .collection(WEBAUTHN_ASSERTION_DIGESTS_COLLECTION)
+    .doc(input.signatureHash)
+    .set({
+      uid: input.uid,
+      challengeId: input.challengeId,
+      credentialId: input.credentialId,
+      purpose: input.purpose,
+      issuedAt: nowMs,
+      expiresAt: nowMs + ASSERTION_DIGEST_TTL_MS,
+      consumed: false,
+    });
+}
+
+export type ConsumeAssertionSignatureHashResult =
+  | { valid: true }
+  | { valid: false; reason: 'not_found' | 'already_consumed' | 'uid_mismatch' | 'expired' };
+
+/**
+ * Atomically verify and consume a server-issued WebAuthn assertion digest.
+ * Enforces: exists, `consumed === false`, `uid === callerUid`, and
+ * `expiresAt > nowMs` inside a single Firestore transaction so concurrent
+ * replays cannot both succeed.
+ */
+export async function consumeAssertionSignatureHash(
+  db: Pick<Firestore, 'collection' | 'runTransaction'>,
+  input: { signatureHash: string; uid: string; nowMs?: number },
+): Promise<ConsumeAssertionSignatureHashResult> {
+  const nowMs = input.nowMs ?? Date.now();
+  const ref = db
+    .collection(WEBAUTHN_ASSERTION_DIGESTS_COLLECTION)
+    .doc(input.signatureHash);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      return { valid: false, reason: 'not_found' as const };
+    }
+    const data = snap.data() as {
+      uid?: unknown;
+      expiresAt?: unknown;
+      consumed?: unknown;
+    } | undefined;
+    if (!data || data.consumed !== false) {
+      return { valid: false, reason: 'already_consumed' as const };
+    }
+    if (data.uid !== input.uid) {
+      return { valid: false, reason: 'uid_mismatch' as const };
+    }
+    if (typeof data.expiresAt !== 'number' || data.expiresAt <= nowMs) {
+      return { valid: false, reason: 'expired' as const };
+    }
+    tx.update(ref, { consumed: true, consumedAt: nowMs });
+    return { valid: true as const };
+  });
 }
 
 
@@ -895,6 +977,17 @@ webauthnChallengeRouter.post('/webauthn/verify', verifyAuth, webauthnVerifyLimit
         clientDataJSON,
         authenticatorData,
         signature,
+      });
+
+      // Persist the server-issued digest in the server-only collection
+      // (`webauthn_assertion_digests`) with a 10-minute TTL so downstream
+      // routes (horometro task completion) can verify and consume it once.
+      await recordAssertionSignatureHash(getFirestore(), {
+        signatureHash,
+        uid: callerUid,
+        challengeId,
+        credentialId,
+        purpose: 'webauthn_verify',
       });
 
       return res.json({ verified: true, uid: callerUid, newCounter, signatureHash });
