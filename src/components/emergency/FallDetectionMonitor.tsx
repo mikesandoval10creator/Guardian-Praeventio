@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useAccelerometer } from '../../hooks/useAccelerometer';
 import {
   isNativeManDownActive,
@@ -55,6 +55,24 @@ const FALL_ACCEL_WINDOW_MS = 200;
  * `'fire'`, etc.) remain untouched — `triggerEmergency` accepts any string.
  */
 const EMERGENCY_TYPE_FALL = 'fall';
+const ACTIVE_PROJECT_STORAGE_KEY = 'gp.activeProjectId';
+
+function readStoredActiveProjectId(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const ls = window.localStorage?.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+    if (ls && ls.trim().length > 0) return ls.trim();
+  } catch {
+    // ignore storage access errors
+  }
+  try {
+    const ss = window.sessionStorage?.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+    if (ss && ss.trim().length > 0) return ss.trim();
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
 
 export function FallDetectionMonitor() {
   const { user } = useFirebase();
@@ -70,7 +88,13 @@ export function FallDetectionMonitor() {
     isNativeManDownActive,
     () => false,
   );
-  const { selectedProject } = useProject();
+  const { selectedProject, projects } = useProject();
+  const lastKnownProjectIdRef = useRef<string | null>(selectedProject?.id ?? null);
+  useEffect(() => {
+    if (selectedProject?.id) {
+      lastKnownProjectIdRef.current = selectedProject.id;
+    }
+  }, [selectedProject?.id]);
   const [showModal, setShowModal] = useState(false);
   const [countdown, setCountdown] = useState(15);
 
@@ -105,13 +129,31 @@ export function FallDetectionMonitor() {
         });
         return;
       }
+      const resolvedProjectId =
+        selectedProject?.id ??
+        lastKnownProjectIdRef.current ??
+        readStoredActiveProjectId() ??
+        projects?.[0]?.id ??
+        undefined;
+
+      if (!resolvedProjectId) {
+        logger.warn('FallDetectionMonitor: dispatching fall emergency without active project — relying on emergency mesh fallback', {
+          originLabel,
+        });
+        addNotification({
+          title: 'Emergencia activada sin proyecto seleccionado',
+          message: 'Se activó la alerta local y se reintentará el envío por malla cercana.',
+          type: 'warning',
+        });
+      }
+
       void Promise.resolve()
-        .then(() => triggerEmergency(EMERGENCY_TYPE_FALL, selectedProject?.id))
+        .then(() => triggerEmergency(EMERGENCY_TYPE_FALL, resolvedProjectId))
         .catch((err) => {
           logger.error('FallDetectionMonitor: triggerEmergency failed', { err, originLabel });
         });
     },
-    [triggerEmergency, selectedProject, isEmergencyActive],
+    [triggerEmergency, selectedProject, projects, isEmergencyActive, addNotification],
   );
 
   const handleFallDetected = () => {

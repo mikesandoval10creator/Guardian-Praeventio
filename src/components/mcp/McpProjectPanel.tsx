@@ -7,7 +7,7 @@ import {parseActionPromptInput,MCP_PROMPT_INPUT_MAX_CHARS} from '../../services/
 import {compilePromptForm,emptyPromptFields} from './promptForm';
 import {McpPromptFields} from './McpPromptFields';
 const envelope=z.object({protocol:z.literal('mcp-sdk'),mode:z.literal('internal-read-only'),action:z.string(),result:z.unknown(),auditRecorded:z.boolean()});
-const catalogSchema=z.object({tools:z.array(z.object({name:z.string()})).max(3),prompts:z.array(z.object({name:z.enum(APP_MCP_PROMPTS)})).max(6)});
+const catalogSchema=z.object({tools:z.array(z.object({name:z.string()})).max(5),prompts:z.array(z.object({name:z.enum(APP_MCP_PROMPTS)})).max(6)});
 const labels:Record<typeof APP_MCP_PROMPTS[number],string>={
  'guardian.getChatResponse':'Chat del proyecto', 'guardian.queryBCN':'Consulta normativa BCN',
  'guardian.getSafetyAdvice':'Asesoría ambiental consultiva', 'guardian.calculateStructuralLoad':'Análisis estructural consultivo',
@@ -25,7 +25,7 @@ export function McpProjectPanel(props:{projectId?:string;online:boolean}){
 }
 function McpSession({projectId,online}:{projectId?:string;online:boolean}){
  const id=useId();const [catalog,setCatalog]=useState<z.infer<typeof catalogSchema>|null>(null);
- const [query,setQuery]=useState('');const [prompt,setPrompt]=useState<typeof APP_MCP_PROMPTS[number]>('guardian.queryBCN');
+ const [query,setQuery]=useState('');const [nodeId,setNodeId]=useState('');const [prompt,setPrompt]=useState<typeof APP_MCP_PROMPTS[number]>('guardian.queryBCN');
  const [fields,setFields]=useState(emptyPromptFields);const [manualJson,setManualJson]=useState(false);
  const [jsonDraft,setJsonDraft]=useState('[]');const [approved,setApproved]=useState(false);
  const [result,setResult]=useState('');const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [auditWarning,setAuditWarning]=useState(false);
@@ -84,6 +84,12 @@ function McpSession({projectId,online}:{projectId?:string;online:boolean}){
    <button type="button" disabled={!ready} onClick={()=>projectId&&run({projectId,action:'listRelations'})} className="rounded border p-2 disabled:opacity-50">Ver relaciones por MCP</button>
   </div>
   <p>Registros: hasta 12, sin etiquetas ni adyacencia. Los arrays vacíos de esa proyección no prueban ausencia de enlaces; consulta las relaciones almacenadas por separado.</p>
+  <label htmlFor={`${id}-node-id`}>ID de nodo MCP</label>
+  <input id={`${id}-node-id`} value={nodeId} maxLength={128} onChange={e=>{cancel();setNodeId(e.target.value);}} className="block w-full rounded border p-2 bg-surface" placeholder="Por ejemplo: n1"/>
+  <div className="flex flex-wrap gap-2">
+   <button type="button" disabled={!ready||!/^[A-Za-z0-9_:-]{1,128}$/.test(nodeId.trim())} onClick={()=>projectId&&run({projectId,action:'getRecord',nodeId:nodeId.trim()})} className="rounded border p-2 disabled:opacity-50">Ver nodo por MCP</button>
+   <button type="button" disabled={!ready||!/^[A-Za-z0-9_:-]{1,128}$/.test(nodeId.trim())} onClick={()=>projectId&&run({projectId,action:'expandSubgraph',nodeId:nodeId.trim(),depth:1,maxNodes:15})} className="rounded border p-2 disabled:opacity-50">Expandir subgrafo por MCP</button>
+  </div>
   <label htmlFor={`${id}-query`}>Consulta MCP normativa</label>
   <input id={`${id}-query`} value={query} maxLength={2000} onChange={e=>{cancel();setQuery(e.target.value);}} className="block w-full rounded border p-2 bg-surface" placeholder="Por ejemplo: DS 44"/>
   <button type="button" disabled={!ready||query.trim().length<4} onClick={()=>projectId&&run({projectId,action:'searchNormative',query:query.trim()})} className="rounded border p-2 disabled:opacity-50">Consultar normativa por MCP</button>

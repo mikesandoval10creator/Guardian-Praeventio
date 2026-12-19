@@ -217,6 +217,8 @@ router.get('/:projectId/work-permits', verifyAuth, async (req, res) => {
       typeof req.query.status === 'string' ? req.query.status : null;
     const kindQ =
       typeof req.query.kind === 'string' ? req.query.kind : null;
+    const scopeMine = req.query.scope === 'mine';
+    const roleCtx = resolveCallerRoleContext(req.user!);
     const kind =
       kindQ && VALID_KINDS.has(kindQ as WorkPermitKind)
         ? (kindQ as WorkPermitKind)
@@ -229,7 +231,24 @@ router.get('/:projectId/work-permits', verifyAuth, async (req, res) => {
     const now = new Date();
 
     let permits: WorkPermit[];
-    if (kind && status) {
+    if (!roleCtx.canIssuePermits || scopeMine) {
+      // Non-issuer workers (and explicit self-scope callers like ZoneEntryView)
+      // only ever receive their own permits, derived server-side from callerUid.
+      const ownPermits = await adapter.listForWorker(callerUid);
+      permits = ownPermits.filter((p) => {
+        if (kind && p.kind !== kind) return false;
+        if (wantsAll) {
+          return statusQ === 'all' && !kind ? deriveStatus(p, now) === 'active' : true;
+        }
+        if (status === 'active' || (!status && !wantsAll)) {
+          return deriveStatus(p, now) === 'active';
+        }
+        if (status === 'expired') {
+          return deriveStatus(p, now) === 'expired';
+        }
+        return p.status === status;
+      });
+    } else if (kind && status) {
       if (status === 'active') {
         permits = (
           await adapter.listByKindAndStatus(kind, 'active')
@@ -262,7 +281,21 @@ router.get('/:projectId/work-permits', verifyAuth, async (req, res) => {
       permits = await adapter.listActive(now);
     }
 
-    return res.json({ permits });
+    // Data minimization: strip medical fitness flag when caller is not an
+    // authorized permit issuer/supervisor.
+    const sanitizedPermits = roleCtx.canIssuePermits
+      ? permits
+      : permits.map((p) => {
+          if (!p.preconditions) return p;
+          const { workerMedicallyFit: _omitted, ...restPreconditions } =
+            p.preconditions;
+          return {
+            ...p,
+            preconditions: restPreconditions,
+          };
+        });
+
+    return res.json({ permits: sanitizedPermits });
   } catch (err) {
     logger.error?.('workPermits.list.error', err);
     captureRouteError(err, 'workPermits.list');

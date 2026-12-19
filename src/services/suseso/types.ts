@@ -135,6 +135,11 @@ export interface SusesoForm {
    * the digest depend on where verification happens to run.
    */
   qrCodeUrl?: string;
+  /**
+   * Non-correlative capability token embedded as `?t=<token>` in `qrCodeUrl`
+   * so sequential folio guessing cannot enumerate documents.
+   */
+  verificationToken?: string;
 
   // Worker
   workerRut: string;

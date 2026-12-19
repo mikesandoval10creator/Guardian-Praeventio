@@ -115,14 +115,39 @@ export interface Ds76UnsignedPayload {
   payloadRendererVersion: 1;
 }
 
+const DS76_UNSIGNED_FIELDS = [
+  'folio',
+  'tenantId',
+  'principalCompanyName',
+  'principalCompanyRut',
+  'contractorCompanyName',
+  'contractorCompanyRut',
+  'worksiteName',
+  'worksiteAddress',
+  'sstManagementPlan',
+  'managementSystemDescription',
+  'supervisionScheme',
+  'trainingItems',
+  'susesoFiscalizationRecord',
+  'createdAt',
+] as const;
+
+function pickUnsignedDs76Form(form: Ds76Form): Ds76Form {
+  const unsignedForm: Partial<Ds76Form> = {};
+  for (const field of DS76_UNSIGNED_FIELDS) {
+    const value = form[field];
+    if (value !== undefined) {
+      (unsignedForm as Record<string, unknown>)[field] = value;
+    }
+  }
+  return unsignedForm as Ds76Form;
+}
+
 /** Rebuild the exact unsigned bytes covered by a DS-76 signature. */
 export async function renderDs76UnsignedPayload(
   form: Ds76Form,
 ): Promise<Ds76UnsignedPayload> {
-  const unsignedForm: Ds76Form = { ...form };
-  delete unsignedForm.signature;
-  delete unsignedForm.payloadHashHex;
-  delete unsignedForm.payloadRendererVersion;
+  const unsignedForm = pickUnsignedDs76Form(form);
   const pdfBytes = generateDs76Pdf(unsignedForm);
   return {
     pdfBytes,
@@ -158,12 +183,22 @@ export async function createDs76Form(
     folioStore: MinimalFolioStore;
     formStore: MinimalDs76FormStore;
     now?: () => Date;
+    resolveCountry?: ResolveCountryFn;
   },
 ): Promise<CreateDs76Result> {
   if (!input.tenantId) throw new Error('tenantId required');
   if (!input.principalCompanyName) throw new Error('principalCompanyName required');
   if (!input.contractorCompanyName) throw new Error('contractorCompanyName required');
   if (!input.worksiteName) throw new Error('worksiteName required');
+
+  const country = await resolveCountrySafelyDs76(
+    deps.resolveCountry,
+    input.tenantId,
+    'create',
+  );
+  if (country !== 'CL') {
+    throw new JurisdictionNotSupportedError('DS76', country);
+  }
 
   const now = (deps.now ?? (() => new Date()))();
   const year = now.getUTCFullYear();

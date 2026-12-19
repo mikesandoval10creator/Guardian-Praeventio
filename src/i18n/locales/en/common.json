@@ -272,7 +272,21 @@
     "block_innovacion": "Innovation",
     "block_administracion": "Administration",
     "search_placeholder": "What do you need?",
-    "cargo_cog": "Cargo & Stowage"
+    "cargo_cog": "Cargo & Stowage",
+    "visitors": "Visitor Control",
+    "critical_roles": "Critical Roles",
+    "deduplication": "Record Deduplication",
+    "ceal_sm": "CEAL-SM / SUSESO",
+    "ceal_sm_responder": "CEAL-SM Questionnaire",
+    "return_to_work": "Return to Work",
+    "retaliation_protection": "Retaliation Protection",
+    "privacy_shield": "Privacy Shield",
+    "hazmat_inventory": "HAZMAT Inventory",
+    "contingency_simulation": "Contingency Simulation",
+    "skill_gap": "Skill Gaps",
+    "import_data": "Import Data",
+    "accessibility": "Accessibility Modes",
+    "pricing_simulator": "Billing Simulator"
   },
   "auth": {
     "login": "Sign In",
@@ -1143,7 +1157,14 @@
     "stop_playback": "Stop audio",
     "local_audio_unavailable": "No local voice is available to play this capsule. You can read it on screen.",
     "key_tip": "Guardian Key Tip",
-    "view_history": "View capsule history"
+    "view_history": "View capsule history",
+    "complete": "Complete capsule",
+    "completed": "Capsule completed",
+    "completed_notice": "Capsule completed and recorded.",
+    "complete_error": "Could not record completion. Please retry.",
+    "history_loading": "Loading history…",
+    "history_error": "Could not load history.",
+    "history_empty": "No completed capsules in this project yet."
   },
   "module_groups": {
     "heading": "Modules",
@@ -5521,7 +5542,9 @@
     "noProject": "Select a project to see contractor performance (TRIR/LTIFR).",
     "colContractor": "Contractor",
     "colHours": "Hours",
-    "colRecordable": "Recordable"
+    "colRecordable": "Recordable",
+    "degradedWarning": "Partial incident read: some sources failed to respond, so rates may be understated.",
+    "nonCalculable": "Not calculable"
   },
   "contractors": {
     "title": "Contractor Ranking",
@@ -5533,7 +5556,8 @@
   "contractorRanking": {
     "noProject": "Select a project to see the contractor risk ranking.",
     "loading": "Loading contractor ranking…",
-    "error": "Could not load the ranking"
+    "error": "Could not load the ranking",
+    "omittedNonCalculable": "Contractors without valid hours (> 0) were omitted because their rate is not calculable."
   },
   "spi": {
     "aria": "Safety Performance Index",
@@ -5705,5 +5729,27 @@
   "siteMap": {
     "title": "Site Map",
     "subtitle": "Operational Intelligence"
+  },
+  "inbox": {
+    "page": {
+      "action_not_recorded": "The Inbox does not record this action. We take you to the screen where it is recorded; the obligation stays pending until you complete it there."
+    }
+  },
+  "sitebook": {
+    "corrected_by": "Corrected by: {{folios}}",
+    "new_form": {
+      "corrects_folio": "Correct signed entry (optional)",
+      "no_correction": "New standalone entry",
+      "correction_reason": "Correction reason",
+      "correction_reason_placeholder": "Minimum 20 characters. Explain what is corrected from the original folio."
+    }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Apply to project",
+      "adopting": "Applying…",
+      "adopted": "Applied",
+      "adoptError": "Could not record adoption. Please retry."
+    }
   }
 }

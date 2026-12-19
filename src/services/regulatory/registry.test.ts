@@ -41,6 +41,12 @@ describe('getActiveJurisdictions', () => {
   it('is case insensitive', () => {
     expect(getActiveJurisdictions({ country: 'mx' })).toEqual(['ISO-45001', 'MX']);
   });
+
+  it('resolves AR, CO, and PE to their regulatory jurisdictions', () => {
+    expect(getActiveJurisdictions({ country: 'AR' })).toEqual(['ISO-45001', 'AR']);
+    expect(getActiveJurisdictions({ country: 'CO' })).toEqual(['ISO-45001', 'CO']);
+    expect(getActiveJurisdictions({ country: 'PE' })).toEqual(['ISO-45001', 'PE']);
+  });
 });
 
 describe('getReferencesForControl', () => {

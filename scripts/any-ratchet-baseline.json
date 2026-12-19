@@ -1,6 +1,6 @@
 {
   "_doc": "Ratchet baseline for scripts/check-any-ratchet.cjs. Per-file `as any` counts (production src, tests excluded). A file may only SHRINK: remove a cast -> regenerate with `node scripts/check-any-ratchet.cjs --write`. A file whose count GROWS (or a new file with `as any` absent here) fails the gate.",
-  "total": 149,
+  "total": 147,
   "counts": {
     "src/components/ai/GuardianVoiceAssistant.tsx": 2,
     "src/components/digital-twin/MaintenanceStatusPanel.tsx": 3,
@@ -79,7 +79,6 @@
     "src/server/triggers/zettelkastenMaterializer.ts": 1,
     "src/server/types/express.d.ts": 1,
     "src/services/billing/mercadoPagoIpn.ts": 1,
-    "src/services/compliance/trafficLightEngine.ts": 2,
     "src/services/curriculum/historyAggregator.ts": 1,
     "src/services/email/resendService.ts": 1,
     "src/services/ergonomics/poseEdgeFilter.ts": 1,

@@ -175,3 +175,27 @@ describe('GET /sitebook/:projectId/entries', () => {
     expect(Array.isArray(res.body.entries)).toBe(true);
   });
 });
+
+describe('POST /sitebook/:projectId/entries — description length parity (P102-01)', () => {
+  it('400 for 15 and 19 chars, 201 for 20 chars', async () => {
+    const app = buildApp();
+    const r15 = await request(app)
+      .post(`${BASE}/entries`)
+      .set('x-test-uid', 'w1')
+      .send({ ...validEntry, description: 'a'.repeat(15) });
+    expect(r15.status).toBe(400);
+
+    const r19 = await request(app)
+      .post(`${BASE}/entries`)
+      .set('x-test-uid', 'w1')
+      .send({ ...validEntry, description: 'a'.repeat(19) });
+    expect(r19.status).toBe(400);
+
+    const r20 = await request(app)
+      .post(`${BASE}/entries`)
+      .set('x-test-uid', 'w1')
+      .send({ ...validEntry, description: 'a'.repeat(20) });
+    expect(r20.status).toBe(201);
+    expect(r20.body.folio).toBe('SB-2026-000001');
+  });
+});

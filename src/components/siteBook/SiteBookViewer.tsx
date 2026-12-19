@@ -51,6 +51,18 @@ export function SiteBookViewer({ entries, onEntryClick }: SiteBookViewerProps) {
     [entries],
   );
 
+  const correctedByMap = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const e of entries) {
+      if (e.correctsEntryFolio) {
+        const list = map.get(e.correctsEntryFolio) ?? [];
+        list.push(e.folio);
+        map.set(e.correctsEntryFolio, list);
+      }
+    }
+    return map;
+  }, [entries]);
+
   if (sorted.length === 0) {
     return (
       <div
@@ -121,10 +133,22 @@ export function SiteBookViewer({ entries, onEntryClick }: SiteBookViewerProps) {
                   {entry.description}
                 </p>
                 {entry.correctsEntryFolio && (
-                  <p className="text-[10px] mt-1 text-rose-700 dark:text-rose-300">
+                  <p className="text-[10px] mt-1 text-rose-700 dark:text-rose-300" data-testid={`sitebook-corrects-${entry.folio}`}>
                     {t('sitebook.corrects', `Corrige: ${entry.correctsEntryFolio}`, {
                       folio: entry.correctsEntryFolio,
                     })}
+                    {entry.correctionReason ? ` — ${entry.correctionReason}` : ''}
+                  </p>
+                )}
+                {correctedByMap.has(entry.folio) && (
+                  <p className="text-[10px] mt-1 text-amber-700 dark:text-amber-300" data-testid={`sitebook-corrected-by-${entry.folio}`}>
+                    {t(
+                      'sitebook.corrected_by',
+                      `Corregida por: ${correctedByMap.get(entry.folio)!.join(', ')}`,
+                      {
+                        folios: correctedByMap.get(entry.folio)!.join(', '),
+                      },
+                    )}
                   </p>
                 )}
               </button>

@@ -11,10 +11,15 @@
 //   6. Export buttons are disabled when consent is off.
 //   7. Saving consent calls the mutation with the correct payload.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { WorkerPortableHistory } from './WorkerPortableHistory';
 import type { PortableHistoryBundle } from '../hooks/usePortableHistory';
+
+const apiAuthHeadersMock = vi.fn<() => Promise<Record<string, string>>>();
+vi.mock('../lib/apiAuth', () => ({
+  apiAuthHeaders: () => apiAuthHeadersMock(),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -41,6 +46,7 @@ let mockResp: Resp;
 const updateConsentMock = vi.fn();
 const exportMock = vi.fn();
 const refetchMock = vi.fn();
+const fetchMock = vi.fn();
 
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
@@ -98,6 +104,9 @@ beforeEach(() => {
     error: null,
     refetch: refetchMock,
   };
+  apiAuthHeadersMock.mockReset().mockResolvedValue({ Authorization: 'Bearer test-token' });
+  fetchMock.mockReset();
+  vi.stubGlobal('fetch', fetchMock);
   updateConsentMock.mockReset();
   exportMock.mockReset();
   refetchMock.mockReset();
@@ -265,6 +274,9 @@ describe('<WorkerPortableHistory /> page wrapper (Sprint 42 F.18)', () => {
     expect(
       screen.queryByTestId('portable-history-consent-export'),
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('portable-history-personal-passport'),
+    ).not.toBeInTheDocument();
   });
 
   it('guarda el consentimiento llamando updatePortableConsent con los flags correctos', async () => {
@@ -291,5 +303,138 @@ describe('<WorkerPortableHistory /> page wrapper (Sprint 42 F.18)', () => {
       allowsPortableExport: true,
       includesIncidents: true,
     });
+  });
+});
+
+describe('<WorkerPortableHistory /> — Pasaporte Personal (Ley 19.628)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('crea un enlace acotado vía POST /api/personal-passports/:id/shares y permite revocarlo', async () => {
+    mockSelectedProject = { id: 'source-a', name: 'Faena Origen' };
+    mockResp = {
+      data: { bundle: makeBundle() },
+      loading: false,
+      error: null,
+      refetch: refetchMock,
+    };
+
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          shareId: 'pps_abc123',
+          expiresAt: 1790000000000,
+          shareUrl: 'https://praeventio.app/passport/share/w-1/pps_abc123#sec',
+          secret: 'sec',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true }),
+      });
+
+    render(<WorkerPortableHistory />);
+
+    expect(screen.getByTestId('portable-history-personal-passport')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('passport-recipient-input'), {
+      target: { value: 'recipient-b' },
+    });
+    fireEvent.change(screen.getByTestId('passport-target-project-input'), {
+      target: { value: 'future-b' },
+    });
+    fireEvent.click(screen.getByTestId('passport-field-shareableAptitudes'));
+    fireEvent.click(screen.getByTestId('passport-share-submit'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('passport-share-item-pps_abc123')).toBeInTheDocument();
+    });
+
+    const [createUrl, createInit] = fetchMock.mock.calls[0];
+    expect(createUrl).toBe('/api/personal-passports/source-a/shares');
+    expect(createInit.method).toBe('POST');
+    expect(JSON.parse(createInit.body)).toEqual({
+      recipientUid: 'recipient-b',
+      targetProjectId: 'future-b',
+      fields: ['roles', 'capabilities', 'certifications', 'trainings', 'shareableAptitudes'],
+      ttlHours: 24,
+    });
+    expect(screen.getByTestId('passport-share-item-pps_abc123')).toHaveTextContent('Activo');
+
+    fireEvent.click(screen.getByTestId('passport-revoke-pps_abc123'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('passport-share-item-pps_abc123')).toHaveTextContent('Revocado');
+    });
+    const [revokeUrl, revokeInit] = fetchMock.mock.calls[1];
+    expect(revokeUrl).toBe('/api/personal-passports/source-a/shares/pps_abc123/revoke');
+    expect(revokeInit.method).toBe('POST');
+  });
+
+  it('exporta pasaporte firmado vía GET /api/personal-passports/:id/export', async () => {
+    mockSelectedProject = { id: 'source-a', name: 'Faena Origen' };
+    mockResp = {
+      data: { bundle: makeBundle() },
+      loading: false,
+      error: null,
+      refetch: refetchMock,
+    };
+
+    const createObjectUrlSpy = vi.fn(() => 'blob:passport-url');
+    const revokeObjectUrlSpy = vi.fn();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.stubGlobal('URL', {
+      createObjectURL: createObjectUrlSpy,
+      revokeObjectURL: revokeObjectUrlSpy,
+    });
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      headers: new Headers({ 'X-Passport-Checksum': 'deadbeef1234567890' }),
+      blob: async () => new Blob(['{}'], { type: 'application/json' }),
+    });
+
+    render(<WorkerPortableHistory />);
+    fireEvent.click(screen.getByTestId('passport-export-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('passport-status')).toHaveTextContent('deadbeef1234');
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/personal-passports/source-a/export',
+      expect.objectContaining({ method: 'GET' }),
+    );
+  });
+
+  it('muestra error humanizado en español-CL cuando falla la creación del enlace', async () => {
+    mockSelectedProject = { id: 'source-a', name: 'Faena Origen' };
+    mockResp = {
+      data: { bundle: makeBundle() },
+      loading: false,
+      error: null,
+      refetch: refetchMock,
+    };
+
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'forbidden' }),
+    });
+
+    render(<WorkerPortableHistory />);
+    fireEvent.change(screen.getByTestId('passport-recipient-input'), {
+      target: { value: 'recipient-b' },
+    });
+    fireEvent.change(screen.getByTestId('passport-target-project-input'), {
+      target: { value: 'future-b' },
+    });
+    fireEvent.click(screen.getByTestId('passport-share-submit'));
+
+    const errBox = await screen.findByTestId('passport-error');
+    expect(errBox).toHaveTextContent(/No tienes permiso para realizar esta acción/i);
+    expect(errBox.textContent).not.toContain('http_403');
   });
 });

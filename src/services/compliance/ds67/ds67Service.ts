@@ -150,14 +150,38 @@ export interface Ds67UnsignedPayload {
   payloadRendererVersion: 1;
 }
 
+const DS67_UNSIGNED_FIELDS = [
+  'folio',
+  'tenantId',
+  'companyName',
+  'companyRut',
+  'companyAddress',
+  'scopeOfApplication',
+  'workerObligations',
+  'workerProhibitions',
+  'sanctions',
+  'complaintProcedure',
+  'effectiveFrom',
+  'effectiveUntil',
+  'createdAt',
+] as const;
+
+function pickUnsignedDs67Form(form: Ds67Form): Ds67Form {
+  const unsignedForm: Partial<Ds67Form> = {};
+  for (const field of DS67_UNSIGNED_FIELDS) {
+    const value = form[field];
+    if (value !== undefined) {
+      (unsignedForm as Record<string, unknown>)[field] = value;
+    }
+  }
+  return unsignedForm as Ds67Form;
+}
+
 /** Rebuild the exact unsigned bytes covered by a DS-67 signature. */
 export async function renderDs67UnsignedPayload(
   form: Ds67Form,
 ): Promise<Ds67UnsignedPayload> {
-  const unsignedForm: Ds67Form = { ...form };
-  delete unsignedForm.signature;
-  delete unsignedForm.payloadHashHex;
-  delete unsignedForm.payloadRendererVersion;
+  const unsignedForm = pickUnsignedDs67Form(form);
   const pdfBytes = generateDs67Pdf(unsignedForm);
   return {
     pdfBytes,
@@ -199,12 +223,22 @@ export async function createDs67Form(
     folioStore: MinimalFolioStore;
     formStore: MinimalDs67FormStore;
     now?: () => Date;
+    resolveCountry?: ResolveCountryFn;
   },
 ): Promise<CreateDs67Result> {
   if (!input.tenantId) throw new Error('tenantId required');
   if (!input.companyName) throw new Error('companyName required');
   if (!input.companyRut) throw new Error('companyRut required');
   if (!input.scopeOfApplication) throw new Error('scopeOfApplication required');
+
+  const country = await resolveCountrySafely(deps.resolveCountry, {
+    docType: 'DS67',
+    tenantId: input.tenantId,
+    formId: 'create',
+  });
+  if (country !== 'CL') {
+    throw new JurisdictionNotSupportedError('DS67', country);
+  }
 
   const now = (deps.now ?? (() => new Date()))();
   const year = now.getUTCFullYear();

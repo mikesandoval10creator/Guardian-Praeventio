@@ -9,7 +9,7 @@
 // `Evacuation.handleGenerateEmergencyPlan` (texto libre, ya cableado).
 // Si el futuro adapter SLM incluye output JSON-schema-constrained,
 // reabrimos este wire. Ver `docs/slm-offline.md`.
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -44,11 +44,18 @@ import { DynamicEvacuationMap } from '../components/emergency/DynamicEvacuationM
 import { EmergencyMedicalCardEditor } from '../components/emergency/EmergencyMedicalCardEditor';
 import { TriageBeacon } from '../components/emergency/TriageBeacon';
 import { EmergencyDashboard } from '../components/emergency/EmergencyDashboard';
+import { EmergencyAuthorityCallPanel } from '../components/emergency/EmergencyAuthorityCallPanel';
 import { Asesor } from '../components/emergency/Asesor';
 import { db, doc, onSnapshot, setDoc, handleFirestoreError, OperationType } from '../services/firebase';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useWakeLock } from '../hooks/useWakeLock';
+import {
+  submitEmergencyDelivery,
+  subscribeEmergencyDelivery,
+  type EmergencyDeliveryStatus,
+} from '../services/emergency/emergencyDeliveryOutbox';
+import { humanErrorMessage } from '../lib/humanError';
 import { Worker } from '../types';
 import { logger } from '../utils/logger';
 import { awardPoints } from '../services/gamificationService';
@@ -62,6 +69,83 @@ interface EmergencyProtocol {
   status: 'active' | 'review' | 'draft';
 }
 
+/**
+ * Format real elapsed duration since the ManDown detector was started.
+ * `useManDownDetection` does not currently expose a per-sample motion
+ * timestamp, so we display real elapsed time instead of a hardcoded
+ * "Hace 1 seg" literal.
+ */
+function formatElapsedSince(startedAtMs: number, currentMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor((currentMs - startedAtMs) / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes > 0) {
+    return `hace ${minutes}m ${seconds}s`;
+  }
+  return `hace ${seconds}s`;
+}
+
+/**
+ * Translate the durable outbox delivery state into honest operator copy.
+ * Never claims the crisis activation was notified without a confirmed server ACK.
+ */
+function formatCrisisDeliveryMessage(delivery: EmergencyDeliveryStatus): {
+  text: string;
+  tone: 'success' | 'warning' | 'error';
+} {
+  const isResolution = delivery.operation === 'resolution';
+
+  if (delivery.status === 'accepted') {
+    if (isResolution) {
+      return {
+        text: 'Cierre de modo crisis confirmado por el servidor.',
+        tone: 'success',
+      };
+    }
+    const ack = delivery.ack;
+    if (ack?.delivered === false || (ack?.failed && ack.failed > 0 && !ack.notified)) {
+      return {
+        text: 'Modo crisis registrado en servidor, pero no se confirmó la entrega a la brigada.',
+        tone: 'warning',
+      };
+    }
+    if (typeof ack?.notified === 'number' && ack.notified > 0) {
+      return {
+        text: `Modo crisis confirmado por servidor · Brigada notificada (${ack.notified}).`,
+        tone: 'success',
+      };
+    }
+    return {
+      text: 'Modo crisis entregado y confirmado por el servidor.',
+      tone: 'success',
+    };
+  }
+
+  if (delivery.status === 'pending') {
+    return {
+      text: isResolution
+        ? 'Cierre de modo crisis pendiente de sincronizar en cola segura.'
+        : 'Pendiente de sincronizar — modo crisis guardado en cola segura; se reintentará al recuperar conexión.',
+      tone: 'warning',
+    };
+  }
+
+  const reason = humanErrorMessage(delivery.error ?? 'Error de entrega');
+  if (delivery.failureKind === 'authorization') {
+    return {
+      text: `Error de autorización (${reason}): la brigada NO fue notificada.`,
+      tone: 'error',
+    };
+  }
+
+  return {
+    text: isResolution
+      ? `No se pudo confirmar el cierre de modo crisis (${reason}).`
+      : `Falló la entrega del modo crisis (${reason}): la brigada NO fue notificada.`,
+    tone: 'error',
+  };
+}
+
 export function Emergency() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
@@ -72,6 +156,10 @@ export function Emergency() {
   const [showTriageBeacon, setShowTriageBeacon] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [isCrisisMode, setIsCrisisMode] = useState(false);
+  const [isTogglingCrisis, setIsTogglingCrisis] = useState(false);
+  const [crisisDelivery, setCrisisDelivery] = useState<EmergencyDeliveryStatus | null>(null);
+  const crisisDeliveryUnsubRef = useRef<(() => void) | null>(null);
+  const lastCrisisEventIdRef = useRef<string | null>(null);
   const [isContactsOpen, setIsContactsOpen] = useState(false);
   const [isDownloadingPlan, setIsDownloadingPlan] = useState(false);
   // B1 — on a confirmed man-down, triggerEmergency enqueues the durable
@@ -93,6 +181,29 @@ export function Emergency() {
   // is active. Reflect it as "protected" without pretending the WebView hook is
   // sampling; `startDetection` refuses and the hook stops the WebView sampler.
   const manDownActive = isActive || nativeManDownActive;
+
+  // Real local elapsed clock while WebView ManDown detection is active.
+  // Replaces the hardcoded "Hace 1 seg" literal because `useManDownDetection`
+  // does not expose a per-sample accelerometer timestamp.
+  const [detectionStartedAtMs, setDetectionStartedAtMs] = useState<number | null>(null);
+  const [elapsedNowMs, setElapsedNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isActive || nativeManDownActive) {
+      setDetectionStartedAtMs(null);
+      return undefined;
+    }
+    const startedAt = Date.now();
+    setDetectionStartedAtMs(startedAt);
+    setElapsedNowMs(startedAt);
+    const intervalId = window.setInterval(() => {
+      setElapsedNowMs(Date.now());
+    }, 1000);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [isActive, nativeManDownActive]);
+
   const isOnline = useOnlineStatus();
   const { isSupported: isWakeLockSupported, isLocked: isWakeLocked, requestWakeLock, releaseWakeLock } = useWakeLock();
 
@@ -132,7 +243,7 @@ export function Emergency() {
     }
   };
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!selectedProject?.id) return undefined;
     const projectRef = doc(db, 'projects', selectedProject.id);
     const unsubscribe = onSnapshot(projectRef, (docSnap) => {
@@ -152,6 +263,18 @@ export function Emergency() {
     };
   }, [selectedProject?.id, requestWakeLock, releaseWakeLock]);
 
+  // Clean up durable outbox delivery subscription on project change or unmount.
+  useEffect(() => {
+    crisisDeliveryUnsubRef.current?.();
+    crisisDeliveryUnsubRef.current = null;
+    lastCrisisEventIdRef.current = null;
+    setCrisisDelivery(null);
+    return () => {
+      crisisDeliveryUnsubRef.current?.();
+      crisisDeliveryUnsubRef.current = null;
+    };
+  }, [selectedProject?.id]);
+
   // BUG FIX (OLA 1): the worker-facing SOS button (RootLayout, global) renders
   // ONLY when AppMode === 'emergency' (SOSButton returns null otherwise). A
   // DECLARED project emergency previously drove only the local `isCrisisMode`
@@ -160,7 +283,7 @@ export function Emergency() {
   // emergency into AppMode so the button appears. resolveEmergencyModeTransition
   // only toggles emergency↔normal (never clobbers 'driving'); runtime setMode is
   // safe — the AppMode persist layer never resurrects 'emergency' on reload.
-  React.useEffect(() => {
+  useEffect(() => {
     const next = resolveEmergencyModeTransition(isCrisisMode, mode);
     if (next) setMode(next);
   }, [isCrisisMode, mode, setMode]);
@@ -168,7 +291,7 @@ export function Emergency() {
   // a11y: the emergency-contacts dialog must be dismissable by keyboard (Esc)
   // and lock background scroll while open (mirrors ReasonModal.tsx). Without
   // this a keyboard/AT user could not close the modal.
-  React.useEffect(() => {
+  useEffect(() => {
     if (!isContactsOpen) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setIsContactsOpen(false);
@@ -183,25 +306,88 @@ export function Emergency() {
   }, [isContactsOpen]);
 
   const toggleCrisisMode = async () => {
-    if (!selectedProject?.id) return;
+    if (!selectedProject?.id || isTogglingCrisis) return;
+
+    const newStatus = !isCrisisMode;
+    const nowIso = new Date().toISOString();
+    const projectRef = doc(db, 'projects', selectedProject.id);
+
+    setIsTogglingCrisis(true);
+    crisisDeliveryUnsubRef.current?.();
+    crisisDeliveryUnsubRef.current = null;
+
     try {
-      const projectRef = doc(db, 'projects', selectedProject.id);
-      const newStatus = !isCrisisMode;
-      const updateData: any = { isEmergencyActive: newStatus };
-      
       if (newStatus) {
-        updateData.emergencyStartTime = new Date().toISOString();
+        // Route crisis activation through the durable emergency delivery outbox
+        // (Authorization, Idempotency-Key, offline retention, FCM fan-out, and
+        // explicit server ACK) instead of a silent project flag write alone.
+        const attempt = await submitEmergencyDelivery({
+          operation: 'activation',
+          projectId: selectedProject.id,
+          ...(user?.uid ? { workerId: user.uid } : {}),
+          emergencyType: 'other',
+          occurredAt: nowIso,
+        });
+        lastCrisisEventIdRef.current = attempt.clientEventId;
+        setCrisisDelivery(attempt);
+        crisisDeliveryUnsubRef.current = subscribeEmergencyDelivery(
+          attempt.clientEventId,
+          (nextStatus) => {
+            setCrisisDelivery(nextStatus);
+          },
+        );
+      } else if (lastCrisisEventIdRef.current) {
+        const attempt = await submitEmergencyDelivery({
+          operation: 'resolution',
+          projectId: selectedProject.id,
+          eventId: lastCrisisEventIdRef.current,
+          occurredAt: nowIso,
+        });
+        lastCrisisEventIdRef.current = null;
+        setCrisisDelivery(attempt);
+        crisisDeliveryUnsubRef.current = subscribeEmergencyDelivery(
+          attempt.clientEventId,
+          (nextStatus) => {
+            setCrisisDelivery(nextStatus);
+          },
+        );
+      } else {
+        setCrisisDelivery(null);
+      }
+
+      const updateData: Record<string, unknown> = { isEmergencyActive: newStatus };
+      if (newStatus) {
+        updateData.emergencyStartTime = nowIso;
         updateData.activeEmergencyProtocol = 'Emergencia General';
       } else {
         updateData.emergencyStartTime = null;
         updateData.activeEmergencyProtocol = null;
       }
-      
-      await setDoc(projectRef, updateData, { merge: true });
+
+      try {
+        await setDoc(projectRef, updateData, { merge: true });
+      } catch (firestoreErr) {
+        handleFirestoreError(firestoreErr, OperationType.UPDATE, `projects/${selectedProject.id}`);
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `projects/${selectedProject.id}`);
+      logger.error('Error toggling crisis mode delivery:', error);
+      setCrisisDelivery({
+        clientEventId: 'local-error',
+        operation: newStatus ? 'activation' : 'resolution',
+        projectId: selectedProject.id,
+        status: 'failed',
+        queued: false,
+        failureKind: 'unknown',
+        error: humanErrorMessage(error),
+      });
+    } finally {
+      setIsTogglingCrisis(false);
     }
   };
+
+  const crisisDeliveryFeedback = crisisDelivery
+    ? formatCrisisDeliveryMessage(crisisDelivery)
+    : null;
 
   // Fallback to default protocols if none exist in Firestore
   const defaultProtocols: EmergencyProtocol[] = [
@@ -332,7 +518,7 @@ export function Emergency() {
         <div>
           <h1 className="text-2xl sm:text-3xl md:text-4xl font-black text-primary-token uppercase tracking-tighter leading-tight">{t('emergency_page.title')}</h1>
           <p className="text-[10px] sm:text-xs font-bold text-zinc-500 uppercase tracking-widest mt-1">
-            {selectedProject 
+            {selectedProject
               ? t('emergency_page.subtitle_with_project', { name: selectedProject.name })
               : t('emergency_page.subtitle_default')}
           </p>
@@ -367,20 +553,22 @@ export function Emergency() {
                 <span>{t('emergency_page.btn.requires_connection')}</span>
               </button>
             )}
-            <button 
+            <button
               onClick={toggleCrisisMode}
-              disabled={!isOnline}
+              disabled={!isOnline || isTogglingCrisis}
               title={!isOnline ? t('emergency_page.requires_internet') : ""}
               className={`flex-1 sm:flex-none flex items-center justify-center gap-2 px-3 sm:px-4 py-3 sm:py-2 rounded-xl font-black uppercase tracking-widest text-[10px] transition-all shadow-sm ${
-                !isOnline
+                !isOnline || isTogglingCrisis
                   ? 'bg-elevated/50 text-muted-token border border-zinc-200 dark:border-zinc-700/50 cursor-not-allowed'
-                  : isCrisisMode 
-                    ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/20' 
+                  : isCrisisMode
+                    ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/20'
                     : 'bg-elevated text-muted-token hover:text-zinc-900 dark:hover:text-white border border-zinc-200 dark:border-transparent'
               }`}
             >
               {!isOnline ? (
                 <WifiOff className="w-4 h-4" />
+              ) : isTogglingCrisis ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <Zap className={`w-4 h-4 ${isCrisisMode ? 'animate-pulse' : ''}`} />
               )}
@@ -405,7 +593,25 @@ export function Emergency() {
         </div>
       </div>
 
-      {/* Modal contactos de emergencia */}
+      {/* Honest crisis delivery ACK status (durable outbox) */}
+      {crisisDeliveryFeedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="crisis-delivery-status"
+          className={`mb-6 rounded-2xl border px-4 py-3 text-xs sm:text-sm font-semibold ${
+            crisisDeliveryFeedback.tone === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+              : crisisDeliveryFeedback.tone === 'warning'
+                ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+          }`}
+        >
+          {crisisDeliveryFeedback.text}
+        </div>
+      )}
+
+      {/* Modal contactos de emergencia — geo-aware authority call panel */}
       {isContactsOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setIsContactsOpen(false)}>
           <div
@@ -419,15 +625,18 @@ export function Emergency() {
               <Phone className="w-5 h-5 text-emerald-500" />
               {t('emergency_page.btn.emergency_contacts')}
             </h3>
-            <ul className="space-y-3 text-sm" data-testid="emergency-contacts-list">
-              <li className="flex justify-between items-center"><span>SAMU</span><a href="tel:131" className="font-mono font-black text-emerald-500">131</a></li>
-              <li className="flex justify-between items-center"><span>Bomberos</span><a href="tel:132" className="font-mono font-black text-emerald-500">132</a></li>
-              <li className="flex justify-between items-center"><span>Carabineros</span><a href="tel:133" className="font-mono font-black text-emerald-500">133</a></li>
-              <li className="flex justify-between items-center"><span>ONEMI</span><a href="tel:1349" className="font-mono font-black text-emerald-500">1349</a></li>
-              <li className="flex justify-between items-center"><span>Mutual de Seguridad</span><a href="tel:6006002247" className="font-mono font-black text-emerald-500">600 600 2247</a></li>
-              <li className="flex justify-between items-center"><span>ACHS</span><a href="tel:6006002247" className="font-mono font-black text-emerald-500">600 600 2247</a></li>
-              <li className="flex justify-between items-center"><span>Información Toxicológica (CITUC)</span><a href="tel:226353800" className="font-mono font-black text-emerald-500">22 635 3800</a></li>
-            </ul>
+            {/* Keep the modal container anchor for Playwright E2E compatibility while
+                delegating actual tel: links to the geo-aware EmergencyAuthorityCallPanel. */}
+            <div data-testid="emergency-contacts-list">
+              <EmergencyAuthorityCallPanel
+                regionCode={selectedProject?.country}
+                coords={
+                  selectedProject?.coordinates
+                    ? { lat: selectedProject.coordinates.lat, lng: selectedProject.coordinates.lng }
+                    : undefined
+                }
+              />
+            </div>
             <button onClick={() => setIsContactsOpen(false)} className="mt-6 w-full bg-elevated hover:bg-zinc-200 dark:hover:bg-zinc-700 text-primary-token px-4 py-2 rounded-xl font-bold text-sm">
               {t('common.close')}
             </button>
@@ -461,7 +670,7 @@ export function Emergency() {
                   (step 2) reads it to pre-warn responders. */}
               <EmergencyMedicalCardEditor />
               <DynamicEvacuationMap />
-              
+
               {/* Man Down Control Panel */}
               <div className={`p-4 sm:p-6 rounded-2xl sm:rounded-3xl border transition-all shadow-sm ${
                 manDownActive ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30' : 'bg-surface border-default-token'
@@ -516,11 +725,14 @@ export function Emergency() {
                     <p className="text-[9px] sm:text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-1">{t('emergency_page.man_down.last_motion')}</p>
                     <div className="flex items-center gap-2">
                       <Clock className="w-3 h-3 text-muted-token" />
-                      <span className="text-[10px] sm:text-xs font-bold text-primary-token uppercase">
+                      <span
+                        data-testid="man-down-last-motion"
+                        className="text-[10px] sm:text-xs font-bold text-primary-token uppercase"
+                      >
                         {nativeManDownActive
                           ? t('emergency_page.man_down.native_sensor')
-                          : isActive
-                            ? t('emergency_page.man_down.one_sec_ago')
+                          : isActive && detectionStartedAtMs !== null
+                            ? formatElapsedSince(detectionStartedAtMs, elapsedNowMs)
                             : '--:--'}
                       </span>
                     </div>

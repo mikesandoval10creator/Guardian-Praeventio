@@ -8,8 +8,9 @@ import {authorizeAppMcp} from '../mcp/appMcpBridge';
 function fixture(projectGate?:Promise<void>){
  const docs:Record<string,Record<string,unknown>>={
   'projects/p1':{tenantId:'t1',members:['u1']},'projects/foreign':{tenantId:'t2',members:['other']},
-  'tenants/t1/zettelkasten_nodes/n1':{tenantId:'t1',projectId:'p1',type:'NOTE',title:'Inspection',description:'Synthetic record'},
+  'tenants/t1/zettelkasten_nodes/n1':{tenantId:'t1',projectId:'p1',type:'NOTE',title:'Inspection',description:'Synthetic record',connections:['n2']},
   'tenants/t1/zettelkasten_nodes/n2':{tenantId:'t1',projectId:'p1',type:'NOTE',title:'Control',description:'Synthetic control'},
+  'tenants/t1/zettelkasten_nodes/n-other-proj':{tenantId:'t1',projectId:'p-other',type:'NOTE',title:'Foreign Project Node',description:'Must stay isolated'},
   'tenants/t1/zettelkasten_edges/e1':{id:'e1',tenantId:'t1',projectId:'p1',fromNodeId:'n1',toNodeId:'n2',type:'mitigates',inverseType:'mitigated_by'},
  };
  const reads:string[]=[];
@@ -65,7 +66,21 @@ describe('authenticated application → actual MCP SDK bridge',()=>{
   await new Promise(resolve=>setTimeout(resolve,25));expect((await h.call({projectId:'p1',action:'catalog'})).status).toBe(200);
  });
  it('requires auth before any read',async()=>{const h=fixture();expect((await request(h.app).post('/api/mcp/project').send({projectId:'p1',action:'catalog'})).status).toBe(401);expect(h.reads).toEqual([]);});
- it('discovers real supported tools and all existing prompts without sampling',async()=>{const h=fixture();const r=await h.call({projectId:'p1',action:'catalog'});expect(r.status).toBe(200);expect(r.body.protocol).toBe('mcp-sdk');expect(r.body.result.tools.map((x:{name:string})=>x.name).sort()).toEqual(['legal.searchNormative','zk.listEdges','zk.listNodes']);expect(r.body.result.prompts).toHaveLength(6);expect(h.audit).toHaveBeenCalledOnce();});
+ it('discovers real supported tools and all existing prompts without sampling',async()=>{const h=fixture();const r=await h.call({projectId:'p1',action:'catalog'});expect(r.status).toBe(200);expect(r.body.protocol).toBe('mcp-sdk');expect(r.body.result.tools.map((x:{name:string})=>x.name).sort()).toEqual(['legal.searchNormative','zk.expandSubgraph','zk.getNode','zk.listEdges','zk.listNodes']);expect(r.body.result.prompts).toHaveLength(6);expect(h.audit).toHaveBeenCalledOnce();});
+ it('exposes project-scoped getRecord and expandSubgraph while isolating foreign-project nodes',async()=>{
+  const h=fixture();
+  const nodeRes=await h.call({projectId:'p1',action:'getRecord',nodeId:'n1'});
+  expect(nodeRes.status).toBe(200);
+  expect(nodeRes.body.result.node.id).toBe('n1');
+  expect(nodeRes.body.result.node.projectId).toBe('p1');
+  const foreignNodeRes=await h.call({projectId:'p1',action:'getRecord',nodeId:'n-other-proj'});
+  expect(foreignNodeRes.status).toBe(200);
+  expect(foreignNodeRes.body.result.node).toBeNull();
+  const subRes=await h.call({projectId:'p1',action:'expandSubgraph',nodeId:'n1',depth:1,maxNodes:10});
+  expect(subRes.status).toBe(200);
+  expect(subRes.body.result.nodes.map((n:{id:string})=>n.id)).toEqual(['n1','n2']);
+  expect((await h.call({projectId:'p1',action:'getRecord',nodeId:'../bad'})).status).toBe(400);
+ });
  it('denies foreign project before constructing/reading MCP resources',async()=>{const h=fixture();const r=await h.call({projectId:'foreign',action:'listRecords'});expect(r.status).toBe(403);expect(h.reads).toEqual(['projects/foreign']);expect(h.retrieve).not.toHaveBeenCalled();});
  it('runs records, relations and normative tool over SDK with literal project scope',async()=>{const h=fixture();const records=await h.call({projectId:'p1',action:'listRecords'});expect(records.status).toBe(200);expect(records.body.result.nodes).toHaveLength(2);expect(records.body.result.nodes[0].connections).toEqual([]);const edges=await h.call({projectId:'p1',action:'listRelations'});expect(edges.status).toBe(200);expect(edges.body.result.edges[0].id).toBe('e1');const law=await h.call({projectId:'p1',action:'searchNormative',query:'DS 44'});expect(law.status).toBe(200);expect(law.body.result.reason).toBe('no_match');expect(h.retrieve).toHaveBeenCalledExactlyOnceWith('DS 44');});
  it('prepares an actual existing prompt only after explicit context confirmation',async()=>{const h=fixture();expect((await h.call({projectId:'p1',action:'preparePrompt',name:'guardian.queryBCN',input:'["DS 44"]',contextApproved:false})).status).toBe(400);const r=await h.call({projectId:'p1',action:'preparePrompt',name:'guardian.queryBCN',input:'["DS 44"]',contextApproved:true});expect(r.status).toBe(200);expect(r.body.result.messages[0].content.text).toContain('SOLO CONSULTIVO');expect(r.body.result.messages[0].content.text).toContain('n1');});

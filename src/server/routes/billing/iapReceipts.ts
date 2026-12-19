@@ -29,13 +29,48 @@ export function hashReceiptId(receiptId: string): string {
 // See file headers in each for the auth/env contract.
 import { validateGooglePlaySubscription } from '../../../services/billing/googlePlayValidator.js';
 import { validateAppleTransaction } from '../../../services/billing/appleTransactionValidator.js';
+import { assertSkuMatchesTier } from '../../../services/pricing/iapSkus.js';
 import {
   cycleFromProductId,
   planFromIapProductId,
 } from '../../../services/pricing/subscriptionPlan.js';
+import type { TierId } from '../../../services/pricing/tiers.js';
 import { sentryCapture } from './shared.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+
+const KNOWN_TIER_IDS: ReadonlySet<string> = new Set<TierId>([
+  'gratis',
+  'cobre',
+  'plata',
+  'oro',
+  'titanio',
+  'platino',
+  'diamante',
+]);
+
+function isTierId(value: string): value is TierId {
+  return KNOWN_TIER_IDS.has(value);
+}
+
+/**
+ * Defense-in-depth coherence check between the store-validated `productId`
+ * and an optional client-supplied `tierId`. Entitlement resolution still comes
+ * strictly from `planFromIapProductId(productId)`; when the client also sends
+ * `tierId`, a mismatch signals tampering or a broken client mapping and is
+ * rejected before granting.
+ */
+function checkTierCoherence(productId: string, tierId: string | undefined): boolean {
+  if (typeof tierId !== 'string' || tierId.trim().length === 0) return true;
+  const normalized = tierId.trim();
+  if (!isTierId(normalized)) return false;
+  try {
+    assertSkuMatchesTier(productId, normalized);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // ────────────────────────────────────────────────────────────────────────────
 // Sprint 21 Ola 6 Bucket T — IAP receipt validation stubs.
@@ -204,6 +239,18 @@ export function registerIapReceiptRoutes(billingApiRouter: Router): void {
           await recordAttempt('rejected', 'unknown_product');
           return res.status(400).json({ error: 'unknown_product' });
         }
+
+        if (!checkTierCoherence(productId, tierId)) {
+          logger.warn('iap_validate_receipt_tier_mismatch', {
+            provider: 'google-play',
+            uid,
+            productId,
+            tierId,
+          });
+          await recordAttempt('rejected', 'tier_mismatch');
+          return res.status(400).json({ error: 'tier_mismatch' });
+        }
+
         const resolvedCycle = cycleFromProductId(productId);
 
         await getFirestore()
@@ -390,6 +437,18 @@ export function registerIapReceiptRoutes(billingApiRouter: Router): void {
           await recordAttempt('rejected', 'unknown_product');
           return res.status(400).json({ error: 'unknown_product' });
         }
+
+        if (!checkTierCoherence(productId, tierId)) {
+          logger.warn('iap_validate_receipt_tier_mismatch', {
+            provider: 'app-store',
+            uid,
+            productId,
+            tierId,
+          });
+          await recordAttempt('rejected', 'tier_mismatch');
+          return res.status(400).json({ error: 'tier_mismatch' });
+        }
+
         const resolvedCycle = cycleFromProductId(productId);
 
         await getFirestore()

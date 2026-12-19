@@ -24,6 +24,9 @@ import { IN_REFERENCES } from './jurisdictions/in.js';
 import { CN_REFERENCES } from './jurisdictions/cn.js';
 import { TW_REFERENCES } from './jurisdictions/tw.js';
 import { RU_REFERENCES } from './jurisdictions/ru.js';
+import { AR_REFERENCES } from './jurisdictions/ar.js';
+import { CO_REFERENCES } from './jurisdictions/co.js';
+import { PE_REFERENCES } from './jurisdictions/pe.js';
 import type { TierId } from '../pricing/tiers.js';
 import { getMaxJurisdictionsForTier } from '../pricing/jurisdictionLimits.js';
 
@@ -44,6 +47,9 @@ const JURISDICTION_TABLE: Partial<
   CN: CN_REFERENCES,
   TW: TW_REFERENCES,
   RU: RU_REFERENCES,
+  AR: AR_REFERENCES,
+  CO: CO_REFERENCES,
+  PE: PE_REFERENCES,
 };
 
 /**
@@ -61,6 +67,13 @@ const COUNTRY_TO_JURISDICTION: Record<string, JurisdictionCode> = {
   BR: 'BR',
   BRAZIL: 'BR',
   BRASIL: 'BR',
+  AR: 'AR',
+  ARGENTINA: 'AR',
+  CO: 'CO',
+  COLOMBIA: 'CO',
+  PE: 'PE',
+  PERU: 'PE',
+  PERÚ: 'PE',
   // Bloque EU (no exhaustivo; añadir según onboarding).
   ES: 'EU',
   FR: 'EU',
@@ -283,6 +296,9 @@ const JURISDICTION_LABEL: Record<JurisdictionCode, string> = {
   CN: 'China',
   TW: 'Taiwán',
   RU: 'Rusia',
+  AR: 'Argentina',
+  CO: 'Colombia',
+  PE: 'Perú',
 };
 
 function formatRef(ref: RegulationRef, format: 'short' | 'long'): string {

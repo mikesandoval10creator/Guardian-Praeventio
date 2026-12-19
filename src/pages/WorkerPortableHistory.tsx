@@ -37,6 +37,9 @@ import {
   Crown,
   PenTool,
   AlertOctagon,
+  KeyRound,
+  Share2,
+  Ban,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -50,6 +53,11 @@ import {
   exportPortableHistory,
   type PortableHistoryFormat,
 } from '../hooks/usePortableHistory';
+import {
+  PASSPORT_SHAREABLE_FIELDS,
+  usePersonalPassport,
+  type PassportShareableField,
+} from '../hooks/usePersonalPassport';
 import type { Worker } from '../types';
 import { logger } from '../utils/logger';
 import { PortableHistoryPreview } from '../components/workerHistory/PortableHistoryPreview';
@@ -65,6 +73,15 @@ interface ConsentDraft {
   allowsPortableExport: boolean;
   includesIncidents: boolean;
 }
+
+const PASSPORT_FIELD_LABELS: Record<PassportShareableField, string> = {
+  roles: 'Roles',
+  capabilities: 'Capacidades',
+  certifications: 'Certificaciones',
+  trainings: 'Capacitaciones',
+  shareableAptitudes: 'Aptitudes compartibles',
+  taskExperience: 'Experiencia en tareas',
+};
 
 export function WorkerPortableHistory() {
   const { t } = useTranslation();
@@ -90,6 +107,35 @@ export function WorkerPortableHistory() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const isOwnPassport = !isAdmin && Boolean(user?.uid);
+  const {
+    shares: passportShares,
+    busy: passportBusy,
+    error: passportError,
+    clearError: clearPassportError,
+    createShare: createPassportShareAction,
+    revokeShare: revokePassportShareAction,
+    exportPassport: exportPersonalPassportAction,
+  } = usePersonalPassport();
+  const [passportIdInput, setPassportIdInput] = useState<string>(projectId ?? '');
+  const [shareRecipientUid, setShareRecipientUid] = useState('');
+  const [shareTargetProjectId, setShareTargetProjectId] = useState('');
+  const [shareTtlHours, setShareTtlHours] = useState<number>(24);
+  const [shareFields, setShareFields] = useState<PassportShareableField[]>([
+    'roles',
+    'capabilities',
+    'certifications',
+    'trainings',
+  ]);
+  const [manualRevokeId, setManualRevokeId] = useState('');
+  const [passportStatus, setPassportStatus] = useState<string | null>(null);
+
+  const { data: ownedPassports } = useFirestoreCollection<{
+    id: string;
+    sourceProjectId?: string;
+    createdAt?: string;
+  }>(isOwnPassport && user?.uid ? `users/${user.uid}/personal_passports` : null);
 
   const { data: workers } = useFirestoreCollection<Worker>(
     isAdmin && projectId ? `projects/${projectId}/workers` : null,
@@ -265,6 +311,67 @@ export function WorkerPortableHistory() {
   const exportEnabled = Boolean(
     bundle?.consent.allowsPortableExport && !busy,
   );
+  const effectivePassportId = (passportIdInput || ownedPassports[0]?.id || projectId || '').trim();
+
+  const togglePassportField = (field: PassportShareableField) => {
+    setShareFields((prev) =>
+      prev.includes(field) ? prev.filter((f) => f !== field) : [...prev, field],
+    );
+  };
+
+  const handlePassportExport = async () => {
+    if (!effectivePassportId) return;
+    clearPassportError();
+    setPassportStatus(null);
+    const res = await exportPersonalPassportAction(effectivePassportId);
+    if (!res) return;
+    const url = URL.createObjectURL(res.blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+    setPassportStatus(
+      `Pasaporte descargado. Checksum SHA-256: ${res.checksum?.slice(0, 12) ?? '—'}`,
+    );
+  };
+
+  const handlePassportShareSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !effectivePassportId ||
+      !shareRecipientUid.trim() ||
+      !shareTargetProjectId.trim() ||
+      shareFields.length === 0
+    ) {
+      return;
+    }
+    clearPassportError();
+    setPassportStatus(null);
+    const created = await createPassportShareAction(effectivePassportId, {
+      recipientUid: shareRecipientUid.trim(),
+      targetProjectId: shareTargetProjectId.trim(),
+      fields: shareFields,
+      ttlHours: shareTtlHours,
+    });
+    if (created) {
+      setShareRecipientUid('');
+      setShareTargetProjectId('');
+      setPassportStatus('Enlace de pasaporte creado con acceso acotado.');
+    }
+  };
+
+  const handlePassportRevoke = async (passportId: string, shareId: string) => {
+    clearPassportError();
+    setPassportStatus(null);
+    const ok = await revokePassportShareAction(passportId, shareId);
+    if (ok) {
+      setManualRevokeId('');
+      setPassportStatus('Enlace revocado. El destinatario ya no puede consumirlo.');
+    }
+  };
 
   return (
     <div
@@ -768,6 +875,228 @@ export function WorkerPortableHistory() {
               serialized={previewData.serialized}
               onDownload={() => handleExport('json')}
             />
+          )}
+
+          {isOwnPassport && (
+            <section
+              className="rounded-2xl border border-default-token bg-surface p-4 space-y-4"
+              data-testid="portable-history-personal-passport"
+            >
+              <header className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-teal-500" aria-hidden="true" />
+                  <h2 className="text-sm font-black text-primary-token uppercase tracking-tight">
+                    Pasaporte Personal Portátil (Ley 19.628)
+                  </h2>
+                </div>
+                <span className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20">
+                  Soberanía del titular
+                </span>
+              </header>
+
+              <p className="text-xs text-secondary-token">
+                Exporta tu pasaporte firmado de egreso o comparte campos específicos con un destinatario autenticado en otro proyecto. El proyecto de origen nunca recibe lectura directa.
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+                <label className="flex-1 flex flex-col gap-1">
+                  <span className="text-[11px] font-bold text-secondary-token uppercase tracking-wide">
+                    ID de pasaporte (proyecto de origen)
+                  </span>
+                  <input
+                    type="text"
+                    value={passportIdInput || ownedPassports[0]?.id || projectId || ''}
+                    onChange={(e) => setPassportIdInput(e.target.value)}
+                    data-testid="passport-id-input"
+                    className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handlePassportExport()}
+                  disabled={!isOnline || passportBusy || !effectivePassportId}
+                  data-testid="passport-export-btn"
+                  className="flex items-center justify-center gap-2 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-wider px-4 py-2.5"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  Exportar pasaporte (JSON)
+                </button>
+              </div>
+
+              <form
+                onSubmit={handlePassportShareSubmit}
+                data-testid="passport-share-form"
+                className="rounded-xl border border-default-token bg-elevated p-3 space-y-3"
+              >
+                <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wide text-primary-token">
+                  <Share2 className="w-4 h-4 text-blue-500" aria-hidden="true" />
+                  <span>Compartir selectivamente con otro proyecto</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-bold text-secondary-token">
+                      UID del destinatario
+                    </span>
+                    <input
+                      type="text"
+                      value={shareRecipientUid}
+                      onChange={(e) => setShareRecipientUid(e.target.value)}
+                      placeholder="uid-destinatario"
+                      data-testid="passport-recipient-input"
+                      className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-bold text-secondary-token">
+                      Proyecto destino
+                    </span>
+                    <input
+                      type="text"
+                      value={shareTargetProjectId}
+                      onChange={(e) => setShareTargetProjectId(e.target.value)}
+                      placeholder="id-proyecto-destino"
+                      data-testid="passport-target-project-input"
+                      className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-bold text-secondary-token">
+                      Vigencia (horas, 1–168)
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={168}
+                      value={shareTtlHours}
+                      onChange={(e) =>
+                        setShareTtlHours(Math.min(168, Math.max(1, Number(e.target.value) || 24)))
+                      }
+                      data-testid="passport-ttl-input"
+                      className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                    />
+                  </label>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-bold text-secondary-token block">
+                    Campos autorizados a compartir
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {PASSPORT_SHAREABLE_FIELDS.map((field) => {
+                      const checked = shareFields.includes(field);
+                      return (
+                        <label
+                          key={field}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-default-token bg-surface text-xs cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePassportField(field)}
+                            data-testid={`passport-field-${field}`}
+                            className="rounded border-default-token text-blue-500"
+                          />
+                          <span>{PASSPORT_FIELD_LABELS[field]}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={
+                    !isOnline ||
+                    passportBusy ||
+                    !effectivePassportId ||
+                    !shareRecipientUid.trim() ||
+                    !shareTargetProjectId.trim() ||
+                    shareFields.length === 0
+                  }
+                  data-testid="passport-share-submit"
+                  className="rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-wider px-4 py-2"
+                >
+                  {passportBusy ? 'Procesando…' : 'Generar enlace acotado'}
+                </button>
+              </form>
+
+              {passportError && (
+                <div
+                  role="alert"
+                  data-testid="passport-error"
+                  className="rounded-lg border border-rose-500/20 bg-rose-500/5 p-3 text-xs text-rose-600 dark:text-rose-400"
+                >
+                  {humanErrorMessage(passportError)}
+                </div>
+              )}
+
+              {passportStatus && !passportError && (
+                <div
+                  role="status"
+                  data-testid="passport-status"
+                  className="rounded-lg border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-700 dark:text-emerald-300"
+                >
+                  {passportStatus}
+                </div>
+              )}
+
+              {passportShares.length > 0 && (
+                <ul data-testid="passport-shares-list" className="space-y-2">
+                  {passportShares.map((s) => (
+                    <li
+                      key={s.shareId}
+                      data-testid={`passport-share-item-${s.shareId}`}
+                      className="rounded-xl border border-default-token bg-elevated p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold text-primary-token">
+                          Destino: {s.targetProjectId} · Destinatario: {s.recipientUid}
+                        </div>
+                        <div className="text-secondary-token truncate">
+                          Enlace: <code className="select-all">{s.shareUrl}</code>
+                        </div>
+                        <div className="text-muted-token">
+                          ID: {s.shareId} · Expira:{' '}
+                          {new Date(s.expiresAt).toLocaleString('es-CL')} · Estado:{' '}
+                          {s.revokedAt ? 'Revocado' : 'Activo'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!isOnline || passportBusy || s.revokedAt !== null}
+                        onClick={() => void handlePassportRevoke(s.passportId, s.shareId)}
+                        data-testid={`passport-revoke-${s.shareId}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 disabled:cursor-not-allowed text-rose-600 dark:text-rose-400 px-3 py-1.5 font-bold shrink-0"
+                      >
+                        <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                        {s.revokedAt ? 'Revocado' : 'Revocar enlace'}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                <input
+                  type="text"
+                  value={manualRevokeId}
+                  onChange={(e) => setManualRevokeId(e.target.value)}
+                  placeholder="ID de enlace previo (pps_...) para revocar"
+                  data-testid="passport-manual-revoke-input"
+                  className="flex-1 rounded-lg border border-default-token bg-canvas px-3 py-1.5 text-xs text-primary-token focus:outline-none focus:ring-2 focus:ring-rose-500/40"
+                />
+                <button
+                  type="button"
+                  disabled={!isOnline || passportBusy || !effectivePassportId || !manualRevokeId.trim()}
+                  onClick={() => void handlePassportRevoke(effectivePassportId, manualRevokeId.trim())}
+                  data-testid="passport-manual-revoke-btn"
+                  className="rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs font-bold"
+                >
+                  Revocar por ID
+                </button>
+              </div>
+            </section>
           )}
 
           <p className="text-[11px] text-secondary-token italic mt-2">

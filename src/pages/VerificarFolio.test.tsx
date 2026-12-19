@@ -77,6 +77,26 @@ describe('VerificarFolio', () => {
     expect(container.textContent).not.toMatch(/\b(4\d{2}|5\d{2})\b/);
   });
 
+  it('forwards ?t= capability token to the verification endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      json: async () => ({ valid: false, reason: 'unknown_folio' }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(
+      <MemoryRouter initialEntries={[`/verificar/${FOLIO}?t=cap_123`]}>
+        <Routes>
+          <Route path="/verificar/:folio" element={<VerificarFolio />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        `/api/suseso/verify/${encodeURIComponent(FOLIO)}?t=cap_123`,
+        expect.objectContaining({ signal: expect.anything() }),
+      );
+    });
+  });
+
   it('degrades honestly when the verifier cannot be reached', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
     const { getByTestId } = renderPage();

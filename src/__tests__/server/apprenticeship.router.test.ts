@@ -356,6 +356,29 @@ describe('POST /api/sprint-k/:projectId/apprentices/:uid/authorize', () => {
     expect((res.body as Record<string, unknown>).error).toBe('signer_not_assigned_mentor');
   });
 
+  it('403 signer_not_assigned_mentor when caller is not the assigned mentor even if body.signedByUid matches mentorUid (P17)', async () => {
+    seedApprentice(); // mentorUid = MENTOR_UID, currentLevel = 'none'
+    H.db!._seed(`projects/${PROJECT_ID}`, {
+      tenantId: TENANT_ID,
+      members: [WORKER_UID, MENTOR_UID, 'other-member'],
+    });
+    const res = await request(buildApp())
+      .post(`/api/sprint-k/${PROJECT_ID}/apprentices/${WORKER_UID}/authorize`)
+      .set('x-test-uid', 'other-member')
+      .send({ ...authBody, toLevel: 'autonomous', signedByUid: MENTOR_UID });
+    expect(res.status).toBe(403);
+    expect((res.body as Record<string, unknown>).error).toBe('signer_not_assigned_mentor');
+
+    const stored = (
+      await H.db!.collection(apprenticeCol).doc(WORKER_UID).get()
+    ).data() as Record<string, unknown>;
+    expect(stored.currentLevel).toBe('none');
+    const auths = await H.db!
+      .collection(`${apprenticeCol}/${WORKER_UID}/authorizations`)
+      .get();
+    expect(auths.docs).toHaveLength(0);
+  });
+
   it('200 authorizes a task and updates progress + currentLevel', async () => {
     seedApprentice();
 

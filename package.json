@@ -250,7 +250,7 @@
     "@stryker-mutator/core": "^10.1.1",
     "@stryker-mutator/vitest-runner": "^10.1.1",
     "@testing-library/dom": "^10.4.2",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.10",
     "@types/canvas-confetti": "^1.9.0",
@@ -292,7 +292,8 @@
   },
   "overrides": {
     "tar": "7.5.22",
-    "websocket-driver": "0.7.5",
+    "websocket-driver": "0.8.3",
+    "cross-spawn@7": "7.1.2",
     "@xmldom/xmldom": "0.8.15",
     "@fastify/busboy": "3.2.3",
     "axios": "1.20.0",

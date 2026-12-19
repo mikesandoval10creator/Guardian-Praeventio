@@ -183,4 +183,44 @@ router.post(
   },
 );
 
+router.post(
+  '/:projectId/lessons/:lessonId/adopt',
+  verifyAuth,
+  async (req, res) => {
+    const callerUid = req.user!.uid;
+    const { projectId, lessonId } = scalarRouteParams(req.params);
+    const g = await guard(callerUid, projectId, res);
+    if (!g) return undefined;
+    try {
+      const adapter = new LessonsAdapter(getFirestore(), g.tenantId);
+      const adoptionKey = `${projectId}_${callerUid}`.replace(/[^A-Za-z0-9_-]/g, '_');
+      const result = await adapter.recordAdoption(lessonId, adoptionKey, {
+        projectId,
+        adoptedByUid: callerUid,
+      });
+      if (!result) {
+        return res.status(404).json({ error: 'lesson_not_found' });
+      }
+      if (!result.alreadyAdopted) {
+        await auditServerEvent(
+          req,
+          'lessonsLearned.adopt',
+          'lessonsLearned',
+          {
+            projectId,
+            lessonId,
+            adoptionCount: result.lesson.adoptionCount,
+          },
+          { projectId },
+        );
+      }
+      return res.json(result);
+    } catch (err) {
+      logger.error?.('lessonsLearned.adopt.error', err);
+      captureRouteError(err, 'lessonsLearned.adopt');
+      return res.status(500).json({ error: 'internal_error' });
+    }
+  },
+);
+
 export default router;

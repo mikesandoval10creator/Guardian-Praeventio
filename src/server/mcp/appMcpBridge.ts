@@ -35,13 +35,29 @@ export async function invokeAppMcp(input:AppMcpRequest,scope:{tenantId:string;pr
   return work.then(value=>{pending.delete(work);return value;},error=>{pending.delete(work);throw error;});
  }
  const allowedProjects=[scope];
+ const maxSubgraphNodes=input.action==='expandSubgraph'?Math.min(input.maxNodes,25):15;
+ const projectNode=(row:{id:string;type:string;title:string;description:string;severity?:string})=>({
+  id:row.id,type:row.type,title:row.title,description:row.description,severity:row.severity,
+  tenantId:scope.tenantId,projectId:scope.projectId,tags:[] as string[],connections:[] as string[],
+ });
  const zk={
   listAccessibleTenants:async()=>[scope.tenantId],
-  getNode:async()=>{throw new Error('unsupported_app_operation');},
-  expandSubgraph:async()=>{throw new Error('unsupported_app_operation');},
+  getNode:(_tenantId:string,nodeId:string)=>track(async()=>{
+   const node=await base.getNode(scope.tenantId,nodeId);
+   if(!node||(node.projectId&&node.projectId!==scope.projectId)||(node.tenantId&&node.tenantId!==scope.tenantId))return null;
+   return projectNode(node);
+  }),
+  expandSubgraph:(_tenantId:string,rootNodeId:string,depth:number)=>track(async()=>{
+   const clampedDepth=Math.min(Math.max(1,Math.trunc(depth||1)),2);
+   const nodes=await base.expandSubgraph(scope.tenantId,rootNodeId,clampedDepth,scope.projectId);
+   return nodes
+    .filter(n=>(!n.projectId||n.projectId===scope.projectId)&&(!n.tenantId||n.tenantId===scope.tenantId))
+    .slice(0,maxSubgraphNodes)
+    .map(projectNode);
+  }),
   listNodes:()=>track(async()=>{
    const rows=await readAuthorizedProjectContext(scope.tenantId,scope.projectId,{zk:base,allowedProjects});
-   return rows.map(row=>({...row,tenantId:scope.tenantId,projectId:scope.projectId,tags:[],connections:[]}));
+   return rows.map(projectNode);
   }),
  };
  const edgeReader=createTypedEdgesReader({firestore:db,accessibleTenants:[scope.tenantId],allowedProjects});
@@ -58,12 +74,26 @@ export async function invokeAppMcp(input:AppMcpRequest,scope:{tenantId:string;pr
   let result:unknown;
   if(input.action==='catalog'){
    const tools=await client.listTools(undefined,options);const prompts=await client.listPrompts(undefined,options);
-   result={tools:tools.tools.filter(t=>['zk.listNodes','zk.listEdges','legal.searchNormative'].includes(t.name)),prompts:prompts.prompts};
+   result={tools:tools.tools.filter(t=>['zk.listNodes','zk.getNode','zk.expandSubgraph','zk.listEdges','legal.searchNormative'].includes(t.name)),prompts:prompts.prompts};
   }else if(input.action==='preparePrompt'){
    result=await client.getPrompt({name:input.name,arguments:{...scope,input:input.input}},options);
   }else{
-   const name=input.action==='listRecords'?'zk.listNodes':input.action==='listRelations'?'zk.listEdges':'legal.searchNormative';
-   const args=input.action==='searchNormative'?{tenantId:scope.tenantId,query:input.query}:{...scope,limit:input.action==='listRelations'?25:12};
+   const name=input.action==='listRecords'
+    ?'zk.listNodes'
+    :input.action==='getRecord'
+     ?'zk.getNode'
+     :input.action==='expandSubgraph'
+      ?'zk.expandSubgraph'
+      :input.action==='listRelations'
+       ?'zk.listEdges'
+       :'legal.searchNormative';
+   const args=input.action==='searchNormative'
+    ?{tenantId:scope.tenantId,query:input.query}
+    :input.action==='getRecord'
+     ?{tenantId:scope.tenantId,nodeId:input.nodeId}
+     :input.action==='expandSubgraph'
+      ?{tenantId:scope.tenantId,rootNodeId:input.nodeId,depth:input.depth,projectId:scope.projectId}
+      :{...scope,limit:input.action==='listRelations'?25:12};
    const reply=await client.callTool({name,arguments:args},undefined,options);
    if(reply.isError)throw new AppMcpError('mcp_operation_failed',503);
    const checked=z.object({content:z.array(z.object({type:z.literal('text'),text:z.string()})).length(1)}).safeParse(reply);

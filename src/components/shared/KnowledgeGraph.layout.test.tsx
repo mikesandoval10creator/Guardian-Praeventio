@@ -15,6 +15,16 @@ vi.mock("../../hooks/useRiskEngine", () => ({
     loading: false,
   }),
 }));
+vi.mock("../../contexts/ProjectContext", () => ({
+  useProject: () => ({ selectedProject: { id: "p-layout" } }),
+}));
+vi.mock("../../contexts/FirebaseContext", () => ({
+  useFirebase: () => ({ userRole: "supervisor", isAdmin: false }),
+}));
+const EMPTY_ZK_EDGES: never[] = [];
+vi.mock("../../hooks/useZkEdges", () => ({
+  useZkEdges: () => ({ edges: EMPTY_ZK_EDGES, loading: false }),
+}));
 vi.mock("../../hooks/useOnlineStatus", () => ({ useOnlineStatus: () => true }));
 vi.mock("../../services/geminiService", () => ({ analyzeRootCauses: vi.fn() }));
 vi.mock("../../services/analytics", () => ({ analytics: { track: vi.fn() } }));

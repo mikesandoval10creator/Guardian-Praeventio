@@ -35,6 +35,7 @@ import {
   limit,
   where,
 } from '../firebase';
+import { logger } from '../../utils/logger';
 
 export interface ProjectScopedStoreOptions<T> {
   /** Emit a synthetic empty snapshot after errors. Default true. */
@@ -230,6 +231,12 @@ export function createProjectScopedStore<T extends { id: string }>(
         q,
         (snap) => onSnap(collectSnap(snap as Parameters<typeof collectSnap>[0])),
         (err) => {
+          logger.warn('project_scoped_store_subscription_error', {
+            collection: collectionName,
+            projectId,
+            filtered: false,
+            message: err instanceof Error ? err.message : String(err),
+          });
           onError?.(err as Error);
           if (emitEmptyOnError) onSnap([]);
         },
@@ -251,6 +258,12 @@ export function createProjectScopedStore<T extends { id: string }>(
         q,
         (snap) => onSnap(collectSnap(snap as Parameters<typeof collectSnap>[0])),
         (err) => {
+          logger.warn('project_scoped_store_subscription_error', {
+            collection: collectionName,
+            projectId,
+            filtered: true,
+            message: err instanceof Error ? err.message : String(err),
+          });
           onError?.(err as Error);
           if (emitEmptyOnError) onSnap([]);
         },

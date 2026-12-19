@@ -156,4 +156,23 @@ describe('computeTrafficLight', () => {
     });
     expect(result.computedAt).toBe(NOW.toISOString());
   });
+
+  it('lanza error explícito si llega un ExpirationKind desconocido en runtime', () => {
+    expect(() =>
+      computeTrafficLight({
+        profile: { workersCount: 5 },
+        expirableItems: [
+          {
+            id: 'unknown-1',
+            kind: 'unknown_kind' as never,
+            label: 'Desconocido',
+            expiresAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        attendedLegalRuleIds: [],
+        openFindings: [],
+        now: NOW,
+      }),
+    ).toThrow(/Unmapped ExpirationKind/);
+  });
 });

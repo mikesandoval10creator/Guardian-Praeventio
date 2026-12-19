@@ -192,7 +192,7 @@ export function ContractorPerformanceDashboard({
             <input
               data-testid="contractor-perf-hours-input"
               type="number"
-              min="0"
+              min="1"
               inputMode="numeric"
               className="mt-1 w-full rounded-lg border border-zinc-300 bg-transparent px-3 py-2 dark:border-zinc-600 sm:w-64"
               value={hoursInput}
@@ -238,6 +238,21 @@ export function ContractorPerformanceDashboard({
         </div>
       )}
 
+      {!loading && !error && (data?.complete === false || (data?.degradedSources?.length ?? 0) > 0) && (
+        <div
+          data-testid="contractor-perf-degraded"
+          className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {t(
+              'contractorPerf.degradedWarning',
+              'Lectura parcial de incidentes: algunas fuentes no respondieron, por lo que las tasas podrían estar subestimadas.',
+            )}
+          </span>
+        </div>
+      )}
+
       {!loading && !error && rows.length === 0 && (
         <div
           data-testid="contractor-perf-empty"
@@ -279,10 +294,25 @@ export function ContractorPerformanceDashboard({
                     className="px-3 py-2 text-right font-bold tabular-nums"
                     data-testid={`contractor-perf-trir-${c.contractorId}`}
                   >
-                    {fmt(c.report.trir)}
+                    {c.report && c.ratesCalculable !== false && c.totalHoursWorked > 0 ? (
+                      fmt(c.report.trir)
+                    ) : (
+                      <span
+                        data-testid={`contractor-perf-non-calculable-${c.contractorId}`}
+                        className="text-xs font-medium text-amber-700 dark:text-amber-400"
+                      >
+                        {t('contractorPerf.nonCalculable', 'No calculable')}
+                      </span>
+                    )}
                   </td>
                   <td className="px-3 py-2 text-right font-bold tabular-nums">
-                    {fmt(c.report.ltifr)}
+                    {c.report && c.ratesCalculable !== false && c.totalHoursWorked > 0 ? (
+                      fmt(c.report.ltifr)
+                    ) : (
+                      <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                        {t('contractorPerf.nonCalculable', 'No calculable')}
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

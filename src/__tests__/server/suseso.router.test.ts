@@ -1013,8 +1013,12 @@ describe('GET /api/suseso/verify/:folio', () => {
       }));
       return { valid: false, verificationStatus: 'invalid', reason: 'signature_invalid' };
     });
-    const res = await request(buildApp()).get(`/api/suseso/verify/${FOLIO}`);
+    const res = await request(buildApp()).get(`/api/suseso/verify/${FOLIO}?t=cap_xyz`);
     expect(res.status).toBe(200);
+    expect(mockVerifyFolio).toHaveBeenCalledWith(
+      FOLIO,
+      expect.objectContaining({ verificationToken: 'cap_xyz' }),
+    );
     expect(res.body).toEqual({
       valid: false,
       verificationStatus: 'invalid',

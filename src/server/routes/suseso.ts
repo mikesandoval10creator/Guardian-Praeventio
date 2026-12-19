@@ -484,8 +484,15 @@ router.post(
 // reads Firestore sin afectar a fiscalizadores legítimos.
 router.get('/verify/:folio', susesoVerifyLimiter, async (req, res) => {
   try {
+    const verificationToken =
+      typeof req.query.t === 'string'
+        ? req.query.t
+        : typeof req.query.token === 'string'
+          ? req.query.token
+          : undefined;
     const result = await verifyFolio(scalarRouteParams(req.params).folio, {
       formStore: buildFormStore(),
+      verificationToken,
       verifySignature: async (input) => {
         const { buildWebAuthnCredentialsDb } = await import('./curriculum.js');
         return verifyPersistedComplianceSignature(input, {

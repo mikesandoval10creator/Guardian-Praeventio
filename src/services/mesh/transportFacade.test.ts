@@ -688,4 +688,60 @@ describe('TransportFacade', () => {
     expect(plugin.__startCalls).toBe(1);
     await facade.stopMesh();
   });
+
+  it('startMesh is idempotent under concurrent calls (registers listeners once)', async () => {
+    const addListenerSpy = vi.spyOn(plugin, 'addListener');
+    const facade = new TransportFacade({
+      peerId: 'worker-self',
+      projectId: 'project-X',
+      queue,
+      plugin,
+      isNativePlatform: () => false,
+    });
+    await Promise.all([facade.startMesh(), facade.startMesh()]);
+    expect(plugin.__startCalls).toBe(1);
+    expect(addListenerSpy).toHaveBeenCalledTimes(3);
+    await facade.stopMesh();
+  });
+
+  it('startMesh clears startPromise on failure so a subsequent retry can succeed', async () => {
+    const startSpy = vi
+      .spyOn(plugin, 'start')
+      .mockRejectedValueOnce(new Error('ble_busy'));
+    const facade = new TransportFacade({
+      peerId: 'worker-self',
+      projectId: 'project-X',
+      queue,
+      plugin,
+      isNativePlatform: () => false,
+    });
+    await expect(facade.startMesh()).rejects.toThrow('ble_busy');
+    startSpy.mockRestore();
+    await facade.startMesh();
+    expect(plugin.__startCalls).toBe(1);
+    await facade.stopMesh();
+  });
+
+  it('snapshot() reads state without running queue.cleanup() or onReconcile', async () => {
+    const onReconcile = vi.fn();
+    const facade = new TransportFacade({
+      peerId: 'worker-self',
+      projectId: 'project-X',
+      queue,
+      plugin,
+      isNativePlatform: () => false,
+      onReconcile,
+    });
+    await facade.startMesh();
+    const cleanupSpy = vi.spyOn(queue, 'cleanup');
+    const snap = await facade.snapshot();
+    expect(snap.active).toBe(true);
+    expect(cleanupSpy).not.toHaveBeenCalled();
+    expect(onReconcile).not.toHaveBeenCalled();
+
+    await facade.reconcile();
+    expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    expect(onReconcile).toHaveBeenCalledTimes(1);
+    await facade.stopMesh();
+  });
 });

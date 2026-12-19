@@ -67,6 +67,80 @@ import {
   persistComplianceDigestAtomically,
 } from '../services/firestoreComplianceDocument.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { countryFromCoordsAsync } from '../../services/normativa/locationNormativa.js';
+import type { CountryCode } from '../../services/normativa/countryPacks.js';
+
+const VALID_COUNTRY_CODES = new Set<string>(['CL', 'PE', 'CO', 'MX', 'AR', 'BR', 'ISO']);
+
+function parseCountryField(data: Record<string, unknown> | undefined): CountryCode | null {
+  if (!data) return null;
+  for (const key of ['country', 'countryCode', 'jurisdiction']) {
+    const val = data[key];
+    if (typeof val === 'string') {
+      const upper = val.trim().toUpperCase();
+      if (VALID_COUNTRY_CODES.has(upper)) return upper as CountryCode;
+    }
+  }
+  return null;
+}
+
+function extractCoords(data: Record<string, unknown> | undefined): { lat: number; lng: number } | null {
+  if (!data) return null;
+  const loc = (data.location ?? data.coords) as Record<string, unknown> | undefined;
+  const lat = typeof loc?.lat === 'number' ? loc.lat : typeof data.lat === 'number' ? data.lat : NaN;
+  const lng = typeof loc?.lng === 'number' ? loc.lng : typeof data.lng === 'number' ? data.lng : NaN;
+  if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
+  return null;
+}
+
+/**
+ * Resolve the authoritative CountryCode for DS-67/DS-76 jurisdiction gating.
+ * Checks: (1) explicit projectId doc (country or coords via countryFromCoordsAsync),
+ * (2) tenant doc (country/jurisdiction), (3) first project belonging to tenantId.
+ * Returns null if no jurisdiction metadata exists (service layer defaults to 'CL').
+ */
+export async function resolveComplianceCountry(
+  tenantId: string,
+  projectId?: string,
+): Promise<CountryCode | null> {
+  const fs = getFirestore();
+  if (projectId) {
+    const projSnap = await fs.collection('projects').doc(projectId).get();
+    const projData = projSnap.exists ? (projSnap.data() as Record<string, unknown>) : undefined;
+    const explicit = parseCountryField(projData);
+    if (explicit) return explicit;
+    const coords = extractCoords(projData);
+    if (coords) {
+      const resolved = await countryFromCoordsAsync(coords.lat, coords.lng);
+      if (resolved) return resolved;
+    }
+  }
+
+  const tenantSnap = await fs.collection('tenants').doc(tenantId).get();
+  const tenantData = tenantSnap.exists ? (tenantSnap.data() as Record<string, unknown>) : undefined;
+  const tenantCountry = parseCountryField(tenantData);
+  if (tenantCountry) return tenantCountry;
+
+  const tenantProjectsSnap = await fs
+    .collection('projects')
+    .where('tenantId', '==', tenantId)
+    .limit(1)
+    .get();
+  const firstProj = tenantProjectsSnap.docs[0]?.data() as Record<string, unknown> | undefined;
+  const projCountry = parseCountryField(firstProj);
+  if (projCountry) return projCountry;
+  const projCoords = extractCoords(firstProj);
+  if (projCoords) {
+    const resolved = await countryFromCoordsAsync(projCoords.lat, projCoords.lng);
+    if (resolved) return resolved;
+  }
+
+  return null;
+}
+
+function isJurisdictionError(err: unknown): err is Error & { country?: string } {
+  return err instanceof Error && err.name === 'JurisdictionNotSupportedError';
+}
 
 
 const router = Router();
@@ -189,6 +263,13 @@ function sendSigningError(
   err: unknown,
   documentKind: 'ds67' | 'ds76',
 ) {
+  if (isJurisdictionError(err)) {
+    return res.status(400).json({
+      error: 'jurisdiction_not_supported',
+      country: err.country ?? null,
+      detail: err.message,
+    });
+  }
   if (err instanceof ComplianceSignerIdentityError) {
     return res.status(422).json({ error: err.code });
   }
@@ -212,6 +293,7 @@ function sendSigningError(
 
 const ds67Schema = z.object({
   tenantId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
   companyName: z.string().min(1),
   // Discovery 2026-08-17 (ticket 3bfaa66d-73fe-8190-a513-cc791b1b88e5):
   // RUT must validate SII modulo-11 (DV + body). DS 67/DS 76 son documentos
@@ -234,6 +316,7 @@ const ds67Schema = z.object({
 
 const ds76Schema = z.object({
   tenantId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
   principalCompanyName: z.string().min(1),
   // Same RUT validation contract as DS 67 — both RUT fields.
   principalCompanyRut: z.string().min(1).refine(isValidRut, {
@@ -267,6 +350,7 @@ const webauthnAssertionSchema = z.object({
 
 const signSchema = z.object({
   tenantId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
   // §2.9 (2026-06-01): full WebAuthn assertion. When
   // algorithm === 'webauthn-ecdsa-p256' these fields are REQUIRED and the
   // server runs the end-to-end ceremony (challenge consume + crypto verify +
@@ -292,6 +376,7 @@ router.post('/ds67', verifyAuth, validate(ds67Schema), async (req, res) => {
     const result = await createDs67Form(input, {
       folioStore: buildFolioStore(),
       formStore: buildDs67FormStore(),
+      resolveCountry: () => resolveComplianceCountry(tenantId, validated.projectId),
     });
     // P0 fix: previously this audit write was fire-and-forget (the promise was
     // discarded), so the response could ship before the row landed in
@@ -319,6 +404,14 @@ router.post('/ds67', verifyAuth, validate(ds67Schema), async (req, res) => {
       payloadHashHex: result.payloadHashHex,
     });
   } catch (err) {
+    if (isJurisdictionError(err)) {
+      res.status(400).json({
+        error: 'jurisdiction_not_supported',
+        country: err.country ?? null,
+        detail: err.message,
+      });
+      return;
+    }
     logger.error('ds67_create_failed', { err: String(err) });
     captureRouteError(err, 'ds67.create');
     res.status(500).json({ error: 'ds67_create_failed' });
@@ -423,7 +516,7 @@ router.post(
   verifyAuth,
   validate(signSchema),
   async (req, res) => {
-    const { tenantId: bodyTenantId, webauthnAssertion } =
+    const { tenantId: bodyTenantId, projectId, webauthnAssertion } =
       req.validated as z.infer<typeof signSchema>;
     const tenantId = callerTenantOr403(req, res, bodyTenantId);
     if (tenantId === null) return;
@@ -455,7 +548,10 @@ router.post(
         tenantId,
         scalarRouteParams(req.params).formId,
         signature as Ds67Signature,
-        { formStore: buildDs67FormStore() },
+        {
+          formStore: buildDs67FormStore(),
+          resolveCountry: () => resolveComplianceCountry(tenantId, projectId),
+        },
       );
       const auditOk = await auditServerEvent(req, 'compliance.ds67_signed', 'compliance', {
         tenantId,
@@ -491,6 +587,7 @@ router.post('/ds76', verifyAuth, validate(ds76Schema), async (req, res) => {
     const result = await createDs76Form(input, {
       folioStore: buildFolioStore(),
       formStore: buildDs76FormStore(),
+      resolveCountry: () => resolveComplianceCountry(tenantId, validated.projectId),
     });
     // P0 fix — see ds67 above. Codex P2 3308579646 contract: branch on the
     // helper's boolean return, not on a thrown error (the helper never
@@ -513,6 +610,14 @@ router.post('/ds76', verifyAuth, validate(ds76Schema), async (req, res) => {
       payloadHashHex: result.payloadHashHex,
     });
   } catch (err) {
+    if (isJurisdictionError(err)) {
+      res.status(400).json({
+        error: 'jurisdiction_not_supported',
+        country: err.country ?? null,
+        detail: err.message,
+      });
+      return;
+    }
     logger.error('ds76_create_failed', { err: String(err) });
     captureRouteError(err, 'ds76.create');
     res.status(500).json({ error: 'ds76_create_failed' });
@@ -615,7 +720,7 @@ router.post(
   verifyAuth,
   validate(signSchema),
   async (req, res) => {
-    const { tenantId: bodyTenantId, webauthnAssertion } =
+    const { tenantId: bodyTenantId, projectId, webauthnAssertion } =
       req.validated as z.infer<typeof signSchema>;
     const tenantId = callerTenantOr403(req, res, bodyTenantId);
     if (tenantId === null) return;
@@ -647,7 +752,10 @@ router.post(
         tenantId,
         scalarRouteParams(req.params).formId,
         signature as Ds76Signature,
-        { formStore: buildDs76FormStore() },
+        {
+          formStore: buildDs76FormStore(),
+          resolveCountry: () => resolveComplianceCountry(tenantId, projectId),
+        },
       );
       const auditOk = await auditServerEvent(req, 'compliance.ds76_signed', 'compliance', {
         tenantId,

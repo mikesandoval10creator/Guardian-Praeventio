@@ -80,24 +80,36 @@ export function ZoneEntryView() {
   // The fully-built engine input handed to <ZoneEntryGate/>; captured once on
   // "Continuar" so `now` and the worker arrays stay stable while the modal is
   // open.
-  const [gateInput, setGateInput] = useState<ZoneEntryCheckInput | null>(null);
+  const [gateInput, setGateInput] = useState<(ZoneEntryCheckInput & { projectId: string }) | null>(null);
   const [logState, setLogState] = useState<LogState>({ kind: 'idle' });
 
-  // REAL active permits for this worker on this project.
-  const permitsResp = useWorkPermits(projectId, { status: 'active' });
+  // REAL active permits for THIS authenticated worker on this project.
+  const permitsResp = useWorkPermits(projectId, {
+    status: 'active',
+    scope: 'mine',
+  });
   const activePermitKinds = useMemo(
-    () => (permitsResp.data?.permits ?? []).map((p) => p.kind as string),
-    [permitsResp.data],
+    () =>
+      (permitsResp.data?.permits ?? [])
+        .filter((p) => Boolean(workerUid) && p.workerUid === workerUid)
+        .map((p) => p.kind as string),
+    [permitsResp.data, workerUid],
   );
 
   useEffect(() => {
+    setZones([]);
+    setSelectedZone(null);
+    setConfirmedEpp(new Set());
+    setConfirmedTrainings(new Set());
+    setGateInput(null);
+    setLogState({ kind: 'idle' });
+    setLoadError(null);
     if (!projectId) {
-      setZones([]);
+      setLoading(false);
       return undefined;
     }
     let cancelled = false;
     setLoading(true);
-    setLoadError(null);
     listRestrictedZonesBySite(projectId)
       .then((resp) => {
         if (cancelled) return;
@@ -118,6 +130,7 @@ export function ZoneEntryView() {
   }, [projectId]);
 
   function openPrepare(zone: RestrictedZone) {
+    if (loading) return;
     setSelectedZone(zone);
     setConfirmedEpp(new Set());
     setConfirmedTrainings(new Set());
@@ -133,8 +146,9 @@ export function ZoneEntryView() {
   }
 
   function continueToGate() {
-    if (!selectedZone || !workerUid) return;
+    if (!selectedZone || !workerUid || !projectId || loading) return;
     setGateInput({
+      projectId,
       workerUid,
       workerEppLabels: [...confirmedEpp],
       workerTrainings: [...confirmedTrainings],
@@ -145,17 +159,15 @@ export function ZoneEntryView() {
   }
 
   async function onAcknowledge(evaluation: ZoneEntryResult) {
-    // Freeze the exact input that produced `evaluation` so the audit record's
-    // worker snapshot can NEVER diverge from what the engine actually judged
-    // (a divergent snapshot would be a fabricated record). Everything logged
-    // is read from `frozen`, never from live React state.
+    // Freeze the exact input that produced `evaluation` (including captured projectId)
+    // so the audit record can NEVER cross projects or diverge from what was judged.
     const frozen = gateInput;
-    if (!frozen || !projectId) return;
+    if (!frozen || !frozen.projectId || frozen.projectId !== projectId) return;
     setGateInput(null);
     setLogState({ kind: 'saving' });
     try {
       await logZoneEntryEvent({
-        projectId,
+        projectId: frozen.projectId,
         zoneId: frozen.zone.id,
         workerUid: frozen.workerUid,
         evaluation,

@@ -5,10 +5,10 @@ import { GoogleMap, useJsApiLoader, OverlayView, DirectionsService, DirectionsRe
 import { getMapLoaderConfig } from '../components/maps/mapConfig';
 import {
   Map as MapIcon,
-  Navigation, 
-  Shield, 
-  AlertCircle, 
-  ChevronRight, 
+  Navigation,
+  Shield,
+  AlertCircle,
+  ChevronRight,
   MapPin,
   Maximize2,
   Plus,
@@ -72,12 +72,107 @@ interface IoTEvent {
   status: 'normal' | 'warning' | 'critical';
 }
 
+export interface NormalizedEvacuationRoute {
+  rutaSegura: string;
+  rutasBloqueadas: string[];
+  tiempoEstimado: string;
+  nivelAlerta: 'Rojo' | 'Amarillo' | 'Verde';
+  instrucciones: string[];
+  puntoEncuentroNombre: string;
+  startPoint: { lat: number; lng: number } | null;
+  endPoint: { lat: number; lng: number } | null;
+}
+
+function normalizeLatLng(raw: unknown): { lat: number; lng: number } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as { lat?: unknown; lng?: unknown };
+  if (typeof candidate.lat === 'number' && Number.isFinite(candidate.lat) &&
+      typeof candidate.lng === 'number' && Number.isFinite(candidate.lng)) {
+    return { lat: candidate.lat, lng: candidate.lng };
+  }
+  return null;
+}
+
+/**
+ * Validate and normalize the untrusted payload returned by
+ * `calculateDynamicEvacuationRoute` before storing it in React state.
+ *
+ * Why: `/api/gemini` can return a degraded string fallback (`{ result: fb.text, degraded: true }`),
+ * an E2E mock object (`{ ok: true, mock: true, source: 'e2e-mode' }`), a partial
+ * object without `instrucciones`, or `null`/`undefined`. Calling `.map()` on a
+ * missing `instrucciones` crashed `/evacuation` straight into the global
+ * ErrorBoundary ("SISTEMA INTERRUMPIDO").
+ *
+ * Returns `null` (honest no-route state) whenever no valid instructions are present.
+ */
+export function normalizeDynamicEvacuationRoute(raw: unknown): NormalizedEvacuationRoute | null {
+  if (raw === null || raw === undefined) return null;
+
+  if (typeof raw === 'string') {
+    const lines = raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (lines.length === 0) return null;
+    return {
+      rutaSegura: 'Ruta en modo degradado',
+      rutasBloqueadas: [],
+      tiempoEstimado: '--:--',
+      nivelAlerta: 'Amarillo',
+      instrucciones: lines,
+      puntoEncuentroNombre: 'Zona de Seguridad (respuesta degradada)',
+      startPoint: null,
+      endPoint: null,
+    };
+  }
+
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.instrucciones)) return null;
+
+  const instrucciones = obj.instrucciones
+    .filter((step): step is string => typeof step === 'string' && step.trim().length > 0)
+    .map((step) => step.trim());
+
+  if (instrucciones.length === 0) return null;
+
+  const nivelAlerta: 'Rojo' | 'Amarillo' | 'Verde' =
+    obj.nivelAlerta === 'Rojo' || obj.nivelAlerta === 'Amarillo' || obj.nivelAlerta === 'Verde'
+      ? obj.nivelAlerta
+      : 'Amarillo';
+
+  const rutasBloqueadas = Array.isArray(obj.rutasBloqueadas)
+    ? obj.rutasBloqueadas.filter((r): r is string => typeof r === 'string')
+    : [];
+
+  return {
+    rutaSegura:
+      typeof obj.rutaSegura === 'string' && obj.rutaSegura.trim().length > 0
+        ? obj.rutaSegura.trim()
+        : 'Ruta de Evacuación',
+    rutasBloqueadas,
+    tiempoEstimado:
+      typeof obj.tiempoEstimado === 'string' && obj.tiempoEstimado.trim().length > 0
+        ? obj.tiempoEstimado.trim()
+        : '--:--',
+    nivelAlerta,
+    instrucciones,
+    puntoEncuentroNombre:
+      typeof obj.puntoEncuentroNombre === 'string' && obj.puntoEncuentroNombre.trim().length > 0
+        ? obj.puntoEncuentroNombre.trim()
+        : 'Zona de Seguridad',
+    startPoint: normalizeLatLng(obj.startPoint),
+    endPoint: normalizeLatLng(obj.endPoint),
+  };
+}
+
 export function Evacuation() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { nodes, loading: nodesLoading } = useUniversalKnowledge();
   const { addNode } = useRiskEngine();
-  
+
   const { isLoaded } = useJsApiLoader(getMapLoaderConfig());
 
   const [map, setMap] = useState<google.maps.Map | null>(null);
@@ -90,7 +185,7 @@ export function Evacuation() {
   // Brecha B: cuando el plan se sirve via SLM on-device, marcamos para
   // que la UI muestre el badge "Modo offline" + el disclaimer científico.
   const [planServedOffline, setPlanServedOffline] = useState(false);
-  const [aiRoute, setAiRoute] = useState<any>(null);
+  const [aiRoute, setAiRoute] = useState<NormalizedEvacuationRoute | null>(null);
   const [directionsResponse, setDirectionsResponse] = useState<google.maps.DirectionsResult | null>(null);
   const [lastRecalculation, setLastRecalculation] = useState<Date | null>(null);
   const [alarmActivatedAt, setAlarmActivatedAt] = useState<string | null>(null);
@@ -156,7 +251,7 @@ export function Evacuation() {
       const storedTelemetry = await get('telemetry_state');
       let workers = [];
       let machinery = [];
-      
+
       if (storedTelemetry) {
         workers = (storedTelemetry as any).workers || [];
         machinery = (storedTelemetry as any).machinery || [];
@@ -166,7 +261,7 @@ export function Evacuation() {
         ...incidentNodes.map(n => ({ title: n.title, description: n.description })),
         ...nodes.filter(n => n.type === NodeType.EMERGENCY).map(n => ({ title: n.title, description: n.description }))
       ];
-      
+
       // Pass the project's REAL coordinates as the route origin. Worker
       // positions from telemetry_state are schematic twin slots, not GPS, so
       // they must never be used as the start point (that produced ocean coords).
@@ -177,7 +272,7 @@ export function Evacuation() {
         [],
         selectedProject?.coordinates,
       );
-      setAiRoute(data);
+      setAiRoute(normalizeDynamicEvacuationRoute(data));
       setLastRecalculation(new Date());
 
       // Clear previous directions
@@ -336,11 +431,14 @@ export function Evacuation() {
   // routes that way yet (the real, named-node A* engine lives in
   // EvacuationRoutes.tsx / gridAStar.ts). The panel is labeled
   // "Referencial" below so it doesn't claim to be live route telemetry.
+  const blockedRoutes = Array.isArray(aiRoute?.rutasBloqueadas) ? aiRoute.rutasBloqueadas : [];
   const routes = [
-    { id: 'R1', name: 'Ruta Principal Norte', status: aiRoute?.rutasBloqueadas?.includes('R1') ? 'blocked' : 'clear' },
-    { id: 'R2', name: 'Ruta Secundaria Sur', status: aiRoute?.rutasBloqueadas?.includes('R2') ? 'blocked' : 'clear' },
-    { id: 'R3', name: 'Ruta de Emergencia Este', status: aiRoute?.rutasBloqueadas?.includes('R3') ? 'blocked' : 'clear' },
+    { id: 'R1', name: 'Ruta Principal Norte', status: blockedRoutes.includes('R1') ? 'blocked' : 'clear' },
+    { id: 'R2', name: 'Ruta Secundaria Sur', status: blockedRoutes.includes('R2') ? 'blocked' : 'clear' },
+    { id: 'R3', name: 'Ruta de Emergencia Este', status: blockedRoutes.includes('R3') ? 'blocked' : 'clear' },
   ];
+
+  const safeInstructions = Array.isArray(aiRoute?.instrucciones) ? aiRoute.instrucciones : [];
 
   const directionsCallback = useCallback((
     result: google.maps.DirectionsResult | null,
@@ -368,7 +466,7 @@ export function Evacuation() {
           </p>
         </div>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
-          <button 
+          <button
             onClick={async () => {
               await triggerEmergency('sismo', selectedProject?.id);
               setAlarmActivatedAt(new Date().toLocaleTimeString('es-CL'));
@@ -405,7 +503,7 @@ export function Evacuation() {
                   : 'Generar Plan de Emergencia (PE)'}
             </span>
           </button>
-          <button 
+          <button
             onClick={() => runDynamicCalculation()}
             disabled={calculating || !isOnline}
             className={`flex items-center justify-center gap-2 text-white px-4 py-3 sm:py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95 disabled:opacity-50 w-full sm:w-auto ${!isOnline ? 'bg-elevated text-muted-token cursor-not-allowed shadow-none' : 'bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20'}`}
@@ -481,7 +579,7 @@ export function Evacuation() {
                 >
                   Cancelar
                 </button>
-                <button 
+                <button
                   onClick={handleSavePlan}
                   disabled={savingPlan}
                   className="px-8 py-4 rounded-2xl bg-rose-500 text-white font-black text-[10px] uppercase tracking-widest hover:bg-rose-400 transition-all flex items-center gap-2 shadow-lg shadow-rose-500/20 disabled:opacity-50"
@@ -642,7 +740,7 @@ export function Evacuation() {
                       <div className="relative">
                         <div className="w-4 h-4 rounded-full bg-emerald-500 animate-ping absolute inset-0 opacity-50" />
                         <div className="w-4 h-4 rounded-full bg-emerald-500 relative border-2 border-white shadow-lg shadow-emerald-500/50 cursor-pointer" />
-                        
+
                         <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 opacity-0 group-hover/node:opacity-100 transition-opacity whitespace-nowrap">
                           <div className="bg-surface/90 backdrop-blur-md border border-default-token p-3 rounded-xl shadow-2xl">
                             <p className="text-[10px] font-black text-primary-token uppercase tracking-widest">{node.title}</p>
@@ -685,9 +783,9 @@ export function Evacuation() {
                 <Loader2 className="w-8 h-8 text-emerald-500 animate-spin" />
               </div>
             )}
-            
+
             <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-transparent to-transparent pointer-events-none" />
-            
+
             {/* Map Controls */}
             <div className="absolute top-6 right-6 flex flex-col gap-2 z-20">
               <button
@@ -713,21 +811,24 @@ export function Evacuation() {
                   </div>
                   <div>
                     <span className="text-[10px] font-black text-muted-token uppercase tracking-[0.2em]">Punto de Encuentro Óptimo</span>
-                    <h4 className="text-primary-token font-black uppercase tracking-tight">
-                      {aiRoute?.puntoEncuentroNombre || 'Calculando...'}
+                    <h4 data-testid="evacuation-meeting-point" className="text-primary-token font-black uppercase tracking-tight">
+                      {aiRoute?.puntoEncuentroNombre || (calculating ? 'Calculando...' : 'Sin ruta disponible')}
                     </h4>
                   </div>
                 </div>
-                <p className="text-secondary-token text-xs leading-relaxed font-medium">
-                  {aiRoute?.instrucciones?.[0] || 'El Guardián está analizando la red de nodos para determinar la salida más segura.'}
+                <p data-testid="evacuation-primary-instruction" className="text-secondary-token text-xs leading-relaxed font-medium">
+                  {safeInstructions[0] ||
+                    (calculating
+                      ? 'El Guardián está analizando la red de nodos para determinar la salida más segura.'
+                      : 'Sin ruta estructurada disponible. Usa Recalcular Ruta o sigue la señalización física de evacuación.')}
                 </p>
               </div>
-              
+
               <div className="flex flex-col items-end gap-4 w-full md:w-auto">
                 <div className="bg-surface/80 backdrop-blur-xl border border-default-token p-4 rounded-2xl flex items-center justify-between md:justify-end gap-4 shadow-2xl w-full md:w-auto">
                   <div className="text-right">
                     <p className="text-[8px] font-black text-muted-token uppercase tracking-widest">Tiempo Estimado</p>
-                    <p className="text-xl font-black text-primary-token tracking-tighter">{aiRoute?.tiempoEstimado || '--:--'}</p>
+                    <p data-testid="evacuation-eta" className="text-xl font-black text-primary-token tracking-tighter">{aiRoute?.tiempoEstimado || '--:--'}</p>
                   </div>
                   <div className="w-12 h-12 bg-emerald-500 rounded-2xl flex items-center justify-center shadow-lg shadow-emerald-500/20">
                     <Shield className="w-6 h-6 text-white" />
@@ -738,7 +839,7 @@ export function Evacuation() {
           </div>
 
           <AnimatePresence>
-            {aiRoute && (
+            {aiRoute && safeInstructions.length > 0 && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -750,15 +851,15 @@ export function Evacuation() {
                     Instrucciones de Evacuación
                   </h3>
                   <div className={`px-4 py-1.5 rounded-full text-[10px] font-black uppercase tracking-widest ${
-                    aiRoute.nivelAlerta === 'Rojo' ? 'bg-rose-500 text-white' : 
-                    aiRoute.nivelAlerta === 'Amarillo' ? 'bg-amber-500 text-black' : 
+                    aiRoute?.nivelAlerta === 'Rojo' ? 'bg-rose-500 text-white' :
+                    aiRoute?.nivelAlerta === 'Amarillo' ? 'bg-amber-500 text-black' :
                     'bg-emerald-500 text-white'
                   }`}>
-                    Alerta: {aiRoute.nivelAlerta}
+                    Alerta: {aiRoute?.nivelAlerta ?? 'Amarillo'}
                   </div>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {aiRoute.instrucciones.map((step: string, i: number) => (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="evacuation-instructions-list">
+                  {safeInstructions.map((step: string, i: number) => (
                     <div key={i} className="flex items-start gap-4 p-4 rounded-2xl bg-elevated border border-default-token">
                       <div className="w-8 h-8 rounded-lg bg-elevated flex items-center justify-center text-muted-token font-black text-xs shrink-0">
                         {i + 1}
@@ -793,7 +894,7 @@ export function Evacuation() {
                   key={route.id}
                   onClick={() => setActiveRoute(route.id)}
                   className={`w-full text-left p-5 rounded-2xl border transition-all group relative overflow-hidden ${
-                    activeRoute === route.id 
+                    activeRoute === route.id
                       ? 'bg-emerald-500/10 border-emerald-500/50'
                       : 'bg-elevated border-default-token hover:border-strong-token'
                   }`}

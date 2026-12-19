@@ -1,7 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CheckCircle, XCircle, AlertTriangle, Info, X } from 'lucide-react';
-import { Toast } from '../../hooks/useToast';
+import { Toast, useGlobalToasts } from '../../hooks/useToast';
 
 const ICONS = {
   success: CheckCircle,
@@ -64,4 +64,10 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
       </AnimatePresence>
     </div>
   );
+}
+
+/** App-shell toast host that persists across page unmounts/navigation. */
+export function GlobalToastContainer() {
+  const { toasts, dismiss } = useGlobalToasts();
+  return <ToastContainer toasts={toasts} onDismiss={dismiss} />;
 }
