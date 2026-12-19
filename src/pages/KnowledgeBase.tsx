@@ -528,7 +528,7 @@ function ProjectKnowledgeBase({ projectId }: { projectId: string | null }) {
         <CreateEntryModal
           onClose={() => setShowCreate(false)}
           onSubmit={handleCreate}
-          t={t as TLite}
+          t={t as unknown as TLite}
         />
       )}
 
@@ -540,7 +540,7 @@ function ProjectKnowledgeBase({ projectId }: { projectId: string | null }) {
           onFlagObsolete={(reason) =>
             handleFlagObsolete(selectedEntry.id, reason)
           }
-          t={t as TLite}
+          t={t as unknown as TLite}
         />
       )}
     </div>
