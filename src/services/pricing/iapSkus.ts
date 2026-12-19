@@ -15,7 +15,7 @@
 // el usuario obtenga las cuentas de developer (bloqueador externo §5
 // TODO.md). Mientras tanto el código tiene los nombres canónicos.
 //
-// Convención SKU (alineada con `googlePlayValidator` + `appleSsn`):
+// Convención SKU (alineada con `subscriptionPlan.planFromIapProductId`):
 //   praeventio_<tier-slug>_<cycle>
 //
 // donde:
@@ -24,9 +24,12 @@
 //
 // Gratuito no tiene SKU (no se compra). Si el caller pide 'gratis', tiramos.
 //
-// Banking-grade: el productId del receipt se compara contra este map en
-// el server-side validator (`googlePlayValidator.ts`, `appleSsn.ts`) para
-// rechazar receipts donde el user pretende un tier diferente al pagado.
+// Coherencia en servidor: la concesión de plan deriva siempre del `productId`
+// validado (`planFromIapProductId`), y `assertSkuMatchesTier` se invoca en
+// `src/server/routes/billing/iapReceipts.ts` (endpoints
+// `POST /api/billing/google-play/validate-receipt` y
+// `POST /api/billing/app-store/validate-receipt`) cuando el cliente envía
+// `tierId`, rechazando con 400 `tier_mismatch` si no coincide con el SKU.
 
 import type { TierId } from './tiers';
 
@@ -128,9 +131,12 @@ export function tierForIapSku(productId: string): IapSkuEntry | null {
 }
 
 /**
- * Verifica que un productId del receipt corresponda al tierId que la UI
- * pidió comprar. Usado por server-side validators (Play Console webhook
- * + Apple Subscription Notification handler) para detectar manipulación.
+ * Chequeo de coherencia entre el `productId` validado de un receipt IAP y el
+ * `tierId` declarado por el cliente. Invocado en `src/server/routes/billing/iapReceipts.ts`
+ * (`POST /api/billing/google-play/validate-receipt` y
+ * `POST /api/billing/app-store/validate-receipt`) antes de persistir el grant
+ * (cuya autoridad de plan sigue saliendo de `planFromIapProductId(productId)`).
+ * Lanza Error si el SKU no existe en `ALL_IAP_SKUS` o si pertenece a otro tier.
  *
  * @example
  *   assertSkuMatchesTier('praeventio_oro_monthly', 'oro')  // OK
