@@ -24,6 +24,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import rateLimit from 'express-rate-limit';
 
 import { getAuth } from 'firebase-admin/auth';
 describe('verifyAuth — prod-config guard (Stryker mutants line 33 / 41)', () => {
@@ -489,8 +490,8 @@ describe('verifyAuth — Bearer positive path + sepIdx cluster + StringLiteral p
     });
     const { verifyAuth } = await import('./verifyAuth.js');
     const app = express();
-    // codeql[js/missing-rate-limiting]  // test harness
-    app.get('/api/projects', verifyAuth, (_req, res) => res.json({ ok: true }));
+    const limiter = rateLimit({ windowMs: 60_000, max: 100, standardHeaders: true, legacyHeaders: false });
+    app.get('/api/projects', limiter, verifyAuth, (_req, res) => res.json({ ok: true }));
     const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
     expect(res.status).toBe(401);
     expect(res.body).toEqual({ error: 'mfa_required', reason: 'mfa_required' });
@@ -505,8 +506,8 @@ describe('verifyAuth — Bearer positive path + sepIdx cluster + StringLiteral p
       mfaAt: Date.now() - MAX_MFA_AGE_MS - 60_000,
     });
     const app = express();
-    // codeql[js/missing-rate-limiting]  // test harness
-    app.get('/api/projects', verifyAuth, (_req, res) => res.json({ ok: true }));
+    const limiter = rateLimit({ windowMs: 60_000, max: 100, standardHeaders: true, legacyHeaders: false });
+    app.get('/api/projects', limiter, verifyAuth, (_req, res) => res.json({ ok: true }));
     const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
     expect(res.status).toBe(401);
     expect(res.body.reason).toBe('mfa_required');
@@ -521,8 +522,8 @@ describe('verifyAuth — Bearer positive path + sepIdx cluster + StringLiteral p
     });
     const { verifyAuth } = await import('./verifyAuth.js');
     const app = express();
-    // codeql[js/missing-rate-limiting]  // test harness
-    app.get('/api/projects', verifyAuth, (req, res) => res.json({ uid: req.user!.uid }));
+    const limiter = rateLimit({ windowMs: 60_000, max: 100, standardHeaders: true, legacyHeaders: false });
+    app.get('/api/projects', limiter, verifyAuth, (req, res) => res.json({ uid: req.user!.uid }));
     const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
     expect(res.status).toBe(200);
     expect(res.body.uid).toBe('u-mfa-fresh');
@@ -536,8 +537,8 @@ describe('verifyAuth — Bearer positive path + sepIdx cluster + StringLiteral p
     });
     const { verifyAuth } = await import('./verifyAuth.js');
     const app = express();
-    // codeql[js/missing-rate-limiting]  // test harness
-    app.post('/api/account/mfa/verify', verifyAuth, (req, res) =>
+    const limiter = rateLimit({ windowMs: 60_000, max: 100, standardHeaders: true, legacyHeaders: false });
+    app.post('/api/account/mfa/verify', limiter, verifyAuth, (req, res) =>
       res.json({ uid: req.user!.uid }),
     );
     const res = await request(app)
@@ -555,8 +556,8 @@ describe('verifyAuth — Bearer positive path + sepIdx cluster + StringLiteral p
     });
     const { verifyAuth } = await import('./verifyAuth.js');
     const app = express();
-    // codeql[js/missing-rate-limiting]  // test harness
-    app.get('/api/projects', verifyAuth, (req, res) => res.json({ uid: req.user!.uid }));
+    const limiter = rateLimit({ windowMs: 60_000, max: 100, standardHeaders: true, legacyHeaders: false });
+    app.get('/api/projects', limiter, verifyAuth, (req, res) => res.json({ uid: req.user!.uid }));
     const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
     expect(res.status).toBe(200);
     expect(res.body.uid).toBe('u-no-mfa');

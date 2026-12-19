@@ -166,6 +166,8 @@ mfaRouter.post('/enroll/start', verifyAuth, webauthnVerifyLimiter, async (req, r
     };
     await docRef.set(record);
 
+    await auditServerEvent(req, 'account.mfa_enrollment_started', 'account', { uid });
+
     return res.status(200).json({
       provisioningUri,
       secretBase32: base32,

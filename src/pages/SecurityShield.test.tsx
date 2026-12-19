@@ -9,11 +9,17 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
-const mocks = vi.hoisted(() => ({
-  getIdToken: vi.fn(async () => 'fresh-id-token'),
-  apiAuthHeader: vi.fn(async () => 'Bearer test-token'),
-  setEncrypted: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  const getIdToken = vi.fn(async () => 'fresh-id-token');
+  return {
+    getIdToken,
+    apiAuthHeader: vi.fn(async () => 'Bearer test-token'),
+    setEncrypted: vi.fn(),
+    // Stable identity: the component's status effect depends on `user`, so a
+    // fresh object per render would re-fetch /status and reset the view.
+    shieldUser: { uid: 'u-shield-1', email: 'shield@praeventio.test', getIdToken },
+  };
+});
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_k: string, d?: string) => d ?? _k }),
@@ -25,13 +31,7 @@ vi.mock('qrcode.react', () => ({
 }));
 
 vi.mock('../contexts/FirebaseContext', () => ({
-  useFirebase: () => ({
-    user: {
-      uid: 'u-shield-1',
-      email: 'shield@praeventio.test',
-      getIdToken: mocks.getIdToken,
-    },
-  }),
+  useFirebase: () => ({ user: mocks.shieldUser }),
 }));
 
 vi.mock('../lib/apiAuth', () => ({

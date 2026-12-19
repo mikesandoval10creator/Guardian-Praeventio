@@ -86,7 +86,7 @@ export const MAX_SESSION_MS = MAX_SESSION_HOURS * 3_600_000;
  * `verifyAuth` demands a fresh `/api/account/mfa/verify` challenge.
  * Enforced strictly from Firebase ID token custom claims (zero Firestore reads).
  */
-export const MAX_MFA_AGE_MS = 12 * 3_600_000 as const;
+export const MAX_MFA_AGE_MS = 12 * 3_600_000;
 
 /**
  * MFA endpoints that MUST remain reachable with a valid primary ID token even
@@ -188,12 +188,11 @@ export const verifyAuth = async (req: Request, res: Response, next: NextFunction
 
     // Ticket 39baa66d-73fe-819d-b184-c20e9a45cfbb — Server-authoritative TOTP MFA
     // gate. Evaluated strictly from ID-token custom claims (zero Firestore reads).
-    const mfaEnrolled = (decodedToken as { mfaEnrolled?: unknown }).mfaEnrolled === true;
+    const rawMfaEnrolled = (decodedToken as unknown as { mfaEnrolled?: unknown }).mfaEnrolled;
+    const mfaEnrolled = rawMfaEnrolled === true;
     if (mfaEnrolled && !isMfaExemptPath(req.originalUrl || req.url)) {
-      const mfaAtMs =
-        typeof (decodedToken as { mfaAt?: unknown }).mfaAt === 'number'
-          ? (decodedToken as { mfaAt: number }).mfaAt
-          : null;
+      const rawMfaAt = (decodedToken as unknown as { mfaAt?: unknown }).mfaAt;
+      const mfaAtMs = typeof rawMfaAt === 'number' ? rawMfaAt : null;
       if (mfaAtMs === null || Date.now() - mfaAtMs > MAX_MFA_AGE_MS) {
         logger.warn('auth_mfa_required', {
           endpoint: endpointForSecurityTelemetry(req.originalUrl || req.url),
