@@ -150,6 +150,7 @@ export const PRIVACY_CONTENT_ES_CL: PrivacyContent = {
         { term: 'Procesador de pagos', text: 'verificación de compras y emisión de documentos tributarios.' },
         { term: 'Resend', text: 'envío de correos electrónicos de invitación a proyectos.' },
         { term: 'Miembros de su proyecto', text: 'supervisores y administradores pueden ver datos del equipo conforme a los roles RBAC asignados por la empresa.' },
+        { term: 'Verificador público de documentos SUSESO (QR)', text: 'el escaneo del código QR impreso en formularios DIAT/DIEP expone únicamente el tipo de documento, fecha de firma, estado de verificación criptográfica y un identificador enmascarado del firmante (sin RUT completo ni datos del trabajador o antecedentes médicos), protegido mediante token de capacidad no secuencial.' },
       ],
     },
     {

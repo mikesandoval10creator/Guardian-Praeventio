@@ -12,7 +12,11 @@
 //   - Pure function: recibe el estado consolidado, devuelve el semáforo
 //   - El caller (UI / dashboard) sólo presenta el resultado
 
-import { scanForExpirations, type ExpirableItem } from '../expirations/expirationScanner.js';
+import {
+  scanForExpirations,
+  type ExpirableItem,
+  type ExpirationKind,
+} from '../expirations/expirationScanner.js';
 import {
   getCriticalRequirements,
   type ProjectProfile,
@@ -75,7 +79,7 @@ export interface TrafficLightInput {
 // Engine
 // ────────────────────────────────────────────────────────────────────────
 
-const KIND_TO_CATEGORY: Record<string, ComplianceCategory> = {
+const KIND_TO_CATEGORY: Record<ExpirationKind, ComplianceCategory> = {
   epp: 'epp',
   document: 'documentation',
   training: 'training',
@@ -202,15 +206,26 @@ function bucketByCategory(scan: ReturnType<typeof scanForExpirations>): Buckets 
   // items con kind='audit_action' que termina en 'audits'.
 
   for (const outcome of scan.expired) {
-    const cat = KIND_TO_CATEGORY[outcome.item.kind];
-    if (cat && cat in buckets) (buckets as any)[cat].expired.push(outcome.item);
+    const cat = resolveBucketCategory(outcome.item.kind, buckets);
+    buckets[cat].expired.push(outcome.item);
   }
   for (const outcome of [...scan.critical, ...scan.warning]) {
-    const cat = KIND_TO_CATEGORY[outcome.item.kind];
-    if (cat && cat in buckets) (buckets as any)[cat].warning.push(outcome.item);
+    const cat = resolveBucketCategory(outcome.item.kind, buckets);
+    buckets[cat].warning.push(outcome.item);
   }
 
   return buckets;
+}
+
+function resolveBucketCategory(
+  kind: ExpirationKind,
+  buckets: Buckets,
+): keyof Buckets {
+  const cat = KIND_TO_CATEGORY[kind];
+  if (!cat || !(cat in buckets)) {
+    throw new Error(`Unmapped ExpirationKind in trafficLightEngine: ${String(kind)}`);
+  }
+  return cat as keyof Buckets;
 }
 
 function buildExpirationCategory(

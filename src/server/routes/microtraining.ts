@@ -10,6 +10,7 @@
 // is just an Express-shaped wrapper that adds Firestore persistence + the
 // project-member guard.
 
+import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { verifyAuth } from '../middleware/verifyAuth.js';
@@ -239,6 +240,92 @@ router.get('/:projectId/microtraining/certs', verifyAuth, async (req, res) => {
   } catch (err) {
     logger.error?.('microtraining.certs.error', err);
     captureRouteError(err, 'microtraining.certs');
+    return res.status(500).json({ error: 'internal_error' });
+  }
+});
+
+const completeSafetyCapsuleSchema = z.object({
+  title: z.string().min(1).max(300),
+  content: z.string().min(1).max(5000),
+  keyTip: z.string().max(1000).optional().default(''),
+  duration: z.string().max(100).optional().default(''),
+});
+
+router.post(
+  '/:projectId/safety-capsules/complete',
+  verifyAuth,
+  validate(completeSafetyCapsuleSchema),
+  async (req, res) => {
+    const callerUid = req.user!.uid;
+    const { projectId } = scalarRouteParams(req.params);
+    const body = req.body as z.infer<typeof completeSafetyCapsuleSchema>;
+    const g = await guard(callerUid, projectId, res);
+    if (!g) return undefined;
+    try {
+      const db = getFirestore();
+      const digest = createHash('sha256')
+        .update(`${callerUid}:${body.title.trim()}:${body.content.trim()}`)
+        .digest('hex')
+        .slice(0, 24);
+      const capsuleId = `sc_${digest}`;
+      const completedAt = new Date().toISOString();
+      const record = {
+        id: capsuleId,
+        schemaVersion: 1,
+        projectId,
+        tenantId: g.tenantId,
+        workerUid: callerUid,
+        title: body.title.trim(),
+        content: body.content.trim(),
+        keyTip: body.keyTip.trim(),
+        duration: body.duration.trim(),
+        completedAt,
+        source: 'safety_capsules_ui',
+      };
+      await db
+        .collection(`projects/${projectId}/training_capsules`)
+        .doc(capsuleId)
+        .set(record, { merge: true });
+      await auditServerEvent(
+        req,
+        'safetyCapsule.complete',
+        'trainingCapsule',
+        { capsuleId, projectId },
+        { projectId },
+      );
+      return res.status(201).json({ capsule: record });
+    } catch (err) {
+      logger.error?.('safetyCapsule.complete.error', err);
+      captureRouteError(err, 'safetyCapsule.complete');
+      return res.status(500).json({ error: 'internal_error' });
+    }
+  },
+);
+
+router.get('/:projectId/safety-capsules/history', verifyAuth, async (req, res) => {
+  const callerUid = req.user!.uid;
+  const { projectId } = scalarRouteParams(req.params);
+  const g = await guard(callerUid, projectId, res);
+  if (!g) return undefined;
+  try {
+    const db = getFirestore();
+    const snap = await db
+      .collection(`projects/${projectId}/training_capsules`)
+      .where('workerUid', '==', callerUid)
+      .limit(50)
+      .get();
+    const items = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Record<string, unknown>) }))
+      .sort((a, b) =>
+        String((b as { completedAt?: string }).completedAt ?? '').localeCompare(
+          String((a as { completedAt?: string }).completedAt ?? ''),
+        ),
+      )
+      .slice(0, 20);
+    return res.json({ items });
+  } catch (err) {
+    logger.error?.('safetyCapsule.history.error', err);
+    captureRouteError(err, 'safetyCapsule.history');
     return res.status(500).json({ error: 'internal_error' });
   }
 });

@@ -44,14 +44,25 @@ export function ContractorRiskRanking({
     period ?? resolvedPeriod,
   );
 
-  const ranked = useMemo(() => {
-    const rows: ContractorInjuryRates[] = (data?.contractors ?? []).map((c) => ({
-      contractorId: c.contractorId,
-      contractorName: c.contractorName,
-      trir: c.report.trir,
-      severityRate: c.report.severityRate,
-    }));
-    return rankContractorRowsByInjuryRate(rows);
+  const { ranked, omittedNonCalculable } = useMemo(() => {
+    const all = data?.contractors ?? [];
+    const rows: ContractorInjuryRates[] = all.flatMap((c) => {
+      if (!c.report || c.ratesCalculable === false || c.totalHoursWorked <= 0) {
+        return [];
+      }
+      return [
+        {
+          contractorId: c.contractorId,
+          contractorName: c.contractorName,
+          trir: c.report.trir,
+          severityRate: c.report.severityRate,
+        },
+      ];
+    });
+    return {
+      ranked: rankContractorRowsByInjuryRate(rows),
+      omittedNonCalculable: all.length - rows.length,
+    };
   }, [data]);
 
   if (!projectId) {
@@ -91,7 +102,31 @@ export function ContractorRiskRanking({
   }
 
   return (
-    <ContractorRankingTable ranked={ranked} onContractorClick={onContractorClick} />
+    <div className="space-y-3">
+      {(data?.complete === false || (data?.degradedSources?.length ?? 0) > 0) && (
+        <div
+          data-testid="contractor-ranking-degraded"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300"
+        >
+          {t(
+            'contractorPerf.degradedWarning',
+            'Lectura parcial de incidentes: algunas fuentes no respondieron, por lo que las tasas podrían estar subestimadas.',
+          )}
+        </div>
+      )}
+      {omittedNonCalculable > 0 && (
+        <div
+          data-testid="contractor-ranking-omitted"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-2 text-xs text-amber-700 dark:text-amber-300"
+        >
+          {t(
+            'contractorRanking.omittedNonCalculable',
+            'Se omitieron contratistas sin horas válidas (> 0) porque su tasa no es calculable.',
+          )}
+        </div>
+      )}
+      <ContractorRankingTable ranked={ranked} onContractorClick={onContractorClick} />
+    </div>
   );
 }
 

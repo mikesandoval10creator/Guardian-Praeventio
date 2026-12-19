@@ -86,7 +86,7 @@ const UID = 'caller1';
 const WORKER1 = 'worker1';
 const WORKER2 = 'worker2';
 const BASE = `/api/sprint-k/${P}/moc`;
-const AUTH = { 'x-test-uid': UID };
+const AUTH = { 'x-test-uid': UID, 'x-test-role': 'supervisor' };
 const MOC_COL = `tenants/${TENANT}/projects/${P}/operational_changes`;
 
 // ── Seed helpers ─────────────────────────────────────────────────────────────
@@ -229,14 +229,36 @@ describe('POST /moc/declare', () => {
     expect(res.body.change.id).toBe(customId);
   });
 
-  it('400 ChangeValidationError when role not in APPROVER_ROLES', async () => {
+  it('403 forbidden_role when verified token role is not in ELIGIBLE_MOC_ROLES and ignores body declaredByRole', async () => {
+    const res = await request(buildApp())
+      .post(`${BASE}/declare`)
+      .set({ 'x-test-uid': UID, 'x-test-role': 'trabajador' })
+      .send({ ...minDeclareBody, declaredByRole: 'supervisor' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('forbidden_role');
+  });
+
+  it('derives declaredByRole from verified token rather than untrusted body', async () => {
+    const res = await request(buildApp())
+      .post(`${BASE}/declare`)
+      .set({ 'x-test-uid': UID, 'x-test-role': 'prevencionista' })
+      .send({ ...minDeclareBody, declaredByRole: 'supervisor' });
+    expect(res.status).toBe(201);
+    expect(res.body.change.declaredByRole).toBe('prevencionista');
+  });
+
+  it('400 INVALID_AFFECTED_WORKERS when an affected worker UID is not a project member', async () => {
+    vi.mocked(assertProjectMember).mockImplementation(async (uid: string) => {
+      if (uid === 'outsider-uid') {
+        throw new ProjectMembershipError('not a member');
+      }
+    });
     const res = await request(buildApp())
       .post(`${BASE}/declare`)
       .set(AUTH)
-      .send({ ...minDeclareBody, declaredByRole: 'trabajador' });
+      .send({ ...minDeclareBody, affectedWorkerUids: [WORKER1, 'outsider-uid'] });
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe('validation_error');
-    expect(res.body.code).toBe('ROLE_NOT_ALLOWED');
+    expect(res.body.code).toBe('INVALID_AFFECTED_WORKERS');
   });
 
   it('400 ChangeValidationError when rationale is too short', async () => {
@@ -869,6 +891,28 @@ describe('POST /moc/:mocId/close', () => {
     expect(res.status).toBe(200);
     // Must use server-verified uid, not any client-supplied value
     expect(res.body.implementedBy).toBe(UID);
+  });
+
+  it('400 CHANGE_NOT_LIVE when MOC is still draft', async () => {
+    seedMoc(MOC_ID, {
+      status: 'draft',
+      affectedWorkerUids: [],
+      acknowledgments: [],
+    });
+    const res = await request(buildApp())
+      .post(`${BASE}/${MOC_ID}/close`)
+      .set(AUTH)
+      .send({});
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('CHANGE_NOT_LIVE');
+  });
+
+  it('409 ALREADY_CLOSED when MOC already has implementedAt', async () => {
+    seedMocWithAck(MOC_ID);
+    await request(buildApp()).post(`${BASE}/${MOC_ID}/close`).set(AUTH).send({});
+    const res = await request(buildApp()).post(`${BASE}/${MOC_ID}/close`).set(AUTH).send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('ALREADY_CLOSED');
   });
 
   it('200 coverage=100 when affectedWorkerUids is empty (no workers = 100%)', async () => {

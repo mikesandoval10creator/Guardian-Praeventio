@@ -128,8 +128,8 @@ function buildFakeDb(): SiteBookFirestoreDb & { _data: Map<string, Map<string, a
 
 const TENANT = 'tenant-1';
 const PROJECT = 'project-1';
-const COL_PATH = `tenants/${TENANT}/projects/${PROJECT}/sitebook_entries`;
-const COUNTER_PATH = `tenants/${TENANT}/projects/${PROJECT}/sitebook_counters`;
+const COL_PATH = `projects/${PROJECT}/site_book_entries`;
+const COUNTER_PATH = `projects/${PROJECT}/site_book_counters`;
 
 function buildAdapter() {
   const db = buildFakeDb();
@@ -179,8 +179,8 @@ describe('SiteBookAdapter — createAndPersist', () => {
     expect(entry.folio).toBe('SB-2026-000001');
     expect(entry.status).toBe('open');
 
-    // Verificar persistencia
-    const stored = db._data.get(COL_PATH)?.get('SB-2026-000001');
+    // Verificar persistencia bajo el doc ID canónico (entry.id)
+    const stored = db._data.get(COL_PATH)?.get(entry.id);
     expect(stored).toBeDefined();
     expect(stored.folio).toBe('SB-2026-000001');
   });
@@ -261,7 +261,7 @@ describe('SiteBookAdapter — signAndPersist', () => {
     expect(signed.status).toBe('signed');
     expect(signed.signature?.signerUid).toBe('p');
 
-    const stored = db._data.get(COL_PATH)?.get('SB-2026-000001');
+    const stored = db._data.get(COL_PATH)?.get(signed.id);
     expect(stored.status).toBe('signed');
   });
 
@@ -354,7 +354,7 @@ describe('SiteBookAdapter — listByYear', () => {
 // CRDT collaborative drafts (multi-supervisor concurrent edits)
 // ────────────────────────────────────────────────────────────────────────
 
-const CRDT_PATH = `tenants/${TENANT}/projects/${PROJECT}/sitebook_crdt_drafts`;
+const CRDT_PATH = `projects/${PROJECT}/site_book_crdt_drafts`;
 
 function stamp(ts: number, actor: string): CrdtStamp {
   return { ts, actor };
@@ -456,5 +456,50 @@ describe('SiteBookAdapter — CRDT drafts', () => {
     await adapter.mergeAndPersistCrdtDraft(local);
     await adapter.mergeAndPersistCrdtDraft(local);
     expect(db._data.get(CRDT_PATH)?.size).toBe(1);
+  });
+
+  it('createCorrectionAndPersist crea nueva entrada referenciando original firmada y la deja inmutable', async () => {
+    const { adapter } = buildAdapter();
+    const original = await adapter.createAndPersist(
+      {
+        projectId: 'p1',
+        kind: 'inspection',
+        occurredAt: '2026-05-11T10:00:00Z',
+        recordedByUid: 'u1',
+        recordedByRole: 'supervisor',
+        description: 'Inspección original con dato que luego se rectifica.',
+      },
+      2026,
+    );
+    await adapter.signAndPersist(original.folio, {
+      signerUid: 'u1',
+      signedAt: '2026-05-11T11:00:00Z',
+      algorithm: 'webauthn-ecdsa-p256',
+      payloadHashHex: 'abc123def456',
+    });
+
+    const correction = await adapter.createCorrectionAndPersist(
+      original.folio,
+      {
+        projectId: 'p1',
+        occurredAt: '2026-05-11T12:00:00Z',
+        recordedByUid: 'u2',
+        recordedByRole: 'supervisor',
+        description: 'Entrada de corrección con el conteo real verificado en terreno.',
+        correctionReason: 'Conteo inicial omitió cuadrilla del sector norte.',
+      },
+      2026,
+    );
+
+    expect(correction.folio).not.toBe(original.folio);
+    expect(correction.correctsEntryFolio).toBe(original.folio);
+    expect(correction.correctionReason).toContain('cuadrilla del sector norte');
+
+    const persistedOriginal = await adapter.getByFolio(original.folio);
+    expect(persistedOriginal?.status).toBe('signed');
+    expect(persistedOriginal?.correctsEntryFolio).toBeUndefined();
+
+    const persistedCorrection = await adapter.getByFolio(correction.folio);
+    expect(persistedCorrection?.correctsEntryFolio).toBe(original.folio);
   });
 });

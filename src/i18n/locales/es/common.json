@@ -272,7 +272,21 @@
     "block_innovacion": "Innovación",
     "block_administracion": "Administración",
     "search_placeholder": "¿Qué necesitas?",
-    "cargo_cog": "Carga y Estiba"
+    "cargo_cog": "Carga y Estiba",
+    "visitors": "Control de Visitas",
+    "critical_roles": "Roles Críticos",
+    "deduplication": "Deduplicación de Registros",
+    "ceal_sm": "CEAL-SM / SUSESO",
+    "ceal_sm_responder": "Cuestionario CEAL-SM",
+    "return_to_work": "Reintegro Laboral",
+    "retaliation_protection": "Protección contra Represalias",
+    "privacy_shield": "Escudo de Privacidad",
+    "hazmat_inventory": "Inventario HAZMAT",
+    "contingency_simulation": "Simulación de Contingencias",
+    "skill_gap": "Brechas de Competencias",
+    "import_data": "Importar Datos",
+    "accessibility": "Modos Accesibles",
+    "pricing_simulator": "Simulador de Facturación"
   },
   "auth": {
     "login": "Iniciar Sesión",
@@ -1143,7 +1157,14 @@
     "stop_playback": "Detener audio",
     "local_audio_unavailable": "No hay una voz local disponible para reproducir la cápsula. Puedes leerla en pantalla.",
     "key_tip": "Tip Clave del Guardián",
-    "view_history": "Ver historial de cápsulas"
+    "view_history": "Ver historial de cápsulas",
+    "complete": "Completar cápsula",
+    "completed": "Cápsula completada",
+    "completed_notice": "Cápsula completada y registrada.",
+    "complete_error": "No se pudo registrar la finalización. Reintenta.",
+    "history_loading": "Cargando historial…",
+    "history_error": "No se pudo cargar el historial.",
+    "history_empty": "Aún no hay cápsulas completadas en este proyecto."
   },
   "module_groups": {
     "heading": "Módulos",
@@ -5521,7 +5542,9 @@
     "noProject": "Selecciona un proyecto para ver el desempeño de contratistas (TRIR/LTIFR).",
     "colContractor": "Contratista",
     "colHours": "Horas",
-    "colRecordable": "Recordables"
+    "colRecordable": "Recordables",
+    "degradedWarning": "Lectura parcial de incidentes: algunas fuentes no respondieron, por lo que las tasas podrían estar subestimadas.",
+    "nonCalculable": "No calculable"
   },
   "contractors": {
     "title": "Ranking de Contratistas",
@@ -5533,7 +5556,8 @@
   "contractorRanking": {
     "noProject": "Selecciona un proyecto para ver el ranking de contratistas por riesgo.",
     "loading": "Cargando ranking de contratistas…",
-    "error": "No se pudo cargar el ranking"
+    "error": "No se pudo cargar el ranking",
+    "omittedNonCalculable": "Se omitieron contratistas sin horas válidas (> 0) porque su tasa no es calculable."
   },
   "spi": {
     "aria": "Índice de Desempeño en Seguridad",
@@ -5705,5 +5729,27 @@
   "siteMap": {
     "title": "Mapa del sitio",
     "subtitle": "Inteligencia operativa"
+  },
+  "inbox": {
+    "page": {
+      "action_not_recorded": "El Inbox no registra esta acción. Te llevamos a la pantalla donde sí se registra; la obligación sigue pendiente hasta que la completes allí."
+    }
+  },
+  "sitebook": {
+    "corrected_by": "Corregida por: {{folios}}",
+    "new_form": {
+      "corrects_folio": "Corregir entrada firmada (opcional)",
+      "no_correction": "Nueva entrada independiente",
+      "correction_reason": "Motivo de la corrección",
+      "correction_reason_placeholder": "Mínimo 20 caracteres. Explica qué se corrige del folio original."
+    }
+  },
+  "lessons": {
+    "card": {
+      "adopt": "Aplicar en proyecto",
+      "adopting": "Aplicando…",
+      "adopted": "Aplicada",
+      "adoptError": "No se pudo registrar la adopción. Reintenta."
+    }
   }
 }

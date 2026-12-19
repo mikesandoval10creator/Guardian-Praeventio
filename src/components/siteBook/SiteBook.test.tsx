@@ -66,20 +66,29 @@ describe('<SiteBookViewer />', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('muestra badge "corrects" si la entrada corrige otra', () => {
+  it('muestra badge "corrects" si la entrada corrige otra y "corrected_by" en la original', () => {
     render(
       <SiteBookViewer
         entries={[
+          entry({
+            folio: 'SB-2026-000001',
+            year: 2026,
+            sequenceNumber: 1,
+            status: 'signed',
+          }),
           entry({
             folio: 'SB-2026-000002',
             year: 2026,
             sequenceNumber: 2,
             correctsEntryFolio: 'SB-2026-000001',
+            correctionReason: 'Se corrigió el número de trabajadores presentes en faena.',
           }),
         ]}
       />,
     );
-    expect(screen.getByText(/Corrige/i)).toBeInTheDocument();
+    expect(screen.getByTestId('sitebook-corrects-SB-2026-000002')).toHaveTextContent(/Corrige: SB-2026-000001/);
+    expect(screen.getByTestId('sitebook-corrects-SB-2026-000002')).toHaveTextContent(/número de trabajadores/);
+    expect(screen.getByTestId('sitebook-corrected-by-SB-2026-000001')).toHaveTextContent(/SB-2026-000002/);
   });
 });
 
@@ -147,5 +156,48 @@ describe('<NewEntryForm />', () => {
     );
     fireEvent.click(screen.getByTestId('sitebook-cancel'));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('permite seleccionar entrada firmada y enviar corrección con motivo >= 20 chars', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <NewEntryForm
+        projectId="p1"
+        recordedByUid="u1"
+        recordedByRole="supervisor"
+        signedEntries={[
+          entry({
+            folio: 'SB-2026-000010',
+            year: 2026,
+            sequenceNumber: 10,
+            status: 'signed',
+            description: 'Entrada firmada original con dato errado.',
+          }),
+        ]}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    await user.selectOptions(screen.getByTestId('sitebook-corrects-folio'), 'SB-2026-000010');
+    await user.type(
+      screen.getByTestId('sitebook-description'),
+      'Corrección formal de la inspección realizada en terreno.',
+    );
+    // Submit sigue deshabilitado sin motivo >= 20 chars
+    expect(screen.getByTestId('sitebook-submit')).toBeDisabled();
+
+    await user.type(
+      screen.getByTestId('sitebook-correction-reason'),
+      'Se rectifica cantidad de asistentes registrada originalmente.',
+    );
+    expect(screen.getByTestId('sitebook-submit')).not.toBeDisabled();
+
+    fireEvent.submit(screen.getByTestId('sitebook-new-entry-form'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.correctsEntryFolio).toBe('SB-2026-000010');
+    expect(payload.correctionReason).toContain('Se rectifica cantidad');
+    expect(payload.kind).toBe('observation');
   });
 });

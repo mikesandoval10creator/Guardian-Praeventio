@@ -58,4 +58,24 @@ describe('LessonsAdapter', () => {
     const top = await a.listTopAdopted(2);
     expect(top[0].id).toBe('high');
   });
+
+  it('recordAdoption is idempotent per adoptionKey and updates top ranking', async () => {
+    const db = createFakeFirestore();
+    const a = new LessonsAdapter(db, 't1');
+    await a.save(lesson({ id: 'l1', adoptionCount: 0 }));
+    await a.save(lesson({ id: 'l2', adoptionCount: 1 }));
+
+    const r1 = await a.recordAdoption('l1', 'proj1_u1', { projectId: 'proj1', adoptedByUid: 'u1' });
+    expect(r1?.alreadyAdopted).toBe(false);
+    expect(r1?.lesson.adoptionCount).toBe(1);
+
+    const dup = await a.recordAdoption('l1', 'proj1_u1', { projectId: 'proj1', adoptedByUid: 'u1' });
+    expect(dup?.alreadyAdopted).toBe(true);
+    expect(dup?.lesson.adoptionCount).toBe(1);
+
+    await a.recordAdoption('l1', 'proj1_u2', { projectId: 'proj1', adoptedByUid: 'u2' });
+    const top = await a.listTopAdopted(2);
+    expect(top[0].id).toBe('l1');
+    expect(top[0].adoptionCount).toBe(2);
+  });
 });

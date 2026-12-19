@@ -92,6 +92,7 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
     await assertSucceeds(
       setDoc(ref(db, 'exceptions', 'ex-1'), {
         approvedByUid: SUPERVISOR,
+        approvedByRole: 'supervisor',
         domain: 'training_gap',
         status: 'active',
         validUntil: '2026-12-31T00:00:00Z',
@@ -127,6 +128,7 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
     await assertFails(
       setDoc(ref(db, 'exceptions', 'ex-3'), {
         approvedByUid: NON_MEMBER,
+        approvedByRole: 'supervisor',
         domain: 'training_gap',
         status: 'active',
         validUntil: '2026-12-31T00:00:00Z',
@@ -138,6 +140,7 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
   it('owner can update an exception without changing approvedByUid', async () => {
     await seed('exceptions', 'ex-4', {
       approvedByUid: SUPERVISOR,
+        approvedByRole: 'supervisor',
       status: 'active',
     });
     const db = requireEnv()
@@ -145,8 +148,9 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
       .firestore();
     await assertSucceeds(
       setDoc(ref(db, 'exceptions', 'ex-4'), {
-        approvedByUid: SUPERVISOR, // unchanged
-        status: 'expired',         // changed — allowed
+        approvedByUid: SUPERVISOR,      // unchanged
+        approvedByRole: 'supervisor',  // unchanged — el rol queda inmutable
+        status: 'expired',             // changed — allowed
       }),
     );
   });
@@ -155,6 +159,7 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
   it('member CANNOT change approvedByUid on update (immutable)', async () => {
     await seed('exceptions', 'ex-5', {
       approvedByUid: SUPERVISOR,
+        approvedByRole: 'supervisor',
       status: 'active',
     });
     const db = requireEnv()
@@ -172,6 +177,7 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
   it('admin can delete an exception', async () => {
     await seed('exceptions', 'ex-6', {
       approvedByUid: SUPERVISOR,
+        approvedByRole: 'supervisor',
       status: 'active',
     });
     const adminDb = requireEnv()
@@ -186,6 +192,7 @@ describe('exceptions — approvedByUid anti-spoof (V2)', () => {
   it('worker CANNOT delete an exception (only admin/supervisor can)', async () => {
     await seed('exceptions', 'ex-7', {
       approvedByUid: SUPERVISOR,
+        approvedByRole: 'supervisor',
       status: 'active',
     });
     const memberDb = requireEnv()

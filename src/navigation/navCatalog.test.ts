@@ -69,6 +69,33 @@ describe('buildNavCatalog — fuente única de 10 bloques', () => {
     }
   });
 
+  it('no hay rutas duplicadas en todo el catálogo', () => {
+    const cat = buildNavCatalog(tStub, ORO, true);
+    const allPaths = cat.flatMap((b) => b.items.map((i) => i.path));
+    expect(new Set(allPaths).size, 'el catálogo tiene rutas duplicadas entre bloques').toBe(allPaths.length);
+  });
+
+  it('expone los módulos de dominio cableados bajo sus bloques funcionales (sin gating indebido)', () => {
+    const cat: NavBlock[] = buildNavCatalog(tStub, FREE, false);
+    const byBlock = new Map(cat.map((b) => [b.id, b.items.map((i) => i.path)]));
+
+    const expected: Record<string, string[]> = {
+      operations: ['/visitors', '/critical-roles', '/deduplication'],
+      health: ['/ceal-sm', '/ceal-sm/responder', '/return-to-work'],
+      compliance: ['/retaliation-protection', '/privacy-shield'],
+      emergencies: ['/hazmat-inventory', '/contingency-simulation'],
+      knowledge: ['/skill-gap'],
+      administration: ['/import-data', '/accessibility', '/pricing-simulator'],
+    };
+
+    for (const [blockId, paths] of Object.entries(expected)) {
+      const blockPaths = byBlock.get(blockId) ?? [];
+      for (const p of paths) {
+        expect(blockPaths, `falta '${p}' en el bloque '${blockId}'`).toContain(p);
+      }
+    }
+  });
+
   it('carrusel (moduleGroups): cada path del carousel existe en el catálogo', () => {
     // La fuente única de verdad es el catálogo; el carousel deriva de él.
     // Este test falla si se agrega un path al carousel sin añadirlo al catálogo.

@@ -59,6 +59,7 @@ import { SOSButton } from '../emergency/SOSButton';
 import { EmergencyAutoBridge } from '../emergency/EmergencyAutoBridge';
 import { AlertSchedulerMount, type SchedulerWindow } from '../predictive/AlertSchedulerMount';
 import { ReconciliationDrainSlot } from '../slm/ReconciliationDrainSlot';
+import { GlobalToastContainer } from '../shared/ToastContainer';
 import { useProject } from '../../contexts/ProjectContext';
 import { collection, onSnapshot, query, where, limit } from 'firebase/firestore';
 import { db as firestoreDb } from '../../services/firebase';
@@ -398,7 +399,7 @@ export function RootLayout() {
         tabIndex={-1}
         role="main"
         aria-label="Contenido principal"
-        className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar w-full px-2 sm:px-4 py-2 pb-2 flex flex-col lg:ml-[300px] lg:w-[calc(100%-300px)] focus:outline-none"
+        className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar w-full px-2 sm:px-4 py-2 pb-32 sm:pb-2 flex flex-col lg:ml-[300px] lg:w-[calc(100%-300px)] focus:outline-none"
       >
         <AnimatePresence mode="wait">
           <motion.div
@@ -446,6 +447,7 @@ export function RootLayout() {
           Zettelkasten when connectivity returns; surfaces each pass via a
           toast. Installs nothing until a project is selected. */}
       <ReconciliationDrainSlot />
+      <GlobalToastContainer />
     </div>
   );
 }

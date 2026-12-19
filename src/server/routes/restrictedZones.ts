@@ -57,6 +57,11 @@ import {
   type ZoneEntryCheckInput,
   type ZoneEntryResult,
 } from '../../services/zones/restrictedZonesEngine.js';
+import {
+  WorkPermitAdapter,
+  type WorkPermitFirestoreDb,
+} from '../../services/workPermits/workPermitFirestoreAdapter.js';
+import { deriveStatus } from '../../services/workPermits/workPermitEngine.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
 
@@ -400,34 +405,80 @@ router.post(
       return res.status(400).json({ error: 'project_missing_tenant' });
     }
 
-    // Server-side re-evaluation (if both snapshots provided).
-    let serverEvaluation: ZoneEntryResult | null = null;
-    if (body.zoneSnapshot && body.workerSnapshot) {
-      try {
-        serverEvaluation = checkZoneEntry({
-          workerUid: body.workerUid,
-          workerEppLabels: body.workerSnapshot.workerEppLabels,
-          workerTrainings: body.workerSnapshot.workerTrainings,
-          workerActivePermitKinds: body.workerSnapshot.workerActivePermitKinds,
-          zone: body.zoneSnapshot,
-          now: new Date(),
+    // Canonical server-side evaluation (P106-02):
+    // 1. Read canonical zone from zonesCollection(tenantId, body.projectId).doc(body.zoneId)
+    //    and IGNORE any client-supplied zoneSnapshot configuration.
+    // 2. Verify active work permits owned by body.workerUid server-side.
+    // 3. Keep worker EPP/training self-attestation labeled as declaration.
+    // 4. If canonical zone is unavailable or snapshot ID mismatches, record
+    //    unknown/unverified (allowed=false) without blocking physical entry —
+    //    NEVER silently trust client allowed=true.
+    let finalEvaluation: ZoneEntryResult = {
+      allowed: false,
+      missing: ['Zona canónica no disponible en el proyecto'],
+      warnings: ['Registro marcado como unknown/unverified (fuente canónica no disponible)'],
+    };
+    let permitVerification: 'server_verified' | 'unverified_client_snapshot' =
+      'unverified_client_snapshot';
+    let evaluationSource: 'server_canonical' | 'unknown_unverified' = 'unknown_unverified';
+    let verified = false;
+    const zoneSnapshotMismatch = Boolean(
+      body.zoneSnapshot && body.zoneSnapshot.id !== body.zoneId,
+    );
+    const workerDeclarationSource: 'self_attestation' | 'omitted' = body.workerSnapshot
+      ? 'self_attestation'
+      : 'omitted';
+
+    try {
+      const zoneSnap = await zonesCollection(tenantId, body.projectId).doc(body.zoneId).get();
+      if (zoneSnap.exists && !zoneSnapshotMismatch) {
+        const canonicalZone = zoneSnap.data() as RestrictedZone;
+        const evalNow = new Date();
+        const permitAdapter = new WorkPermitAdapter({
+          db: getFirestore() as unknown as WorkPermitFirestoreDb,
+          tenantId,
+          projectId: body.projectId,
         });
-      } catch (recheckErr) {
-        logger.warn?.('restrictedZones.entry.recheck_failed', recheckErr);
-        // Soft-fail: continue with client evaluation only.
+        const ownActivePermits = (
+          await permitAdapter.listForWorker(body.workerUid, 'active')
+        ).filter(
+          (p) => p.workerUid === body.workerUid && deriveStatus(p, evalNow) === 'active',
+        );
+        const verifiedActivePermitKinds = Array.from(
+          new Set(ownActivePermits.map((p) => p.kind as string)),
+        );
+        permitVerification = 'server_verified';
+        finalEvaluation = checkZoneEntry({
+          workerUid: body.workerUid,
+          workerEppLabels: body.workerSnapshot?.workerEppLabels ?? [],
+          workerTrainings: body.workerSnapshot?.workerTrainings ?? [],
+          workerActivePermitKinds: verifiedActivePermitKinds,
+          zone: canonicalZone,
+          now: evalNow,
+        });
+        evaluationSource = 'server_canonical';
+        verified = true;
+      } else if (zoneSnapshotMismatch) {
+        finalEvaluation = {
+          allowed: false,
+          missing: ['Inconsistencia de zona (snapshot ID no coincide con zoneId)'],
+          warnings: ['Registro marcado como unknown/unverified por snapshot ID mismatch'],
+        };
       }
+    } catch (recheckErr) {
+      logger.warn?.('restrictedZones.entry.recheck_failed', recheckErr);
+      // Soft-fail: record unknown_unverified (allowed=false), never client allowed=true, never block physical entry.
     }
 
     const eventId = newEventId();
     const now = FieldValue.serverTimestamp();
-
-    const finalEvaluation = serverEvaluation ?? body.evaluation;
 
     try {
       const ref = entryEventsCollection(tenantId, body.projectId).doc(eventId);
       await ref.set({
         id: eventId,
         zoneId: body.zoneId,
+        projectId: body.projectId,
         workerUid: body.workerUid,
         // Founder directive: persist regardless of allowed flag. The event
         // is the SOURCE OF TRUTH for "this worker indicated they were
@@ -436,6 +487,11 @@ router.post(
         allowed: finalEvaluation.allowed,
         missing: finalEvaluation.missing,
         warnings: finalEvaluation.warnings,
+        verified,
+        evaluationSource,
+        permitVerification,
+        workerDeclarationSource,
+        zoneSnapshotMismatch,
         clientEvaluation: body.evaluation,
         acknowledgedAt: body.acknowledgedAt ?? null,
         notes: body.notes ?? null,
@@ -452,6 +508,8 @@ router.post(
             eventId,
             zoneId: body.zoneId,
             allowed: finalEvaluation.allowed,
+            verified,
+            evaluationSource,
             missingCount: finalEvaluation.missing.length,
             warningsCount: finalEvaluation.warnings.length,
           },
@@ -470,6 +528,10 @@ router.post(
         success: true,
         eventId,
         evaluation: finalEvaluation,
+        verified,
+        evaluationSource,
+        permitVerification,
+        workerDeclarationSource,
         // Even on `allowed: false`, we return 200 — directiva no-bloqueo.
         recorded: true,
       });

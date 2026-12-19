@@ -448,6 +448,8 @@ router.get('/wisdom-capsule/today', verifyAuth, async (req, res) => {
  * the same uid acking the same capsule twice yields exactly one XP
  * award (we use `arrayUnion` + a transaction guard).
  */
+const WISDOM_CAPSULE_XP = 5;
+
 router.post('/wisdom-capsule/ack', verifyAuth, async (req, res) => {
   const uid = req.user!.uid;
   const { projectId, date } = req.body ?? {};
@@ -457,33 +459,93 @@ router.post('/wisdom-capsule/ack', verifyAuth, async (req, res) => {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
   }
+  const now = new Date();
+  const maxAllowedDate = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
+  if (date > maxAllowedDate) {
+    return res.status(400).json({ error: 'date_in_future' });
+  }
   try {
     const db = getFirestore();
     await assertProjectMember(uid, projectId, db);
     const ref = db.collection('wisdom_capsules').doc(`${projectId}_${date}`);
-    let awarded = false;
-    await db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      const data = (snap.exists ? snap.data() : {}) as { ackedBy?: string[] };
-      const acks = Array.isArray(data.ackedBy) ? data.ackedBy : [];
-      if (acks.includes(uid)) {
-        awarded = false;
-        return;
+    const userStatsRef = db.collection('user_stats').doc(uid);
+    const ledgerRef = db
+      .collection('gamification_history')
+      .doc(`wisdom_capsule_${projectId}_${date}_${uid}`);
+
+    type AckOutcome = 'not_found' | 'expired' | 'awarded' | 'already_acked';
+    const { outcome, xpAwarded } = await db.runTransaction<{
+      outcome: AckOutcome;
+      xpAwarded: number;
+    }>(async (tx) => {
+      const [snap, userStatsSnap, ledgerSnap] = await Promise.all([
+        tx.get(ref),
+        tx.get(userStatsRef),
+        tx.get(ledgerRef),
+      ]);
+      if (!snap.exists) {
+        return { outcome: 'not_found', xpAwarded: 0 };
       }
+      const data = snap.data() as {
+        ackedBy?: string[];
+        expiresAt?: string;
+      };
+      if (typeof data.expiresAt === 'string' && Date.parse(data.expiresAt) < now.getTime()) {
+        return { outcome: 'expired', xpAwarded: 0 };
+      }
+      const acks = Array.isArray(data.ackedBy) ? data.ackedBy : [];
+      if (acks.includes(uid) || ledgerSnap.exists) {
+        return { outcome: 'already_acked', xpAwarded: 0 };
+      }
+      const nowIso = now.toISOString();
       tx.set(
         ref,
         {
-          projectId,
-          date,
           ackedBy: [...acks, uid],
           updatedAt: FieldValue.serverTimestamp(),
         },
-        { merge: true }
+        { merge: true },
       );
-      awarded = true;
+      if (!userStatsSnap.exists) {
+        tx.set(userStatsRef, {
+          points: WISDOM_CAPSULE_XP,
+          medals: [],
+          lastLogin: nowIso,
+          loginStreak: 1,
+          completedChallenges: { wisdom_capsule_completed: nowIso },
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        tx.update(userStatsRef, {
+          points: FieldValue.increment(WISDOM_CAPSULE_XP),
+          'completedChallenges.wisdom_capsule_completed': nowIso,
+        });
+      }
+      tx.set(ledgerRef, {
+        uid,
+        projectId,
+        date,
+        amount: WISDOM_CAPSULE_XP,
+        reason: 'wisdom_capsule_completed',
+        timestamp: FieldValue.serverTimestamp(),
+      });
+      return { outcome: 'awarded', xpAwarded: WISDOM_CAPSULE_XP };
     });
-    await auditServerEvent(req, 'wisdomCapsule.ack', 'wisdomCapsule', { projectId, date, awarded }, { projectId });
-    return res.json({ success: true, xpAwarded: awarded ? 5 : 0, reason: 'wisdom_capsule_completed' });
+
+    if (outcome === 'not_found') {
+      return res.status(404).json({ error: 'capsule_not_found' });
+    }
+    if (outcome === 'expired') {
+      return res.status(409).json({ error: 'capsule_expired' });
+    }
+    await auditServerEvent(
+      req,
+      'wisdomCapsule.ack',
+      'wisdomCapsule',
+      { projectId, date, awarded: outcome === 'awarded', xpAwarded },
+      { projectId },
+    );
+    return res.json({ success: true, xpAwarded, reason: 'wisdom_capsule_completed' });
   } catch (err: any) {
     if (err instanceof ProjectMembershipError) {
       return res.status(err.httpStatus).json({ error: 'forbidden' });

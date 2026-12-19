@@ -27,6 +27,7 @@ export function PrivacyPolicy() {
     year: 'numeric',
     month: 'long',
     day: 'numeric',
+    timeZone: 'UTC',
   });
 
   return (
