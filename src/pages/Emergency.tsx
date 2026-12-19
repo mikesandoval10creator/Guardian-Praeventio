@@ -625,14 +625,18 @@ export function Emergency() {
               <Phone className="w-5 h-5 text-emerald-500" />
               {t('emergency_page.btn.emergency_contacts')}
             </h3>
-            <EmergencyAuthorityCallPanel
-              regionCode={selectedProject?.country}
-              coords={
-                selectedProject?.coordinates
-                  ? { lat: selectedProject.coordinates.lat, lng: selectedProject.coordinates.lng }
-                  : undefined
-              }
-            />
+            {/* Keep the modal container anchor for Playwright E2E compatibility while
+                delegating actual tel: links to the geo-aware EmergencyAuthorityCallPanel. */}
+            <div data-testid="emergency-contacts-list">
+              <EmergencyAuthorityCallPanel
+                regionCode={selectedProject?.country}
+                coords={
+                  selectedProject?.coordinates
+                    ? { lat: selectedProject.coordinates.lat, lng: selectedProject.coordinates.lng }
+                    : undefined
+                }
+              />
+            </div>
             <button onClick={() => setIsContactsOpen(false)} className="mt-6 w-full bg-elevated hover:bg-zinc-200 dark:hover:bg-zinc-700 text-primary-token px-4 py-2 rounded-xl font-bold text-sm">
               {t('common.close')}
             </button>

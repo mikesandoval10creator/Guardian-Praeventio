@@ -352,14 +352,15 @@ describe('Emergency — P1 life-safety fixes', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Contactos de Emergencia/i }));
 
+    const wrapper = screen.getByTestId('emergency-contacts-list');
     const panel = screen.getByTestId('emergency-authority-panel');
     expect(panel).toBeInTheDocument();
+    expect(wrapper.contains(panel)).toBe(true);
     // Project country is AR → Argentina numbers (107 / 100 / 101), not hardcoded CL list.
     expect(panel.textContent).toMatch(/Argentina/i);
     expect(panel.querySelector('a[href="tel:107"]')).not.toBeNull();
 
     // Old hardcoded Chilean contacts must not be rendered.
-    expect(screen.queryByTestId('emergency-contacts-list')).not.toBeInTheDocument();
     expect(screen.queryByText(/ONEMI/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/CITUC/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/600 600 2247/i)).not.toBeInTheDocument();
