@@ -807,6 +807,17 @@ describe('POST /:projectId/horometro/maintenance-task/:taskId/complete', () => {
     H.onMaintenanceCompleted.mockResolvedValueOnce(FLOW_OK);
 
     const hash = 'a'.repeat(64);
+    // The hash must be a server-issued WebAuthn assertion digest for this uid
+    // (see curriculum.consumeAssertionSignatureHash). Seed the issued digest.
+    H.db!._seed(`webauthn_assertion_digests/${hash}`, {
+      uid: 'uid-1',
+      challengeId: 'ch-1',
+      credentialId: 'cred-1',
+      purpose: 'webauthn_verify',
+      issuedAt: Date.now(),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      consumed: false,
+    });
     const res = await request(buildApp())
       .post(url())
       .set('x-test-uid', 'uid-1')
@@ -817,6 +828,8 @@ describe('POST /:projectId/horometro/maintenance-task/:taskId/complete', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.task.completion.biometricSignatureHash).toBe(hash);
+    expect(res.body.signatureVerified).toBe(true);
+    expect(H.db!._dump()[`webauthn_assertion_digests/${hash}`]).toMatchObject({ consumed: true });
   });
 
   it('400 — rejects a fabricated non-hash biometricSignatureHash', async () => {
