@@ -21,6 +21,7 @@ import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import { logger } from '../utils/logger';
+import { humanErrorMessage } from '../lib/humanError';
 import { useToast } from '../hooks/useToast';
 import { ToastContainer } from '../components/shared/ToastContainer';
 import { Tooltip } from '../components/shared/Tooltip';
@@ -416,7 +417,7 @@ export function EmergencyGenerator() {
         status: 'failed',
         queued: false,
         failureKind: 'unknown',
-        error: error instanceof Error ? error.message : 'unknown_error',
+        error: humanErrorMessage(error),
       });
     } finally {
       setIsActivating(false);
@@ -731,7 +732,7 @@ export function EmergencyGenerator() {
               role="alert"
               className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 text-sm text-rose-300"
             >
-              {brigadaError}
+              {humanErrorMessage(brigadaError)}
             </div>
           )}
 
