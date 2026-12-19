@@ -1,16 +1,10 @@
-// Praeventio Guard — MFA TOTP real (RFC 6238).
+// Praeventio Guard — MFA TOTP real (RFC 6238), server-authoritative.
 //
-// Antes esta página era `setTimeout(1.5s)` simulando enrollment con
-// "QR Simulado" y recovery codes hardcoded. AHORA implementa TOTP
-// completo:
-//
-//   - generateSecret() RFC 6238 (20 bytes HMAC-SHA1, @noble/hashes)
-//   - QR code real con otpauth:// URI compatible con Google
-//     Authenticator, Authy, 1Password, Microsoft Authenticator
-//   - Verificación del primer código con clock drift ±30s
-//   - 10 recovery codes single-use (SHA-256 hashed, NO plaintext en storage)
-//   - Persistencia local cifrada via encryptedKvStore (KEK device-bound)
-//   - Disable requiere código válido (anti-takeover si la sesión es robada)
+// Ticket 39baa66d-73fe-819d-b184-c20e9a45cfbb: el enrolamiento, la verificación
+// y la desactivación ahora ocurren contra el servidor (`/api/account/mfa/*`),
+// donde el secret TOTP se cifra con KMS envelope (`mfa_enrollments/{uid}`) y se
+// estampan los custom claims `mfaEnrolled` / `mfaAt` que `verifyAuth` exige.
+// Ya no usa `encryptedKvStore` local como fuente de verdad.
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,34 +21,9 @@ import {
 } from 'lucide-react';
 import { QRCodeCanvas } from 'qrcode.react';
 import { Card, Button } from '../components/shared/Card';
-import {
-  startEnrollment,
-  confirmEnrollment,
-  useRecoveryCode,
-  countAvailableRecoveryCodes,
-  disableEnrollment,
-  TotpEnrollmentError,
-  type TotpEnrollmentDraft,
-  type TotpEnrolledRecord,
-} from '../services/auth/totpEnrollment';
-import {
-  getEncrypted,
-  setEncrypted,
-  deleteEncrypted,
-} from '../services/security/encryptedKvStore';
 import { useFirebase } from '../contexts/FirebaseContext';
+import { apiAuthHeader } from '../lib/apiAuth';
 import { humanErrorMessage } from '../lib/humanError';
-
-
-// Pre-2026-07 this was a single fixed key shared by every account on the
-// device, so the next user to log in inherited the previous user's enrollment.
-// The record is now stored per uid, and the userUid inside the record is
-// checked against the authenticated user before it is trusted.
-const MFA_STORAGE_KEY_LEGACY = 'mfa:totp:record:v1';
-
-function mfaStorageKey(uid: string): string {
-  return `${MFA_STORAGE_KEY_LEGACY}:${uid}`;
-}
 
 type ViewState =
   | 'loading'
@@ -63,56 +32,74 @@ type ViewState =
   | 'enrolled'
   | 'disabling';
 
+interface ServerMfaDraft {
+  provisioningUri: string;
+  secretBase32: string;
+  recoveryCodesPlaintext: string[];
+  expiresAtIso: string;
+}
+
+interface ServerMfaRecord {
+  enrolledAtIso: string;
+  recoveryCodesRemaining: number;
+  recoveryCodesTotal: number;
+}
+
 export function SecurityShield() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const [view, setView] = useState<ViewState>('loading');
-  const [draft, setDraft] = useState<TotpEnrollmentDraft | null>(null);
-  const [record, setRecord] = useState<TotpEnrolledRecord | null>(null);
+  const [draft, setDraft] = useState<ServerMfaDraft | null>(null);
+  const [record, setRecord] = useState<ServerMfaRecord | null>(null);
   const [verifyInput, setVerifyInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [showRecoveryCodes, setShowRecoveryCodes] = useState(false);
 
-  // Carga el record persistido del usuario autenticado. Depende de `user`:
-  // on a shared device the component can outlive a sign-out/sign-in, and a
-  // mount-only effect would keep showing the previous account's enrollment.
+  // Hydrate server-authoritative enrollment status on mount / user switch.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // A legacy unscoped record belongs to whoever enrolled last on this
-      // device. It can't be attributed to anyone safely, so it is destroyed
-      // rather than migrated — adopting an MFA secret we can't tie to the
-      // current user is the very bug this replaces.
-      try {
-        await deleteEncrypted(MFA_STORAGE_KEY_LEGACY);
-      } catch {
-        /* best-effort purge — never block the page on it */
-      }
       if (!user) {
-        if (!cancelled) setView('not-enrolled');
-        return;
-      }
-      try {
-        const stored = (await getEncrypted(mfaStorageKey(user.uid))) as
-          | TotpEnrolledRecord
-          | null;
-        if (cancelled) return;
-        // Defense in depth: the uid inside the record is the authority, not
-        // the key it was found under.
-        if (
-          stored &&
-          stored.status === 'enrolled' &&
-          stored.userUid === user.uid
-        ) {
-          setRecord(stored);
-          setView('enrolled');
-        } else {
+        if (!cancelled) {
           setRecord(null);
           setView('not-enrolled');
         }
+        return;
+      }
+      try {
+        const authHeader = await apiAuthHeader();
+        const res = await fetch('/api/account/mfa/status', {
+          method: 'GET',
+          headers: {
+            ...(authHeader ? { Authorization: authHeader } : {}),
+          },
+        });
+        if (cancelled) return;
+        if (res.ok) {
+          const data = (await res.json()) as {
+            enrolled?: boolean;
+            enrolledAtIso?: string | null;
+            recoveryCodesRemaining?: number;
+            recoveryCodesTotal?: number;
+          };
+          if (data.enrolled === true) {
+            setRecord({
+              enrolledAtIso: data.enrolledAtIso ?? new Date().toISOString(),
+              recoveryCodesRemaining: data.recoveryCodesRemaining ?? 0,
+              recoveryCodesTotal: data.recoveryCodesTotal ?? 0,
+            });
+            setView('enrolled');
+            return;
+          }
+        }
+        setRecord(null);
+        setView('not-enrolled');
       } catch {
-        if (!cancelled) setView('not-enrolled');
+        if (!cancelled) {
+          setRecord(null);
+          setView('not-enrolled');
+        }
       }
     })();
     return () => {
@@ -120,7 +107,7 @@ export function SecurityShield() {
     };
   }, [user]);
 
-  const handleStartEnrollment = useCallback(() => {
+  const handleStartEnrollment = useCallback(async () => {
     setError(null);
     setSuccess(null);
     if (!user) {
@@ -129,22 +116,73 @@ export function SecurityShield() {
       );
       return;
     }
-    const newDraft = startEnrollment({
-      userUid: user.uid,
-      accountName: user.email ?? user.uid,
-      issuer: 'Praeventio',
-    });
-    setDraft(newDraft);
-    setView('enrolling-show-qr');
+    try {
+      const authHeader = await apiAuthHeader();
+      const res = await fetch('/api/account/mfa/enroll/start', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
+        body: JSON.stringify({}),
+      });
+      const body = (await res.json().catch(() => ({}))) as Partial<ServerMfaDraft> & {
+        error?: string;
+      };
+      if (!res.ok || !body.provisioningUri || !body.secretBase32) {
+        setError(humanErrorMessage(body.error ?? 'mfa_enroll_start_failed'));
+        return;
+      }
+      setDraft({
+        provisioningUri: body.provisioningUri,
+        secretBase32: body.secretBase32,
+        recoveryCodesPlaintext: Array.isArray(body.recoveryCodesPlaintext)
+          ? body.recoveryCodesPlaintext
+          : [],
+        expiresAtIso: body.expiresAtIso ?? new Date().toISOString(),
+      });
+      setView('enrolling-show-qr');
+    } catch (err) {
+      setError(humanErrorMessage(err));
+    }
   }, [user, t]);
 
   const handleConfirmCode = useCallback(async () => {
     setError(null);
     if (!draft || !user) return;
     try {
-      const newRecord = confirmEnrollment({ draft, userCode: verifyInput });
-      await setEncrypted(mfaStorageKey(user.uid), newRecord);
-      setRecord(newRecord);
+      const authHeader = await apiAuthHeader();
+      const res = await fetch('/api/account/mfa/enroll/confirm', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
+        body: JSON.stringify({ code: verifyInput.trim() }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        enrolledAtIso?: string;
+        recoveryCodesRemaining?: number;
+        recoveryCodesTotal?: number;
+        error?: string;
+      };
+      if (!res.ok || body.ok !== true) {
+        setError(humanErrorMessage(body.error ?? 'mfa_invalid_code'));
+        return;
+      }
+
+      // Refresh ID token immediately so the new `mfaEnrolled` + `mfaAt` claims
+      // are active on subsequent API requests.
+      if (typeof (user as { getIdToken?: (force?: boolean) => Promise<string> }).getIdToken === 'function') {
+        await (user as { getIdToken: (force?: boolean) => Promise<string> }).getIdToken(true);
+      }
+
+      setRecord({
+        enrolledAtIso: body.enrolledAtIso ?? new Date().toISOString(),
+        recoveryCodesRemaining: body.recoveryCodesRemaining ?? draft.recoveryCodesPlaintext.length,
+        recoveryCodesTotal: body.recoveryCodesTotal ?? draft.recoveryCodesPlaintext.length,
+      });
       setView('enrolled');
       setSuccess(
         t(
@@ -155,11 +193,7 @@ export function SecurityShield() {
       setVerifyInput('');
       setShowRecoveryCodes(true);
     } catch (err) {
-      if (err instanceof TotpEnrollmentError) {
-        setError(humanErrorMessage(err.message));
-      } else {
-        setError(humanErrorMessage(err instanceof Error ? err.message : String(err)));
-      }
+      setError(humanErrorMessage(err));
     }
   }, [draft, verifyInput, t, user]);
 
@@ -173,22 +207,36 @@ export function SecurityShield() {
   const handleConfirmDisable = useCallback(async () => {
     setError(null);
     if (!record || !user) return;
-    const ok = disableEnrollment({ record, userCode: verifyInput });
-    if (!ok) {
-      setError(
-        t(
-          'mfa.errorDisableInvalid',
-          'Código inválido — MFA NO se ha desactivado.',
-        ) as string,
-      );
-      return;
+    try {
+      const authHeader = await apiAuthHeader();
+      const res = await fetch('/api/account/mfa/disable', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authHeader ? { Authorization: authHeader } : {}),
+        },
+        body: JSON.stringify({ code: verifyInput.trim() }),
+      });
+      if (!res.ok) {
+        setError(
+          t(
+            'mfa.errorDisableInvalid',
+            'Código inválido — MFA NO se ha desactivado.',
+          ) as string,
+        );
+        return;
+      }
+      if (typeof (user as { getIdToken?: (force?: boolean) => Promise<string> }).getIdToken === 'function') {
+        await (user as { getIdToken: (force?: boolean) => Promise<string> }).getIdToken(true);
+      }
+      setRecord(null);
+      setDraft(null);
+      setView('not-enrolled');
+      setSuccess(t('mfa.successDisabled', 'MFA desactivada.') as string);
+      setVerifyInput('');
+    } catch (err) {
+      setError(humanErrorMessage(err));
     }
-    await deleteEncrypted(mfaStorageKey(user.uid));
-    setRecord(null);
-    setDraft(null);
-    setView('not-enrolled');
-    setSuccess(t('mfa.successDisabled', 'MFA desactivada.') as string);
-    setVerifyInput('');
   }, [record, verifyInput, t, user]);
 
   const handleCancelEnrollment = useCallback(() => {
@@ -369,7 +417,7 @@ export function SecurityShield() {
                   data-testid="mfa-secret-display"
                   className="text-xs font-mono text-secondary flex-1 break-all"
                 >
-                  {draft.secretBase32.match(/.{1,4}/g)!.join(' ')}
+                  {(draft.secretBase32.match(/.{1,4}/g) ?? [draft.secretBase32]).join(' ')}
                 </code>
                 <button
                   type="button"
@@ -465,13 +513,13 @@ export function SecurityShield() {
                   :{' '}
                   <span
                     className={
-                      countAvailableRecoveryCodes(record) <= 2
+                      record.recoveryCodesRemaining <= 2
                         ? 'text-rose-400 font-bold'
                         : 'text-emerald-400 font-bold'
                     }
                   >
-                    {countAvailableRecoveryCodes(record)}/
-                    {record.recoveryCodeHashes.length}
+                    {record.recoveryCodesRemaining}/
+                    {record.recoveryCodesTotal}
                   </span>
                 </p>
               </div>

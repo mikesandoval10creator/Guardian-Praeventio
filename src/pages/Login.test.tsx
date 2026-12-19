@@ -1,22 +1,33 @@
 // @vitest-environment jsdom
 //
-// SECURITY test for the login biometric STEP-UP path (F4).
-// Contract under test: a login biometric is only honored when the server
-// CRYPTOGRAPHICALLY verifies the WebAuthn assertion (useBiometricAuth
-// authenticate(_, 'login') → true). When the hook returns false (invalid /
-// replayed / unenrolled assertion, or unreachable /challenge), Login MUST
-// fail-closed: sign the session out and show an error, never proceed.
+// SECURITY test for the login biometric STEP-UP path (F4) and server-authoritative
+// TOTP MFA step (ticket 39baa66d-73fe-819d-b184-c20e9a45cfbb).
+// Contract under test:
+//   - A login biometric is only honored when the server CRYPTOGRAPHICALLY
+//     verifies the WebAuthn assertion (useBiometricAuth authenticate(_, 'login') → true).
+//   - When the user's ID token carries `mfaEnrolled: true` without a fresh `mfaAt`,
+//     Login MUST hold on the 6-digit TOTP step and fail-closed (`logOut()`) if
+//     `POST /api/account/mfa/verify` rejects.
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+
+type MockUser = {
+  uid: string;
+  email: string;
+  getIdToken?: (forceRefresh?: boolean) => Promise<string>;
+  getIdTokenResult?: () => Promise<{ claims: Record<string, unknown> }>;
+};
 
 const h = vi.hoisted(() => ({
   authenticate: vi.fn(),
   registerCredential: vi.fn(async () => ({ success: false })),
   isSupported: true,
-  currentUser: { uid: 'u1', email: 'a@b.cl' } as { uid: string; email: string } | null,
+  currentUser: { uid: 'u1', email: 'a@b.cl' } as MockUser | null,
   signInWithGoogle: vi.fn(async () => {}),
   logOut: vi.fn(async () => {}),
+  apiAuthHeader: vi.fn(async () => 'Bearer test-token'),
+  analyticsTrack: vi.fn(),
 }));
 
 vi.mock('../hooks/useBiometricAuth', () => ({
@@ -34,12 +45,15 @@ vi.mock('../services/firebase', () => ({
   auth: { get currentUser() { return h.currentUser; } },
   db: {},
 }));
+vi.mock('../lib/apiAuth', () => ({
+  apiAuthHeader: () => h.apiAuthHeader(),
+}));
 vi.mock('firebase/firestore', () => ({
   doc: vi.fn(() => ({})),
   getDoc: vi.fn(async () => ({ exists: () => true })),
 }));
 vi.mock('../services/analytics', () => ({
-  analytics: { track: vi.fn() },
+  analytics: { track: (...args: unknown[]) => h.analyticsTrack(...args) },
   userIdHash: vi.fn(async () => 'hash'),
 }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => true }));
@@ -66,6 +80,8 @@ beforeEach(() => {
   h.registerCredential.mockReset().mockResolvedValue({ success: false });
   h.signInWithGoogle.mockReset().mockResolvedValue(undefined);
   h.logOut.mockReset().mockResolvedValue(undefined);
+  h.apiAuthHeader.mockReset().mockResolvedValue('Bearer test-token');
+  h.analyticsTrack.mockReset();
   h.isSupported = true;
   h.currentUser = { uid: 'u1', email: 'a@b.cl' };
   try { window.localStorage.setItem('praeventio_webauthn_enrolled', '1'); } catch { /* */ }
@@ -73,6 +89,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   try { window.localStorage.clear(); } catch { /* */ }
 });
 
@@ -106,5 +123,90 @@ describe('Login biometric step-up — fail-closed (F4)', () => {
     try { window.localStorage.removeItem('praeventio_webauthn_enrolled'); } catch { /* */ }
     render(<Login />);
     expect(screen.queryByLabelText('Usar Biometría (Face ID / Huella)')).toBeNull();
+  });
+});
+
+describe('Login server-authoritative TOTP MFA step', () => {
+  it('prompts for 6-digit TOTP code when mfaEnrolled=true without mfaAt, and calls logOut() on failed verify', async () => {
+    try { window.localStorage.removeItem('praeventio_webauthn_enrolled'); } catch { /* */ }
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({ error: 'mfa_invalid_code' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    h.currentUser = {
+      uid: 'u-mfa',
+      email: 'mfa@b.cl',
+      getIdToken: vi.fn(async () => 'refreshed-tok'),
+      getIdTokenResult: vi.fn(async () => ({
+        claims: { mfaEnrolled: true },
+      })),
+    };
+
+    render(<Login />);
+    fireEvent.click(screen.getByLabelText('Iniciar con Google'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-mfa-step')).toBeTruthy();
+    });
+    // Must not have completed login analytics before MFA verification.
+    expect(h.analyticsTrack).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('login-mfa-code-input'), {
+      target: { value: '123456' },
+    });
+    fireEvent.click(screen.getByTestId('login-mfa-submit'));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/account/mfa/verify',
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect(h.logOut).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByRole('alert')).toBeTruthy();
+  });
+
+  it('refreshes token and tracks mfa_used: true when TOTP verify succeeds', async () => {
+    try { window.localStorage.removeItem('praeventio_webauthn_enrolled'); } catch { /* */ }
+    const getIdToken = vi.fn(async () => 'refreshed-tok');
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, mfaAt: Date.now() }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    h.currentUser = {
+      uid: 'u-mfa',
+      email: 'mfa@b.cl',
+      getIdToken,
+      getIdTokenResult: vi.fn(async () => ({
+        claims: { mfaEnrolled: true },
+      })),
+    };
+
+    render(<Login />);
+    fireEvent.click(screen.getByLabelText('Iniciar con Google'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('login-mfa-step')).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId('login-mfa-code-input'), {
+      target: { value: '654321' },
+    });
+    fireEvent.click(screen.getByTestId('login-mfa-submit'));
+
+    await waitFor(() => {
+      expect(getIdToken).toHaveBeenCalledWith(true);
+      expect(h.analyticsTrack).toHaveBeenCalledWith('auth.user.signed_in', {
+        provider: 'google',
+        mfa_used: true,
+      });
+    });
+    expect(h.logOut).not.toHaveBeenCalled();
   });
 });
