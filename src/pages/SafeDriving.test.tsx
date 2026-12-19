@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — D2 slice 2: SafeDriving incident report goes through the
-// audited server endpoint.
+// Praeventio Guard — D2 slice 2 + P0 [VIDA] dead emergency buttons fix:
+// SafeDriving incident report goes through the audited server endpoint,
+// and both emergency buttons ("Adjuntar Foto" + "Llamar a Central de Emergencias")
+// are wired to real actions.
 //
 // Pins that `<SafeDriving />`:
 //   1. POSTs the report to /api/sprint-k/:projectId/driving/incidents with
@@ -13,12 +15,16 @@
 //      (no silent drop).
 //   5. On network failure (offline en ruta): shows the offline es-CL banner
 //      and KEEPS the description.
+//   6. "Adjuntar Foto" triggers the hidden file input (`accept="image/*"`) and
+//      shows an honest local preview/filename when a photo is selected.
+//   7. "Llamar a Central de Emergencias" mounts the geo-aware
+//      `EmergencyAuthorityCallPanel` with the project's country numbers (>= 3 tel: links).
 //
 // Hermetic: maps, contexts and auth are mocked. Pattern mirrors
 // `OfflineInspection.test.tsx`.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { SafeDriving } from './SafeDriving';
 
 vi.mock('react-i18next', () => ({
@@ -44,7 +50,14 @@ vi.mock('@react-google-maps/api', () => ({
 }));
 vi.mock('../components/maps/mapConfig', () => ({ getMapLoaderConfig: () => ({}) }));
 vi.mock('../contexts/ProjectContext', () => ({
-  useProject: () => ({ selectedProject: { id: 'proj-1', name: 'Faena Norte' } }),
+  useProject: () => ({
+    selectedProject: {
+      id: 'proj-1',
+      name: 'Faena Norte',
+      country: 'CL',
+      coordinates: { lat: -33.4489, lng: -70.6693 },
+    },
+  }),
 }));
 vi.mock('../lib/apiAuth', () => ({ apiAuthHeader: vi.fn(async () => 'Bearer test-token') }));
 vi.mock('../utils/logger', () => ({
@@ -64,6 +77,10 @@ beforeEach(() => {
         fail({ code: 1, message: 'denied' } as GeolocationPositionError),
     },
   });
+});
+
+afterEach(() => {
+  cleanup();
 });
 
 async function fillAndSubmit() {
@@ -133,5 +150,55 @@ describe('SafeDriving — incident report via audited endpoint', () => {
     expect(
       (screen.getByPlaceholderText('Describa brevemente la situación...') as HTMLTextAreaElement).value,
     ).toBe('Volcamiento parcial en curva km 12');
+  });
+});
+
+describe('SafeDriving — P0 emergency buttons wired', () => {
+  it('Adjuntar Foto triggers hidden file input and renders local preview without crashing', () => {
+    const createObjUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-photo');
+    const revokeObjUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    try {
+      render(<SafeDriving />);
+      fireEvent.click(screen.getByText('Reportar Incidente'));
+
+      const fileInput = screen.getByTestId('safe-driving-photo-input') as HTMLInputElement;
+      expect(fileInput.type).toBe('file');
+      expect(fileInput.accept).toBe('image/*');
+
+      const clickSpy = vi.spyOn(fileInput, 'click');
+      fireEvent.click(screen.getByRole('button', { name: /Adjuntar Foto/i }));
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+
+      const file = new File(['fake-image-bytes'], 'choque-km12.jpg', { type: 'image/jpeg' });
+      fireEvent.change(fileInput, { target: { files: [file] } });
+
+      const preview = screen.getByTestId('safe-driving-photo-preview');
+      expect(preview).toBeTruthy();
+      expect(preview.textContent).toContain('choque-km12.jpg');
+
+      // Removing the photo clears the preview cleanly.
+      fireEvent.click(screen.getByRole('button', { name: /Quitar/i }));
+      expect(screen.queryByTestId('safe-driving-photo-preview')).toBeNull();
+    } finally {
+      createObjUrl.mockRestore();
+      revokeObjUrl.mockRestore();
+    }
+  });
+
+  it('Llamar a Central de Emergencias mounts geo-aware EmergencyAuthorityCallPanel with >= 3 tel: links', () => {
+    render(<SafeDriving />);
+    fireEvent.click(screen.getByText('Reportar Incidente'));
+
+    expect(screen.queryByTestId('emergency-authority-panel')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Llamar a Central de Emergencias/i }));
+
+    const panel = screen.getByTestId('emergency-authority-panel');
+    expect(panel).toBeTruthy();
+    expect(panel.textContent).toContain('Chile');
+    const telLinks = panel.querySelectorAll('a[href^="tel:"]');
+    expect(telLinks.length).toBeGreaterThanOrEqual(3);
+    expect(panel.querySelector('a[href="tel:131"]')).not.toBeNull();
   });
 });

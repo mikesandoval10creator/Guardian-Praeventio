@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { GoogleMap, useJsApiLoader, Marker } from '@react-google-maps/api';
@@ -21,6 +21,7 @@ import { randomId } from '../utils/randomId';
 import { logger } from '../utils/logger';
 import { DriverScoringTabs } from '../components/drivingSafety/DriverScoringTabs';
 import { VehicleDocsTab } from '../components/drivingSafety/VehicleDocsTab';
+import { EmergencyAuthorityCallPanel } from '../components/emergency/EmergencyAuthorityCallPanel';
 import { humanErrorMessage } from '../lib/humanError';
 
 
@@ -48,6 +49,10 @@ export function SafeDriving() {
   const [error, setError] = useState<string | null>(null);
   const [map, setMap] = useState<google.maps.Map | null>(null);
   const [showChecklistDetail, setShowChecklistDetail] = useState(false);
+  const [showAuthorityPanel, setShowAuthorityPanel] = useState(false);
+  const [attachedPhoto, setAttachedPhoto] = useState<{ name: string; previewUrl: string | null } | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
 
   const preDriverChecklist = [
     'Luces delanteras y traseras funcionando',
@@ -59,8 +64,44 @@ export function SafeDriving() {
     'Botiquín de primeros auxilios',
     'Triángulos de emergencia',
   ];
-  
+
   const { selectedProject } = useProject();
+
+  // Revoke any local object URL when unmounting so browser memory does not leak.
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearAttachedPhoto = useCallback(() => {
+    if (previewUrlRef.current && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setAttachedPhoto(null);
+    if (photoInputRef.current) {
+      photoInputRef.current.value = '';
+    }
+  }, []);
+
+  const handlePhotoChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (previewUrlRef.current && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    const nextUrl =
+      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(file)
+        : null;
+    previewUrlRef.current = nextUrl;
+    setAttachedPhoto({ name: file.name, previewUrl: nextUrl });
+  }, []);
 
   // Idempotency key — persists across retries of the SAME report so a
   // flaky-network re-tap replays the server's cached response instead of
@@ -227,7 +268,7 @@ export function SafeDriving() {
                 </div>
               </div>
             </div>
-            
+
             {/* Real Map */}
             <div className="flex-1 w-full h-full bg-[#e5e3df] dark:bg-[#1e1e1e] flex items-center justify-center relative">
               {isLoaded ? (
@@ -327,7 +368,7 @@ export function SafeDriving() {
           <div className="space-y-4">
             <div className="bg-surface border border-default-token rounded-[2rem] p-6 shadow-sm">
               <h3 className="text-xs font-black uppercase tracking-widest text-zinc-500 mb-4">{t('safeDriving.trip.status', 'Estado del Viaje')}</h3>
-              
+
               <div className="space-y-4">
                 <div className="flex items-center justify-between p-3 bg-zinc-50 dark:bg-zinc-950 rounded-xl border border-zinc-100 dark:border-zinc-800">
                   <div className="flex items-center gap-3">
@@ -384,7 +425,7 @@ export function SafeDriving() {
           </div>
         </div>
       ) : activeTab === 'report' ? (
-        <motion.div 
+        <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           className="max-w-2xl mx-auto bg-surface border border-red-100 dark:border-red-900/30 rounded-[2rem] p-6 sm:p-8 shadow-xl shadow-red-500/5"
@@ -419,7 +460,7 @@ export function SafeDriving() {
                 <AlertTriangle className={`w-8 h-8 ${incidentType === 'Accidente' ? 'text-red-500' : 'text-zinc-400 group-hover:text-red-500'}`} />
                 <span className={`text-[10px] font-black uppercase tracking-widest ${incidentType === 'Accidente' ? 'text-red-600 dark:text-red-400' : 'text-secondary-token group-hover:text-red-600 dark:group-hover:text-red-400'}`}>Accidente</span>
               </button>
-              <button 
+              <button
                 onClick={() => setIncidentType('Falla Mecánica')}
                 className={`flex flex-col items-center justify-center gap-3 p-6 rounded-2xl border-2 transition-all group ${
                   incidentType === 'Falla Mecánica' ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/10' : 'border-default-token hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10'
@@ -432,7 +473,7 @@ export function SafeDriving() {
 
             <div>
               <label className="block text-[10px] font-black text-zinc-500 uppercase tracking-widest mb-2">Descripción Rápida</label>
-              <textarea 
+              <textarea
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -441,12 +482,57 @@ export function SafeDriving() {
               />
             </div>
 
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handlePhotoChange}
+              data-testid="safe-driving-photo-input"
+              className="hidden"
+            />
+
+            {attachedPhoto && (
+              <div
+                data-testid="safe-driving-photo-preview"
+                className="p-3 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-default-token flex items-center gap-3"
+              >
+                {attachedPhoto.previewUrl && (
+                  <img
+                    src={attachedPhoto.previewUrl}
+                    alt={attachedPhoto.name}
+                    className="w-12 h-12 rounded-xl object-cover shrink-0 border border-default-token"
+                  />
+                )}
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-bold text-primary-token truncate">
+                    Foto adjunta: {attachedPhoto.name}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 leading-snug">
+                    Vista previa local — el envío de texto se registra en servidor; la subida de foto al expediente está pendiente de endpoint.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearAttachedPhoto}
+                  className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0"
+                >
+                  Quitar
+                </button>
+              </div>
+            )}
+
             <div className="flex gap-4">
-              <button className="flex-1 bg-zinc-100 dark:bg-zinc-800 text-secondary-token py-4 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="flex-1 bg-zinc-100 dark:bg-zinc-800 text-secondary-token py-4 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-zinc-200 dark:hover:bg-zinc-700 transition-colors flex items-center justify-center gap-2"
+              >
                 <Camera className="w-4 h-4" />
-                Adjuntar Foto
+                {attachedPhoto ? 'Cambiar Foto' : 'Adjuntar Foto'}
               </button>
-              <button 
+              <button
+                type="button"
                 onClick={handleSendReport}
                 disabled={loading || !incidentType || !description || reported}
                 className="flex-1 bg-red-500 text-white py-4 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-red-600 transition-colors shadow-lg shadow-red-500/20 disabled:opacity-50 flex items-center justify-center gap-2"
@@ -456,11 +542,26 @@ export function SafeDriving() {
               </button>
             </div>
 
-            <div className="pt-6 border-t border-zinc-100 dark:border-zinc-800">
-              <button className="w-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 py-4 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors flex items-center justify-center gap-2">
+            <div className="pt-6 border-t border-zinc-100 dark:border-zinc-800 space-y-4">
+              <button
+                type="button"
+                onClick={() => setShowAuthorityPanel((prev) => !prev)}
+                aria-expanded={showAuthorityPanel}
+                className="w-full bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 py-4 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors flex items-center justify-center gap-2"
+              >
                 <PhoneCall className="w-4 h-4" />
                 Llamar a Central de Emergencias
               </button>
+              {showAuthorityPanel && (
+                <EmergencyAuthorityCallPanel
+                  regionCode={selectedProject?.country}
+                  coords={
+                    selectedProject?.coordinates
+                      ? { lat: selectedProject.coordinates.lat, lng: selectedProject.coordinates.lng }
+                      : undefined
+                  }
+                />
+              )}
             </div>
           </div>
         </motion.div>
