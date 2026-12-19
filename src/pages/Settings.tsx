@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useId } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
-import { 
-  Settings as SettingsIcon, 
-  Shield, 
-  Bell, 
-  User, 
-  Database, 
-  Lock, 
-  Globe, 
+import {
+  Settings as SettingsIcon,
+  Shield,
+  Bell,
+  User,
+  Database,
+  Lock,
+  Globe,
   Palette,
   ChevronRight,
   ChevronDown,
@@ -18,15 +18,18 @@ import {
   Network,
   Fingerprint
 } from 'lucide-react';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { logOut } from '../services/firebase';
+import { auth, logOut } from '../services/firebase';
 import { useNotifications } from '../contexts/NotificationContext';
 import { useNavigate } from 'react-router-dom';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useBiometricAuth } from '../hooks/useBiometricAuth';
 import { isE2EMode } from '../lib/e2eAuth';
 import { apiAuthHeader } from '../lib/apiAuth';
+import { humanErrorMessage } from '../lib/humanError';
+import { ConfirmDialog } from '../components/shared/ConfirmDialog';
 import { coerceAppPreferences, DEFAULT_APP_PREFERENCES, type AppPreferences } from '../utils/appPreferences';
 // Cascarón soft-delete (block 3b): reuse the canonical client WebAuthn ceremony
 // to gate the irreversible /api/account/anonymize call with the user's huella.
@@ -97,6 +100,11 @@ export function Settings() {
   const [adminTargetUid, setAdminTargetUid] = useState('');
   const [adminTargetRole, setAdminTargetRole] = useState('operario');
   const [adminActionStatus, setAdminActionStatus] = useState<string | null>(null);
+  const [sendingReset, setSendingReset] = useState(false);
+  const [pendingRevokeAdmin, setPendingRevokeAdmin] = useState<string | null>(null);
+
+  const hasPasswordProvider =
+    user?.providerData?.some((provider) => provider.providerId === 'password') ?? false;
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -256,6 +264,49 @@ export function Settings() {
     }
   };
 
+  const handlePasswordReset = async () => {
+    if (!hasPasswordProvider || !isOnline || !user?.email || sendingReset) return;
+    setSendingReset(true);
+    try {
+      await sendPasswordResetEmail(auth, user.email);
+      addNotification({
+        title: t('settings.security.password_email_title', 'Correo Enviado'),
+        message: t('settings.security.password_email_msg', 'Se ha enviado un enlace para restablecer tu contraseña.'),
+        type: 'success',
+      });
+    } catch (err) {
+      logger.error('Error sending password reset email', err);
+      addNotification({
+        title: t('common.error', 'Error'),
+        message: humanErrorMessage(err),
+        type: 'error',
+      });
+    } finally {
+      setSendingReset(false);
+    }
+  };
+
+  const executeAdminWebauthnRevoke = async (uid: string) => {
+    setAdminActionStatus(t('settings.admin.webauthn.revoking', 'Revocando llaves...'));
+    try {
+      const { apiAuthHeaderOrThrow } = await import('../lib/apiAuth');
+      const authHeader = await apiAuthHeaderOrThrow();
+      const res = await fetch('/api/admin/webauthn/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+        body: JSON.stringify({ targetUid: uid }),
+      });
+      const data = await res.json();
+      setAdminActionStatus(
+        res.ok
+          ? `✓ ${t('settings.admin.webauthn.ok', 'Llaves revocadas')}: ${data.revoked ?? 0}`
+          : `${t('common.error', 'Error')}: ${data.error}`,
+      );
+    } catch {
+      setAdminActionStatus(t('settings.admin.network_error', 'Error de red'));
+    }
+  };
+
   const handleSectionClick = (id: SettingsSectionId) => {
     setActiveSection(prev => prev === id ? null : id);
   };
@@ -336,9 +387,23 @@ export function Settings() {
                 <option value="never">{t('settings.security.timeout_never', 'Nunca (No recomendado)')}</option>
               </select>
             </div>
-            <button onClick={() => addNotification({title: t('settings.security.password_email_title', 'Correo Enviado'), message: t('settings.security.password_email_msg', 'Se ha enviado un enlace para restablecer tu contraseña.'), type: 'success'})} className="w-full py-2 bg-zinc-100 dark:bg-white/5 hover:bg-zinc-200 dark:hover:bg-white/10 text-primary-token text-xs font-bold rounded-xl transition-colors border border-zinc-200 dark:border-white/10">
-              {t('settings.security.change_password', 'Cambiar Contraseña')}
-            </button>
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                data-testid="settings-change-password-btn"
+                onClick={() => void handlePasswordReset()}
+                disabled={!hasPasswordProvider || !isOnline || !user?.email || sendingReset}
+                aria-busy={sendingReset}
+                className="w-full py-2 bg-zinc-100 dark:bg-white/5 hover:bg-zinc-200 dark:hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed text-primary-token text-xs font-bold rounded-xl transition-colors border border-zinc-200 dark:border-white/10"
+              >
+                {t('settings.security.change_password', 'Cambiar Contraseña')}
+              </button>
+              {!hasPasswordProvider && (
+                <p data-testid="settings-password-sso-hint" className="text-[11px] text-zinc-500">
+                  Tu cuenta usa Google/SSO y no tiene contraseña local para restablecer.
+                </p>
+              )}
+            </div>
             {/* Sprint 30 Bucket KK — WebAuthn keys (closes audit gap F-F). */}
             <div className="pt-2 border-t border-zinc-200 dark:border-white/5">
               <WebAuthnKeysSection />
@@ -438,7 +503,7 @@ export function Settings() {
                 <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${emailNotifs ? 'translate-x-7' : 'translate-x-1'}`} />
               </button>
             </div>
-            
+
             <div className="flex flex-col gap-3 p-4 rounded-xl bg-white/50 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5">
               <div className="flex items-center justify-between mb-2">
                 <div>
@@ -459,7 +524,7 @@ export function Settings() {
                   <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${pushNotifs ? 'translate-x-7' : 'translate-x-1'}`} />
                 </button>
               </div>
-              
+
               {/* Nested specific toggles if Push is enabled */}
               {pushNotifs && (
                 <div className="pl-4 border-l-2 border-zinc-100 dark:border-white/10 space-y-4 mt-2">
@@ -480,7 +545,7 @@ export function Settings() {
                       <div className="w-3 h-3 rounded-full bg-white absolute top-1 translate-x-6" />
                     </button>
                   </div>
-                  
+
                   <div className="flex items-center justify-between">
                     <div>
                       <h5 className="text-[11px] font-bold text-secondary-token uppercase tracking-widest">{t('settings.notifications.cat_medical', '🩺 Exámenes Médicos')}</h5>
@@ -497,7 +562,7 @@ export function Settings() {
                       <div className={`w-3 h-3 rounded-full bg-white absolute top-1 transition-transform ${notifPrefs.medical ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
                   </div>
-                  
+
                   <div className="flex items-center justify-between">
                     <div>
                       <h5 className="text-[11px] font-bold text-secondary-token uppercase tracking-widest">{t('settings.notifications.cat_training', '📚 Capacitaciones')}</h5>
@@ -514,7 +579,7 @@ export function Settings() {
                       <div className={`w-3 h-3 rounded-full bg-white absolute top-1 transition-transform ${notifPrefs.training ? 'translate-x-6' : 'translate-x-1'}`} />
                     </button>
                   </div>
-                  
+
                   <div className="flex items-center justify-between">
                     <div>
                       <h5 className="text-[11px] font-bold text-secondary-token uppercase tracking-widest">{t('settings.notifications.cat_ai', '🤖 Asistente IA (Guardian)')}</h5>
@@ -573,7 +638,7 @@ export function Settings() {
         return (
           <div className="mt-4 pt-4 border-t border-zinc-200 dark:border-white/5 space-y-6">
             <BunkerManager />
-            
+
             <div className="grid grid-cols-2 gap-4">
               <div className="p-4 rounded-xl bg-white/50 dark:bg-zinc-900 border border-zinc-200 dark:border-white/5 text-center">
                 <Database className="w-6 h-6 text-emerald-500 mx-auto mb-2" />
@@ -754,12 +819,9 @@ export function Settings() {
                 Backend: POST /api/admin/webauthn/revoke (admin.ts:270).
                 Materializa el recorrido que el ticket pide: el admin escribe
                 el uid del trabajador que reportó dispositivo perdido/robado,
-                confirma la acción y el sistema revoca TODAS las credenciales
-                WebAuthn del trabajador + cierra sus sesiones + audita a
-                audit_logs (directive #3). El backend ya valida que el caller
-                es admin (assertAdminCaller) y que el target comparte su
-                tenant (assertTargetInCallerTenant); el "verificar identidad"
-                del spec se cumple por esos dos gates. */}
+                confirma la acción mediante ConfirmDialog accesible y el sistema
+                revoca TODAS las credenciales WebAuthn del trabajador + cierra
+                sus sesiones + audita a audit_logs (directive #3). */}
             <div className="space-y-3 border-t border-zinc-200 dark:border-white/5 pt-4">
               <p className="text-[10px] font-black text-amber-600 dark:text-amber-400 uppercase tracking-widest">
                 {t('settings.admin.webauthn.title', 'Recuperación WebAuthn')}
@@ -774,34 +836,9 @@ export function Settings() {
                 type="button"
                 data-testid="admin-webauthn-revoke"
                 disabled={!adminTargetUid.trim()}
-                onClick={async () => {
+                onClick={() => {
                   const uid = adminTargetUid.trim();
-                  const ok = window.confirm(
-                    t(
-                      'settings.admin.webauthn.confirm',
-                      '¿Revocar todas las llaves WebAuthn de {{uid}} y cerrar sus sesiones? El trabajador perderá acceso hasta registrar una llave nueva.',
-                      { uid },
-                    ),
-                  );
-                  if (!ok) return;
-                  setAdminActionStatus(t('settings.admin.webauthn.revoking', 'Revocando llaves...'));
-                  try {
-                    const { apiAuthHeaderOrThrow } = await import('../lib/apiAuth');
-                    const authHeader = await apiAuthHeaderOrThrow();
-                    const res = await fetch('/api/admin/webauthn/revoke', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json', Authorization: authHeader },
-                      body: JSON.stringify({ targetUid: uid }),
-                    });
-                    const data = await res.json();
-                    setAdminActionStatus(
-                      res.ok
-                        ? `✓ ${t('settings.admin.webauthn.ok', 'Llaves revocadas')}: ${data.revoked ?? 0}`
-                        : `${t('common.error', 'Error')}: ${data.error}`,
-                    );
-                  } catch {
-                    setAdminActionStatus(t('settings.admin.network_error', 'Error de red'));
-                  }
+                  if (uid) setPendingRevokeAdmin(uid);
                 }}
                 className="w-full py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-white text-xs font-black rounded-xl transition-colors"
               >
@@ -959,12 +996,12 @@ export function Settings() {
                  t('settings.fcm.status_pending', 'Pendientes')}
               </span>
               {notificationPermissionStatus !== 'granted' && (
-                <button 
+                <button
                   onClick={requestPermission}
                   disabled={!isOnline}
                   className={`px-4 py-2 rounded-xl text-[10px] sm:text-xs font-bold uppercase tracking-widest transition-colors flex items-center gap-2 ${
-                    !isOnline 
-                      ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed' 
+                    !isOnline
+                      ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
                       : 'bg-emerald-500 hover:bg-emerald-600 text-white'
                   }`}
                 >
@@ -1052,7 +1089,7 @@ export function Settings() {
           {t('settings.danger_desc', 'Estas acciones son permanentes y no se pueden deshacer. Por favor, procede con extrema precaución.')}
         </p>
         <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
-          <button 
+          <button
             onClick={handleLogout}
             className="w-full sm:w-auto px-4 py-3 sm:py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 text-[10px] sm:text-sm font-black uppercase tracking-widest rounded-xl transition-all border border-rose-500/20 active:scale-95"
           >
@@ -1069,6 +1106,25 @@ export function Settings() {
           </button>
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={pendingRevokeAdmin !== null}
+        danger
+        title={t('settings.admin.webauthn.title', 'Recuperación WebAuthn')}
+        message={t(
+          'settings.admin.webauthn.confirm',
+          '¿Revocar todas las llaves WebAuthn de {{uid}} y cerrar sus sesiones? El trabajador perderá acceso hasta registrar una llave nueva.',
+          { uid: pendingRevokeAdmin ?? '' },
+        )}
+        confirmLabel={t('settings.admin.webauthn.btn', 'Revocar Llaves WebAuthn')}
+        cancelLabel={t('common.cancel', 'Cancelar')}
+        onConfirm={() => {
+          const uid = pendingRevokeAdmin;
+          setPendingRevokeAdmin(null);
+          if (uid) void executeAdminWebauthnRevoke(uid);
+        }}
+        onCancel={() => setPendingRevokeAdmin(null)}
+      />
     </div>
   );
 }
