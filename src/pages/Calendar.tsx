@@ -54,6 +54,17 @@ interface Event {
   progress?: number; // Added for Gantt
 }
 
+/**
+ * Parse the leading hour (`0..23`) from a calendar `HH:mm` time string.
+ * Avoids `parseInt(...) || 8` which coerced midnight (`'00:30'` → `0`) into `8`.
+ */
+export function parseScheduledHour(time?: string): number {
+  const hourToken = time?.split(':')[0]?.trim();
+  if (!hourToken) return 8;
+  const hh = Number(hourToken);
+  return Number.isFinite(hh) && hh >= 0 && hh <= 23 ? Math.floor(hh) : 8;
+}
+
 export function Calendar() {
   const { t, i18n } = useTranslation();
   const dateFormatters = useMemo(
@@ -340,35 +351,43 @@ export function Calendar() {
   const forecast = getForecast();
 
   // ── Climate Plan Adjustment (real data from Calendar events + weather) ──
-  // Convert Calendar Event[] → ScheduledTask[] for the climate-aware engine.
+  // Convert ONLY today's Calendar Event[] → ScheduledTask[] for the daily
+  // climate-aware engine (events from other days/months must not be evaluated
+  // against today's live weather).
   const taskCategoryMap: Record<Event['type'], ScheduledTask['category']> = {
     'Inspección': 'excavacion',
     'Capacitación': 'oficina',
     'Auditoría': 'oficina',
     'Reunión': 'oficina',
   };
-  const scheduledTasks: ScheduledTask[] = useMemo(
-    () =>
-      (allEvents ?? []).map((ev) => ({
+  const scheduledTasks: ScheduledTask[] = useMemo(() => {
+    const today = new Date();
+    return (allEvents ?? [])
+      .filter((ev) => isSameDay(parseCalendarDate(ev.date), today))
+      .map((ev) => ({
         id: ev.id,
         category: taskCategoryMap[ev.type] ?? 'oficina',
-        scheduledHour: ev.time ? parseInt(ev.time.split(':')[0], 10) || 8 : 8,
+        scheduledHour: parseScheduledHour(ev.time),
         outdoor: ev.type === 'Inspección',
         workerUids: [],
-      })),
-    [allEvents],
-  );
+      }));
+  }, [allEvents]);
 
   const climateWeather: WeatherConditions | null = useMemo(() => {
     if (!weatherData) return null;
+    // WMO_CONDITION_ES returns capitalized labels ('Lluvia ligera', 'Llovizna
+    // intensa', 'Tormenta eléctrica', 'Chubascos'), so normalize to lowercase
+    // before matching precipitation keywords.
+    const cond = (weatherData.condition ?? '').toLowerCase();
     return {
       temperatureC: weatherData.temp,
       humidityPercent: weatherData.humidity,
       windSpeedMs: (weatherData.windSpeed ?? 0) / 3.6,
       rainProbability:
-        weatherData.condition?.includes('lluvia') ||
-        weatherData.condition?.includes('tormenta') ||
-        weatherData.condition?.includes('chubasco')
+        cond.includes('lluvia') ||
+        cond.includes('llovizna') ||
+        cond.includes('tormenta') ||
+        cond.includes('chubasco')
           ? 0.8
           : 0.1,
       uvIndex: weatherData.uv ?? 0,
