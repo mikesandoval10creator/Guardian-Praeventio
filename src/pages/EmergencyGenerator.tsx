@@ -1,17 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { FileText, Wand2, Loader2, Save, Download, CheckCircle2, AlertTriangle, Brain } from 'lucide-react';
+import { FileText, Wand2, Loader2, Save, Download, CheckCircle2, AlertTriangle, Brain, WifiOff } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { RiskNode, NodeType } from '../types';
-import { where, collection, addDoc, serverTimestamp, updateDoc, doc } from 'firebase/firestore';
-import { db, storage, ref, uploadBytes, getDownloadURL } from '../services/firebase';
+import { where, collection, addDoc, serverTimestamp, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { db, storage, ref, uploadBytes } from '../services/firebase';
 import { generateEmergencyPlanJSON } from '../services/geminiService';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { WifiOff } from 'lucide-react';
+import {
+  submitEmergencyDelivery,
+  subscribeEmergencyDelivery,
+  type EmergencyDeliveryStatus,
+} from '../services/emergency/emergencyDeliveryOutbox';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -20,6 +24,61 @@ import { logger } from '../utils/logger';
 import { useToast } from '../hooks/useToast';
 import { ToastContainer } from '../components/shared/ToastContainer';
 import { Tooltip } from '../components/shared/Tooltip';
+
+const BRIGADE_ROLES = [
+  { key: 'jefe', name: 'Jefe de Emergencia', description: 'Coordina la respuesta total ante la emergencia y autoriza la evacuación del recinto.' },
+  { key: 'incendio', name: 'Brigada Contra Incendio', description: 'Opera extintores y equipos de supresión para evitar la propagación del fuego.' },
+  { key: 'evacuacion', name: 'Brigada de Evacuación', description: 'Guía al personal hacia las zonas seguras siguiendo las rutas establecidas.' },
+  { key: 'auxilios', name: 'Primeros Auxilios', description: 'Brinda atención inicial a lesionados hasta la llegada de servicios de emergencia.' },
+] as const;
+
+/**
+ * Translate the durable outbox delivery state into honest operator copy.
+ * Never claims the brigade was notified without a confirmed server ACK.
+ */
+function formatActivationDeliveryMessage(delivery: EmergencyDeliveryStatus): {
+  text: string;
+  tone: 'success' | 'warning' | 'error';
+} {
+  if (delivery.status === 'accepted') {
+    const ack = delivery.ack;
+    if (ack?.delivered === false || (ack?.failed && ack.failed > 0 && !ack.notified)) {
+      return {
+        text: 'Emergencia registrada en servidor, pero no se confirmó la entrega a la brigada.',
+        tone: 'warning',
+      };
+    }
+    if (typeof ack?.notified === 'number' && ack.notified > 0) {
+      return {
+        text: `Emergencia confirmada por servidor · Brigada notificada (${ack.notified}).`,
+        tone: 'success',
+      };
+    }
+    return {
+      text: 'Emergencia entregada y confirmada por el servidor.',
+      tone: 'success',
+    };
+  }
+
+  if (delivery.status === 'pending') {
+    return {
+      text: 'Pendiente de sincronizar — activación guardada en cola segura; se reintentará al recuperar conexión.',
+      tone: 'warning',
+    };
+  }
+
+  if (delivery.failureKind === 'authorization') {
+    return {
+      text: `Error de autorización (${delivery.error ?? '401/403'}): la brigada NO fue notificada.`,
+      tone: 'error',
+    };
+  }
+
+  return {
+    text: `Falló la activación de emergencia (${delivery.error ?? 'error de entrega'}): la brigada NO fue notificada.`,
+    tone: 'error',
+  };
+}
 
 export function EmergencyGenerator() {
   const { t } = useTranslation();
@@ -35,18 +94,82 @@ export function EmergencyGenerator() {
   const [selectedRiskId, setSelectedRiskId] = useState<string>('');
 
   const [isDownloading, setIsDownloading] = useState(false);
-  const pdfRef = React.useRef<HTMLDivElement>(null);
+  const pdfRef = useRef<HTMLDivElement>(null);
   const isOnline = useOnlineStatus();
   const { toasts, show: showToast, dismiss } = useToast();
 
   // Tab state
   const [activeTab, setActiveTab] = useState<'resumen' | 'brigada' | 'procedimientos' | 'evacuacion' | 'normativas'>('resumen');
 
-  // Brigada state
+  // Brigada state — hydrated live from projects/{id}/brigade_config/assignments
   const [brigadaAssignments, setBrigadaAssignments] = useState<Record<string, string>>({});
   const [brigadaInputs, setBrigadaInputs] = useState<Record<string, string>>({});
   const [brigadaSaving, setBrigadaSaving] = useState<Record<string, boolean>>({});
-  const [activationStatus, setActivationStatus] = useState<string>('');
+  const [brigadaLoading, setBrigadaLoading] = useState(false);
+  const [brigadaError, setBrigadaError] = useState<string | null>(null);
+
+  // Emergency activation delivery state (durable outbox with server ACK)
+  const [activationDelivery, setActivationDelivery] = useState<EmergencyDeliveryStatus | null>(null);
+  const [isActivating, setIsActivating] = useState(false);
+  const deliveryUnsubRef = useRef<(() => void) | null>(null);
+
+  // Subscribe to persisted brigade assignments so reloads and project switches
+  // show the real saved responsables instead of an empty form.
+  useEffect(() => {
+    if (!selectedProject?.id) {
+      setBrigadaAssignments({});
+      setBrigadaInputs({});
+      setBrigadaLoading(false);
+      setBrigadaError(null);
+      return;
+    }
+
+    setBrigadaInputs({});
+    setBrigadaLoading(true);
+    setBrigadaError(null);
+
+    const brigadeRef = doc(db, 'projects', selectedProject.id, 'brigade_config', 'assignments');
+    const unsubscribe = onSnapshot(
+      brigadeRef,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const raw = snapshot.data() as Record<string, unknown>;
+          const loaded: Record<string, string> = {};
+          for (const role of BRIGADE_ROLES) {
+            const val = raw[role.key];
+            if (typeof val === 'string' && val.trim().length > 0) {
+              loaded[role.key] = val;
+            }
+          }
+          setBrigadaAssignments(loaded);
+        } else {
+          setBrigadaAssignments({});
+        }
+        setBrigadaLoading(false);
+      },
+      (error) => {
+        logger.error('Error loading brigade assignments:', error);
+        setBrigadaAssignments({});
+        setBrigadaError('No se pudo cargar la configuración de brigada.');
+        setBrigadaLoading(false);
+      },
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [selectedProject?.id]);
+
+  // Reset and clean up outbox delivery subscription on project switch or unmount.
+  useEffect(() => {
+    deliveryUnsubRef.current?.();
+    deliveryUnsubRef.current = null;
+    setActivationDelivery(null);
+    return () => {
+      deliveryUnsubRef.current?.();
+      deliveryUnsubRef.current = null;
+    };
+  }, [selectedProject?.id]);
 
   // Fetch approved risks from Risk Network
   const { data: nodes } = useFirestoreCollection<RiskNode>(
@@ -54,15 +177,15 @@ export function EmergencyGenerator() {
     selectedProject ? [where('projectId', '==', selectedProject.id)] : []
   );
 
-  const approvedRisks = nodes.filter(node => 
-    node.type === NodeType.RISK && 
+  const approvedRisks = nodes.filter(node =>
+    node.type === NodeType.RISK &&
     node.metadata?.status !== 'pending_approval'
   );
 
   const handleRiskSelection = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const riskId = e.target.value;
     setSelectedRiskId(riskId);
-    
+
     if (riskId) {
       const risk = approvedRisks.find(r => r.id === riskId);
       if (risk) {
@@ -96,7 +219,7 @@ export function EmergencyGenerator() {
 
   const handleSave = async () => {
     if (!generatedPlan || !selectedProject || !user || !pdfRef.current) return;
-    
+
     setIsSaving(true);
     try {
       // 1. Generate PDF Blob
@@ -108,13 +231,13 @@ export function EmergencyGenerator() {
         useCORS: true,
         logging: false
       });
-      
+
       const imgData = canvas.toDataURL('image/png');
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
       const pdfHeight = pdf.internal.pageSize.getHeight();
       const imgHeight = (canvas.height * pdfWidth) / canvas.width;
-      
+
       let heightLeft = imgHeight;
       let position = 0;
 
@@ -194,7 +317,7 @@ export function EmergencyGenerator() {
 
   const handleDownloadPDF = async () => {
     if (!pdfRef.current || !generatedPlan) return;
-    
+
     setIsDownloading(true);
     try {
       // Dynamic import: jspdf + html2canvas are heavy and only needed on export.
@@ -205,13 +328,13 @@ export function EmergencyGenerator() {
         useCORS: true,
         logging: false
       });
-      
+
       const imgData = canvas.toDataURL('image/png');
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
       const pdfHeight = pdf.internal.pageSize.getHeight();
       const imgHeight = (canvas.height * pdfWidth) / canvas.width;
-      
+
       let heightLeft = imgHeight;
       let position = 0;
 
@@ -224,7 +347,7 @@ export function EmergencyGenerator() {
         pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, imgHeight);
         heightLeft -= pdfHeight;
       }
-      
+
       pdf.save(`PE_${scenario.replace(/\s+/g, '_')}.pdf`);
     } catch (error) {
       logger.error('Error downloading PDF:', error);
@@ -234,56 +357,79 @@ export function EmergencyGenerator() {
     }
   };
 
-  const brigadeRoles = [
-    { key: 'jefe', name: 'Jefe de Emergencia', description: 'Coordina la respuesta total ante la emergencia y autoriza la evacuación del recinto.' },
-    { key: 'incendio', name: 'Brigada Contra Incendio', description: 'Opera extintores y equipos de supresión para evitar la propagación del fuego.' },
-    { key: 'evacuacion', name: 'Brigada de Evacuación', description: 'Guía al personal hacia las zonas seguras siguiendo las rutas establecidas.' },
-    { key: 'auxilios', name: 'Primeros Auxilios', description: 'Brinda atención inicial a lesionados hasta la llegada de servicios de emergencia.' },
-  ];
-
   const handleBrigadaSave = async (roleKey: string) => {
     if (!selectedProject) return;
-    const responsable = brigadaInputs[roleKey] ?? brigadaAssignments[roleKey] ?? '';
+    const responsable = (brigadaInputs[roleKey] ?? brigadaAssignments[roleKey] ?? '').trim();
     setBrigadaSaving(prev => ({ ...prev, [roleKey]: true }));
     try {
       const brigadeRef = doc(db, 'projects', selectedProject.id, 'brigade_config', 'assignments');
-      await updateDoc(brigadeRef, { [roleKey]: responsable }).catch(async () => {
-        // Document may not exist yet — use setDoc-equivalent via addDoc on a named path isn't possible,
-        // so we import setDoc dynamically only if updateDoc fails.
-        const { setDoc } = await import('firebase/firestore');
-        await setDoc(brigadeRef, { [roleKey]: responsable }, { merge: true });
+      await setDoc(brigadeRef, { [roleKey]: responsable }, { merge: true });
+      setBrigadaAssignments(prev => {
+        if (!responsable) {
+          const next = { ...prev };
+          delete next[roleKey];
+          return next;
+        }
+        return { ...prev, [roleKey]: responsable };
       });
-      setBrigadaAssignments(prev => ({ ...prev, [roleKey]: responsable }));
+      showToast('Responsable de brigada guardado', 'success');
     } catch (error) {
       logger.error('Error saving brigade assignment:', error);
+      showToast('Error al guardar responsable de brigada', 'error');
     } finally {
       setBrigadaSaving(prev => ({ ...prev, [roleKey]: false }));
     }
   };
 
   const handleActivateEmergency = async () => {
-    if (!selectedProject || !user) return;
+    if (!selectedProject || !user || isActivating) return;
+
+    deliveryUnsubRef.current?.();
+    deliveryUnsubRef.current = null;
+    setIsActivating(true);
+
     try {
-      await addDoc(collection(db, 'projects', selectedProject.id, 'emergency_events'), {
-        type: 'manual_activation',
-        triggeredBy: user.uid,
-        timestamp: serverTimestamp(),
-        status: 'active',
-        brigadeNotified: true,
+      // Route activation through the durable emergency delivery outbox:
+      // handles Authorization, Idempotency-Key, offline retention, reconnect
+      // flush, and real server ACK. Never write `brigadeNotified: true` or
+      // claim "Brigada notificada" without server confirmation.
+      const attempt = await submitEmergencyDelivery({
+        operation: 'activation',
+        projectId: selectedProject.id,
+        workerId: user.uid,
+        emergencyType: 'other',
+        occurredAt: new Date().toISOString(),
       });
-      fetch('/api/emergency/notify-brigada', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: selectedProject.id, type: 'manual_activation' }),
-      }).catch(() => {});
-      setActivationStatus('Brigada notificada');
-      setTimeout(() => setActivationStatus(''), 4000);
+      setActivationDelivery(attempt);
+      deliveryUnsubRef.current = subscribeEmergencyDelivery(
+        attempt.clientEventId,
+        (nextStatus) => {
+          setActivationDelivery(nextStatus);
+        },
+      );
     } catch (error) {
       logger.error('Error activating emergency:', error);
-      setActivationStatus('Error al activar emergencia');
-      setTimeout(() => setActivationStatus(''), 4000);
+      setActivationDelivery({
+        clientEventId: 'local-error',
+        operation: 'activation',
+        projectId: selectedProject.id,
+        status: 'failed',
+        queued: false,
+        failureKind: 'unknown',
+        error: error instanceof Error ? error.message : 'unknown_error',
+      });
+    } finally {
+      setIsActivating(false);
     }
   };
+
+  const activationFeedback = activationDelivery
+    ? formatActivationDeliveryMessage(activationDelivery)
+    : null;
+
+  const planEvacuationSteps: string[] = Array.isArray(generatedPlan?.evacuacion)
+    ? generatedPlan.evacuacion.filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
+    : [];
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8">
@@ -333,7 +479,7 @@ export function EmergencyGenerator() {
               <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5 text-rose-500" />
               {t('emergencyGenerator.scenarioData', 'Datos del Escenario')}
             </h2>
-            
+
             <form onSubmit={handleGenerate} className="space-y-4">
               {approvedRisks.length > 0 && (
                 <div>
@@ -491,8 +637,8 @@ export function EmergencyGenerator() {
                   <section>
                     <h3 className="text-xs sm:text-sm font-black uppercase tracking-widest text-zinc-400 mb-2 sm:mb-3">4. Evaluación Matemática del Riesgo</h3>
                     <div className="bg-zinc-50 p-4 rounded-xl border border-zinc-200 text-sm sm:text-base text-zinc-700 leading-relaxed prose prose-zinc max-w-none prose-p:my-2 prose-headings:mb-3 prose-headings:mt-4">
-                      <ReactMarkdown 
-                        remarkPlugins={[remarkMath]} 
+                      <ReactMarkdown
+                        remarkPlugins={[remarkMath]}
                         rehypePlugins={[rehypeKatex]}
                       >
                         {generatedPlan.evaluacionMatematica}
@@ -567,9 +713,40 @@ export function EmergencyGenerator() {
       {/* ── Brigada Tab ── */}
       {activeTab === 'brigada' && (
         <div className="space-y-6">
+          {!selectedProject && (
+            <div className="bg-zinc-900/50 border border-white/10 rounded-2xl p-5 text-sm text-zinc-400">
+              Selecciona un proyecto para ver y configurar la brigada de emergencia.
+            </div>
+          )}
+
+          {selectedProject && brigadaLoading && (
+            <div className="bg-zinc-900/50 border border-white/10 rounded-2xl p-5 text-sm text-zinc-400 flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              Cargando responsables de brigada...
+            </div>
+          )}
+
+          {selectedProject && !brigadaLoading && brigadaError && (
+            <div
+              role="alert"
+              className="bg-rose-500/10 border border-rose-500/30 rounded-2xl p-4 text-sm text-rose-300"
+            >
+              {brigadaError}
+            </div>
+          )}
+
+          {selectedProject && !brigadaLoading && !brigadaError && Object.keys(brigadaAssignments).length === 0 && (
+            <div
+              data-testid="brigada-empty-state"
+              className="bg-zinc-900/50 border border-white/10 rounded-2xl p-4 text-sm text-zinc-400"
+            >
+              Aún no hay responsables asignados en la brigada de este proyecto. Registra los roles antes de operar.
+            </div>
+          )}
+
           {/* Role cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
-            {brigadeRoles.map(role => (
+            {BRIGADE_ROLES.map(role => (
               <div
                 key={role.key}
                 className="bg-zinc-900/50 border border-white/10 rounded-2xl p-5 space-y-4"
@@ -578,14 +755,17 @@ export function EmergencyGenerator() {
                   <h3 className="text-sm font-black text-white uppercase tracking-tight">{role.name}</h3>
                   <p className="text-xs text-secondary-token mt-1 leading-relaxed">{role.description}</p>
                 </div>
-                {brigadaAssignments[role.key] && (
+                {brigadaAssignments[role.key] ? (
                   <p className="text-xs text-[#4db6ac] font-semibold">
                     Asignado: {brigadaAssignments[role.key]}
                   </p>
+                ) : (
+                  <p className="text-xs text-zinc-500">Sin asignar</p>
                 )}
                 <div className="flex gap-2">
                   <input
                     type="text"
+                    aria-label={`Responsable para ${role.name}`}
                     placeholder="Asignar responsable"
                     value={brigadaInputs[role.key] ?? brigadaAssignments[role.key] ?? ''}
                     onChange={e =>
@@ -596,7 +776,7 @@ export function EmergencyGenerator() {
                   />
                   <button
                     onClick={() => handleBrigadaSave(role.key)}
-                    disabled={brigadaSaving[role.key]}
+                    disabled={!selectedProject || brigadaSaving[role.key]}
                     className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest text-white transition-all disabled:opacity-50"
                     style={{ backgroundColor: '#4db6ac' }}
                   >
@@ -607,18 +787,35 @@ export function EmergencyGenerator() {
             ))}
           </div>
 
-          {/* Activate Emergency */}
+          {/* Activate Emergency — durable outbox with honest server ACK */}
           <div className="flex flex-col items-start gap-3">
             <button
               onClick={handleActivateEmergency}
-              disabled={!selectedProject || !user}
+              disabled={!selectedProject || !user || isActivating}
               className="px-6 py-4 rounded-xl font-black uppercase tracking-widest text-xs bg-rose-600 hover:bg-rose-700 text-white transition-all disabled:opacity-50 flex items-center gap-2"
             >
-              <AlertTriangle className="w-4 h-4" />
-              Activar Emergencia
+              {isActivating ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <AlertTriangle className="w-4 h-4" />
+              )}
+              {isActivating ? 'Enviando activación...' : 'Activar Emergencia'}
             </button>
-            {activationStatus && (
-              <p className="text-sm font-semibold text-[#4db6ac]">{activationStatus}</p>
+            {activationFeedback && (
+              <p
+                role="status"
+                aria-live="polite"
+                data-testid="activation-delivery-status"
+                className={`text-sm font-semibold ${
+                  activationFeedback.tone === 'success'
+                    ? 'text-emerald-400'
+                    : activationFeedback.tone === 'warning'
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                }`}
+              >
+                {activationFeedback.text}
+              </p>
             )}
           </div>
         </div>
@@ -653,25 +850,55 @@ export function EmergencyGenerator() {
       )}
 
       {/* ── Evacuación Tab ── */}
+      {/* No hardcoded routes or meeting points: fabricated exits in a life-safety
+          view can direct workers toward non-existent exits. Render only steps from
+          the real generated plan, or an honest empty state explaining how to define them. */}
       {activeTab === 'evacuacion' && (
         <div className="space-y-6">
-          <div className="bg-zinc-900/50 border border-white/10 rounded-2xl p-6 space-y-4">
-            <h2 className="text-base font-black text-white uppercase tracking-tight">Rutas de Evacuación</h2>
-            <ul className="space-y-3 text-sm text-zinc-300">
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">→</span>Ruta A: Pasillo principal → Escalera de emergencia norte → Salida calle lateral</li>
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">→</span>Ruta B: Pasillo secundario → Escalera de emergencia sur → Salida patio trasero</li>
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">→</span>Ruta C (planta baja): Corredor central → Salida principal → Calle frontal</li>
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">→</span>Ruta D (pisos superiores): Escalera de emergencia este → Salida lateral este</li>
-            </ul>
-          </div>
-          <div className="bg-zinc-900/50 border border-white/10 rounded-2xl p-6 space-y-4">
-            <h2 className="text-base font-black text-white uppercase tracking-tight">Puntos de Encuentro</h2>
-            <ul className="space-y-3 text-sm text-zinc-300">
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">●</span>PE-1: Estacionamiento exterior norte — capacidad 80 personas</li>
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">●</span>PE-2: Plaza pública frente al edificio — capacidad 150 personas</li>
-              <li className="flex gap-3"><span className="text-[#4db6ac] font-bold shrink-0">●</span>PE-3: Cancha deportiva sector sur — capacidad 200 personas (emergencias mayores)</li>
-            </ul>
-          </div>
+          {planEvacuationSteps.length > 0 ? (
+            <div className="bg-zinc-900/50 border border-white/10 rounded-2xl p-6 space-y-4">
+              <h2 className="text-base font-black text-white uppercase tracking-tight">
+                Procedimiento de Evacuación del Plan Activo
+              </h2>
+              {scenario && (
+                <p className="text-xs font-semibold text-[#4db6ac]">{scenario}</p>
+              )}
+              <ol className="space-y-3 text-sm text-zinc-300">
+                {planEvacuationSteps.map((step, i) => (
+                  <li key={i} className="flex gap-3">
+                    <span className="text-[#4db6ac] font-bold shrink-0">{i + 1}.</span>
+                    <span>{step}</span>
+                  </li>
+                ))}
+              </ol>
+              <p className="text-xs text-zinc-500 pt-2 border-t border-white/10">
+                Para rutas físicas georreferenciadas y puntos de encuentro con geometría real, define las zonas de evacuación del proyecto en el Gemelo Digital / Mapa de Evacuación Dinámica.
+              </p>
+            </div>
+          ) : (
+            <div
+              data-testid="evacuation-empty-state"
+              className="bg-zinc-900/50 border-2 border-dashed border-white/10 rounded-2xl p-8 text-center space-y-4"
+            >
+              <AlertTriangle className="w-10 h-10 text-amber-400 mx-auto" />
+              <div className="space-y-2 max-w-lg mx-auto">
+                <h2 className="text-base font-black text-white uppercase tracking-tight">
+                  No hay rutas de evacuación ni puntos de encuentro definidos
+                </h2>
+                <p className="text-sm text-zinc-400 leading-relaxed">
+                  Para evitar mostrar salidas ficticias en una emergencia real, esta pestaña solo muestra procedimientos de un Plan de Emergencia generado para tu faena. Genera un plan en la pestaña Resumen o define las zonas de evacuación físicas en el Gemelo Digital / Mapa de Evacuación Dinámica.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('resumen')}
+                className="px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest text-white transition-all"
+                style={{ backgroundColor: '#4db6ac' }}
+              >
+                Ir a Resumen para generar plan
+              </button>
+            </div>
+          )}
         </div>
       )}
 
