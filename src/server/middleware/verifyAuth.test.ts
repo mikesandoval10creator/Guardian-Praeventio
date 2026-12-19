@@ -479,6 +479,88 @@ describe('verifyAuth — Bearer positive path + sepIdx cluster + StringLiteral p
     // calcular session age — degradamos a comportamiento legacy.
     expect(res.status).toBe(200);
   });
+
+  // ─── Ticket 39baa66d-73fe-819d-b184-c20e9a45cfbb: MFA TOTP claim gate ───
+  it('mfaEnrolled=true without mfaAt → 401 mfa_required on protected route', async () => {
+    verifyIdTokenMock.mockResolvedValueOnce({
+      uid: 'u-mfa-missing',
+      email: 'mfa@test',
+      mfaEnrolled: true,
+    });
+    const { verifyAuth } = await import('./verifyAuth.js');
+    const app = express();
+    // codeql[js/missing-rate-limiting]  // test harness
+    app.get('/api/projects', verifyAuth, (_req, res) => res.json({ ok: true }));
+    const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: 'mfa_required', reason: 'mfa_required' });
+  });
+
+  it('mfaEnrolled=true with stale mfaAt (> MAX_MFA_AGE_MS) → 401 mfa_required', async () => {
+    const { verifyAuth, MAX_MFA_AGE_MS } = await import('./verifyAuth.js');
+    verifyIdTokenMock.mockResolvedValueOnce({
+      uid: 'u-mfa-stale',
+      email: 'mfa@test',
+      mfaEnrolled: true,
+      mfaAt: Date.now() - MAX_MFA_AGE_MS - 60_000,
+    });
+    const app = express();
+    // codeql[js/missing-rate-limiting]  // test harness
+    app.get('/api/projects', verifyAuth, (_req, res) => res.json({ ok: true }));
+    const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
+    expect(res.status).toBe(401);
+    expect(res.body.reason).toBe('mfa_required');
+  });
+
+  it('mfaEnrolled=true with fresh mfaAt → passes (200)', async () => {
+    verifyIdTokenMock.mockResolvedValueOnce({
+      uid: 'u-mfa-fresh',
+      email: 'mfa@test',
+      mfaEnrolled: true,
+      mfaAt: Date.now() - 60_000,
+    });
+    const { verifyAuth } = await import('./verifyAuth.js');
+    const app = express();
+    // codeql[js/missing-rate-limiting]  // test harness
+    app.get('/api/projects', verifyAuth, (req, res) => res.json({ uid: req.user!.uid }));
+    const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
+    expect(res.status).toBe(200);
+    expect(res.body.uid).toBe('u-mfa-fresh');
+  });
+
+  it('mfaEnrolled=true without mfaAt → allowed on /api/account/mfa/verify (exempt path)', async () => {
+    verifyIdTokenMock.mockResolvedValueOnce({
+      uid: 'u-mfa-exempt',
+      email: 'mfa@test',
+      mfaEnrolled: true,
+    });
+    const { verifyAuth } = await import('./verifyAuth.js');
+    const app = express();
+    // codeql[js/missing-rate-limiting]  // test harness
+    app.post('/api/account/mfa/verify', verifyAuth, (req, res) =>
+      res.json({ uid: req.user!.uid }),
+    );
+    const res = await request(app)
+      .post('/api/account/mfa/verify')
+      .set('Authorization', 'Bearer tok');
+    expect(res.status).toBe(200);
+    expect(res.body.uid).toBe('u-mfa-exempt');
+  });
+
+  it('mfaEnrolled absent or false → passes without mfaAt (backwards-compatible)', async () => {
+    verifyIdTokenMock.mockResolvedValueOnce({
+      uid: 'u-no-mfa',
+      email: 'nomfa@test',
+      mfaEnrolled: false,
+    });
+    const { verifyAuth } = await import('./verifyAuth.js');
+    const app = express();
+    // codeql[js/missing-rate-limiting]  // test harness
+    app.get('/api/projects', verifyAuth, (req, res) => res.json({ uid: req.user!.uid }));
+    const res = await request(app).get('/api/projects').set('Authorization', 'Bearer tok');
+    expect(res.status).toBe(200);
+    expect(res.body.uid).toBe('u-no-mfa');
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -81,6 +81,30 @@ export const MAX_SESSION_HOURS = (() => {
 })();
 export const MAX_SESSION_MS = MAX_SESSION_HOURS * 3_600_000;
 
+/**
+ * Maximum age of a verified TOTP MFA claim (`mfaAt`, epoch ms) before
+ * `verifyAuth` demands a fresh `/api/account/mfa/verify` challenge.
+ * Enforced strictly from Firebase ID token custom claims (zero Firestore reads).
+ */
+export const MAX_MFA_AGE_MS = 12 * 3_600_000 as const;
+
+/**
+ * MFA endpoints that MUST remain reachable with a valid primary ID token even
+ * when `mfaEnrolled === true` and `mfaAt` is missing or stale (otherwise the
+ * user could never complete MFA verification or manage enrollment).
+ */
+export function isMfaExemptPath(url: string): boolean {
+  const pathname = String(url ?? '').split('?')[0];
+  return (
+    pathname === '/api/account/mfa/verify' ||
+    pathname === '/api/account/mfa/status' ||
+    pathname.startsWith('/api/account/mfa/enroll/') ||
+    pathname === '/mfa/verify' ||
+    pathname === '/mfa/status' ||
+    pathname.startsWith('/mfa/enroll/')
+  );
+}
+
 export const verifyAuth = async (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers.authorization;
 
@@ -158,6 +182,26 @@ export const verifyAuth = async (req: Request, res: Response, next: NextFunction
           error: 'Unauthorized: Session expired — please re-authenticate',
           reason: 'session_age_exceeded',
           maxSessionHours: MAX_SESSION_HOURS,
+        });
+      }
+    }
+
+    // Ticket 39baa66d-73fe-819d-b184-c20e9a45cfbb — Server-authoritative TOTP MFA
+    // gate. Evaluated strictly from ID-token custom claims (zero Firestore reads).
+    const mfaEnrolled = (decodedToken as { mfaEnrolled?: unknown }).mfaEnrolled === true;
+    if (mfaEnrolled && !isMfaExemptPath(req.originalUrl || req.url)) {
+      const mfaAtMs =
+        typeof (decodedToken as { mfaAt?: unknown }).mfaAt === 'number'
+          ? (decodedToken as { mfaAt: number }).mfaAt
+          : null;
+      if (mfaAtMs === null || Date.now() - mfaAtMs > MAX_MFA_AGE_MS) {
+        logger.warn('auth_mfa_required', {
+          endpoint: endpointForSecurityTelemetry(req.originalUrl || req.url),
+          method: req.method,
+        });
+        return res.status(401).json({
+          error: 'mfa_required',
+          reason: 'mfa_required',
         });
       }
     }
