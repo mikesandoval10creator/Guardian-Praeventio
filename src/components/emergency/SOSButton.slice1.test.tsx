@@ -6,27 +6,35 @@
  * pure helpers, exactly like the pre-existing long-press tests.
  *
  * Covered here:
- *   • "Race de doble fireSOS en hold repetido"    -> shouldScheduleHold
- *   • "res.json().catch(() => ({delivered:false}))"-> classifySosResponse
- *   • "captureGeo no abortable ni validado"       -> shouldPrioritizeHumanFallback
- *   • "PII (uid) crudo en analytics"              -> the payload carries a hash,
- *                                                     never the raw uid
- *   • "fallback tel: depende de project.phone"    -> the toast carries an
- *                                                     instruction when no
- *                                                     number can be dialed
+ *   • "Race de doble fireSOS en hold repetido"      -> shouldScheduleHold
+ *   • "APK HTML 200 / contrato JSON estricto"       -> classifySosResponse + submitSosAttempt
+ *   • "Origen absoluto HTTPS en APK nativo"         -> resolveSosEndpointUrl + submitSosAttempt
+ *   • "captureGeo no abortable ni validado"         -> shouldPrioritizeHumanFallback
+ *   • "PII (uid) crudo en analytics"                -> the payload carries a hash,
+ *                                                       never the raw uid
+ *   • "fallback tel: depende de project.phone"      -> the toast carries an
+ *                                                       instruction when no
+ *                                                       number can be dialed
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildSosRequest,
   classifySosResponse,
   createSosClientEventId,
   isLongPress,
   isValidGeoPoint,
+  resolveSosEndpointUrl,
   shouldPrioritizeHumanFallback,
   shouldScheduleHold,
   submitSosAttempt,
 } from './SOSButton';
+
+function fakeHeaders(contentType: string): { get: (name: string) => string | null } {
+  return {
+    get: (name: string) => (name.toLowerCase() === 'content-type' ? contentType : null),
+  };
+}
 
 describe('SOSButton — double fireSOS guard', () => {
   it('schedules the first hold', () => {
@@ -53,33 +61,53 @@ describe('SOSButton — response classification', () => {
 
   it('treats an explicit delivered:true as delivered', async () => {
     const result = await classifySosResponse({
+      headers: fakeHeaders('application/json; charset=utf-8'),
       json: async () => ({ delivered: true }),
     });
     expect(result.kind).toBe('delivered');
     expect(result.contractWarning).toBe(false);
   });
 
-  it('does NOT report zero reach for a 2xx body that is not JSON', async () => {
+  it('classifies a 2xx body that is not JSON as unverified (never delivered)', async () => {
     const result = await classifySosResponse({
       json: async () => {
-        throw new Error('Unexpected token < in JSON');
+        throw new SyntaxError('Unexpected token < in JSON');
       },
     });
-    // The server accepted the SOS; the contract drifted, but the worker must
-    // not be told that nobody was reached.
-    expect(result.kind).toBe('delivered');
+    expect(result.kind).toBe('unverified');
     expect(result.contractWarning).toBe(true);
   });
 
-  it('reports a contract warning when the response has no json() at all', async () => {
+  it('classifies a response with no json() at all as unverified', async () => {
     const result = await classifySosResponse({});
-    expect(result.kind).toBe('delivered');
+    expect(result.kind).toBe('unverified');
+    expect(result.contractWarning).toBe(true);
+  });
+
+  it('classifies a 2xx text/html response (WebView SPA fallback) as unverified', async () => {
+    const result = await classifySosResponse({
+      headers: fakeHeaders('text/html; charset=utf-8'),
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+    });
+    expect(result.kind).toBe('unverified');
+    expect(result.contractWarning).toBe(true);
+  });
+
+  it('classifies JSON missing the boolean delivered field as unverified', async () => {
+    const result = await classifySosResponse({
+      headers: fakeHeaders('application/json'),
+      json: async () => ({ ok: true }),
+    });
+    expect(result.kind).toBe('unverified');
     expect(result.contractWarning).toBe(true);
   });
 });
 
 describe('SOSButton — submitSosAttempt honours the new classification', () => {
-  it('returns zero_reach only on an explicit delivered:false', async () => {
+  it('returns zero_reach only on an explicit delivered:false (does not enqueue)', async () => {
+    const enqueue = vi.fn(async () => {});
     const attempt = await submitSosAttempt({
       clientEventId: 'k1',
       authHeader: null,
@@ -92,11 +120,14 @@ describe('SOSButton — submitSosAttempt honours the new classification', () => 
         status: 200,
         json: async () => ({ delivered: false }),
       }) as unknown as Response,
+      enqueue,
     });
     expect(attempt.kind).toBe('zero_reach');
+    expect(enqueue).not.toHaveBeenCalled();
   });
 
-  it('returns delivered when the 2xx body is unreadable', async () => {
+  it('returns unverified and enqueues with the same clientEventId when the 2xx body is unreadable', async () => {
+    const enqueue = vi.fn(async () => {});
     const attempt = await submitSosAttempt({
       clientEventId: 'k2',
       authHeader: null,
@@ -111,8 +142,120 @@ describe('SOSButton — submitSosAttempt honours the new classification', () => 
           throw new Error('not json');
         },
       }) as unknown as Response,
+      enqueue,
     });
-    expect(attempt.kind).toBe('delivered');
+    expect(attempt).toEqual({ kind: 'unverified', queued: true });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ clientEventId: 'k2', projectId: 'p1' }),
+    );
+  });
+
+  it('APK WebView HTML 200 scenario: returns unverified and enqueues with the same clientEventId', async () => {
+    const enqueue = vi.fn(async () => {});
+    const attempt = await submitSosAttempt({
+      clientEventId: 'sos-apk-html-200',
+      authHeader: 'Bearer tok',
+      body: {
+        type: 'sos', uid: 'u1', projectId: 'p1', geo: { lat: -33.45, lng: -70.67 },
+        timestamp: '2026-12-19T12:00:00.000Z',
+      },
+      fetcher: async () => ({
+        ok: true,
+        status: 200,
+        headers: fakeHeaders('text/html'),
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      }) as unknown as Response,
+      enqueue,
+    });
+    expect(attempt).toEqual({ kind: 'unverified', queued: true });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientEventId: 'sos-apk-html-200',
+        projectId: 'p1',
+        workerUid: 'u1',
+      }),
+    );
+  });
+
+  it('returns delivered and does not enqueue when Content-Type is application/json and delivered:true', async () => {
+    const enqueue = vi.fn(async () => {});
+    const attempt = await submitSosAttempt({
+      clientEventId: 'sos-json-delivered',
+      authHeader: 'Bearer tok',
+      body: {
+        type: 'sos', uid: 'u1', projectId: 'p1', geo: null,
+        timestamp: '2026-12-19T12:00:00.000Z',
+      },
+      fetcher: async () => ({
+        ok: true,
+        status: 200,
+        headers: fakeHeaders('application/json; charset=utf-8'),
+        json: async () => ({ delivered: true, alertId: 'a1' }),
+      }) as unknown as Response,
+      enqueue,
+    });
+    expect(attempt).toEqual({ kind: 'delivered' });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+});
+
+describe('SOSButton — native APK absolute origin', () => {
+  it('keeps relative /api/emergency/sos on web same-origin', () => {
+    expect(resolveSosEndpointUrl({ isNative: false })).toBe('/api/emergency/sos');
+  });
+
+  it('uses absolute HTTPS origin on native runtime', async () => {
+    const calledUrls: string[] = [];
+    const attempt = await submitSosAttempt({
+      clientEventId: 'sos-native-origin',
+      authHeader: 'Bearer tok',
+      body: {
+        type: 'sos', uid: 'u1', projectId: 'p1', geo: null,
+        timestamp: '2026-12-19T12:00:00.000Z',
+      },
+      isNative: true,
+      apiOrigin: 'https://app.praeventio.net',
+      fetcher: async (url) => {
+        calledUrls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          headers: fakeHeaders('application/json'),
+          json: async () => ({ delivered: true }),
+        } as unknown as Response;
+      },
+    });
+    expect(attempt).toEqual({ kind: 'delivered' });
+    expect(calledUrls).toEqual(['https://app.praeventio.net/api/emergency/sos']);
+  });
+
+  it('fails honestly and enqueues on native runtime when no valid HTTPS origin resolves (never falls back to relative)', async () => {
+    const fetcher = vi.fn();
+    const enqueue = vi.fn(async () => {});
+    const attempt = await submitSosAttempt({
+      clientEventId: 'sos-native-missing-origin',
+      authHeader: 'Bearer tok',
+      body: {
+        type: 'sos', uid: 'u1', projectId: 'p1', geo: null,
+        timestamp: '2026-12-19T12:00:00.000Z',
+      },
+      isNative: true,
+      apiOrigin: null,
+      fetcher,
+      enqueue,
+    });
+    expect(attempt.kind).toBe('transport_failure');
+    if (attempt.kind === 'transport_failure') {
+      expect(attempt.queued).toBe(true);
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ clientEventId: 'sos-native-missing-origin' }),
+    );
   });
 });
 

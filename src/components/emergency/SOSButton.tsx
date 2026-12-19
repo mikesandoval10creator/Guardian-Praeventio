@@ -9,11 +9,14 @@
  *
  * Confirmation pipeline:
  *   1. `navigator.geolocation.getCurrentPosition` (5s timeout, high-accuracy).
- *   2. POST `/api/emergency/sos` with `{type, uid, projectId, geo, timestamp}`.
- *   3. Spanish toast on success: "Alerta enviada — supervisores notificados".
- *   4. On HTTP/network failure, fall back to `tel:` deeplink to the
- *      project's `phone` field so the worker can still raise help even
- *      when the data path is degraded.
+ *   2. POST `/api/emergency/sos` (or absolute HTTPS origin on native APK)
+ *      with `{type, uid, projectId, geo, timestamp}`.
+ *   3. Spanish toast on verified JSON `delivered: true`:
+ *      "Alerta enviada — supervisores notificados".
+ *   4. On HTTP/network failure or unverified non-JSON response (e.g. WebView
+ *      SPA HTML 200 fallback), enqueue into the offline outbox with the same
+ *      `clientEventId` and fall back to `tel:` deeplink so the worker can
+ *      still raise help even when the data path is degraded.
  *
  * The button intentionally lives OUTSIDE the EmergencyOverlay tree because
  * the overlay is a full-screen takeover with its own action surface —
@@ -23,6 +26,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useAppMode } from '../../contexts/AppModeContext';
 import { useProject } from '../../contexts/ProjectContext';
 import { useFirebase } from '../../contexts/FirebaseContext';
@@ -53,6 +57,7 @@ import {
   formatEmergencyInstruction,
   resolveEmergencyContact,
 } from '../../services/emergency/emergencyContact';
+import { nativeManDownApiOrigin } from '../../services/mobile/nativeManDownClient';
 
 const HOLD_MS = 3_000;
 const GEO_TIMEOUT_MS = 5_000;
@@ -65,6 +70,51 @@ const SOS_FETCH_TIMEOUT_MS = 7_000;
 // Ticket "Toast timer no cancelable": the toast auto-dismiss timer must be
 // cancellable so unmounting does not update state on an unmounted component.
 const TOAST_TTL_MS = 4_000;
+const SOS_ENDPOINT_PATH = '/api/emergency/sos';
+
+/**
+ * Detect whether the bundle is running inside a native Capacitor WebView
+ * (supports Capacitor v4+ `isNativePlatform()` and legacy v3 `window.Capacitor.isNative`).
+ */
+export function isNativeCapacitorRuntime(): boolean {
+  try {
+    if (typeof Capacitor?.isNativePlatform === 'function' && Capacitor.isNativePlatform()) {
+      return true;
+    }
+  } catch {
+    // Fall through to legacy global check.
+  }
+  if (typeof window !== 'undefined') {
+    const cap = (window as unknown as {
+      Capacitor?: { isNativePlatform?: () => boolean; isNative?: boolean };
+    }).Capacitor;
+    if (typeof cap?.isNativePlatform === 'function' && cap.isNativePlatform()) return true;
+    if (cap?.isNative === true) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolve the SOS POST URL.
+ *
+ * Why: in an Android APK without `server.url`, the WebView serves the SPA from
+ * `https://localhost`, so a relative `/api/emergency/sos` resolves to the local
+ * WebView catch-all (`200 text/html` index.html) and never leaves the device.
+ * On native runtimes we therefore require an absolute HTTPS origin (via
+ * `nativeManDownApiOrigin()`), returning `null` if none is valid so the caller
+ * fails honestly and queues the SOS instead of silently hitting localhost.
+ * On same-origin web, the relative path `/api/emergency/sos` is preserved.
+ */
+export function resolveSosEndpointUrl(opts?: {
+  isNative?: boolean;
+  apiOrigin?: string | null;
+}): string | null {
+  const native = opts?.isNative ?? isNativeCapacitorRuntime();
+  if (!native) return SOS_ENDPOINT_PATH;
+  const origin = opts && 'apiOrigin' in opts ? opts.apiOrigin : nativeManDownApiOrigin();
+  if (!origin) return null;
+  return `${origin.replace(/\/+$/, '')}${SOS_ENDPOINT_PATH}`;
+}
 
 /**
  * Identity of one manual SOS attempt. It must be created before the initial
@@ -133,41 +183,60 @@ export function buildSosRequest(
 type SosAttemptResult =
   | { kind: 'delivered' }
   | { kind: 'zero_reach' }
+  | { kind: 'unverified'; queued: boolean; queueError?: unknown }
   | { kind: 'transport_failure'; error: unknown; queued: boolean; queueError?: unknown };
 
 /**
- * Ticket "res.json() con .catch(() => ({delivered:false})) enmascara contratos
- * rotos del server".
+ * Classify a 2xx response from `POST /api/emergency/sos`.
  *
- * The old code treated every unparseable body as `delivered: false`, so any
- * 2xx response that was not JSON forced the `tel:` fallback and told the
- * worker "nobody was reached" even when the server HAD delivered. The three
- * cases are now distinguished:
- *   - an explicit `delivered: false`  -> zero reach (the server says so);
- *   - a 2xx body that is not JSON      -> delivered (the server accepted it)
- *     plus a contract warning, because the contract drifted;
- *   - an explicit `delivered: true`    -> delivered.
+ * `src/server/routes/emergency.ts` always responds with JSON containing
+ * `delivered: boolean`. A 2xx `text/html` body (such as the Capacitor WebView
+ * SPA fallback on `https://localhost`), an unreadable body, or JSON lacking
+ * the boolean `delivered` field CANNOT be treated as `delivered` — doing so
+ * falsely reassures the worker ("supervisores notificados") when no SOS ever
+ * reached the server.
+ *
+ * Outcomes:
+ *   - `delivered: true`                   -> `'delivered'`
+ *   - `delivered: false`                  -> `'zero_reach'` (recorded server-side, no responder reached)
+ *   - non-JSON / non-application-json CT /
+ *     unparseable body / missing boolean
+ *     `delivered`                         -> `'unverified'` (contractWarning: true; caller must enqueue + fallback)
  */
 export async function classifySosResponse(response: {
+  headers?: { get?: (name: string) => string | null } | null;
   json?: () => Promise<unknown>;
-}): Promise<{ kind: 'delivered' | 'zero_reach'; contractWarning: boolean }> {
+}): Promise<{ kind: 'delivered' | 'zero_reach' | 'unverified'; contractWarning: boolean }> {
+  const contentType =
+    typeof response.headers?.get === 'function'
+      ? response.headers.get('content-type')
+      : null;
+  if (contentType !== null && !contentType.toLowerCase().includes('application/json')) {
+    return { kind: 'unverified', contractWarning: true };
+  }
   if (typeof response.json !== 'function') {
-    return { kind: 'delivered', contractWarning: true };
+    return { kind: 'unverified', contractWarning: true };
   }
   try {
     const parsed = await response.json();
-    const delivered = (parsed as { delivered?: unknown } | null)?.delivered;
+    if (!parsed || typeof parsed !== 'object') {
+      return { kind: 'unverified', contractWarning: true };
+    }
+    const delivered = (parsed as { delivered?: unknown }).delivered;
+    if (delivered === true) return { kind: 'delivered', contractWarning: false };
     if (delivered === false) return { kind: 'zero_reach', contractWarning: false };
-    return { kind: 'delivered', contractWarning: false };
+    return { kind: 'unverified', contractWarning: true };
   } catch {
-    return { kind: 'delivered', contractWarning: true };
+    return { kind: 'unverified', contractWarning: true };
   }
 }
 
 /**
- * Submit one SOS attempt and durably queue transport failures using the same
- * clientEventId sent on the first POST. This is the production transition the
- * outbox retry tests exercise when the server commits but its response is lost.
+ * Submit one SOS attempt and durably queue transport failures or unverified
+ * responses (e.g. WebView SPA HTML 200) using the same `clientEventId` sent on
+ * the first POST. This preserves idempotency when the server commits but its
+ * response is lost, while ensuring a non-API response is never falsely treated
+ * as delivered.
  */
 export async function submitSosAttempt(input: {
   clientEventId: string;
@@ -175,15 +244,10 @@ export async function submitSosAttempt(input: {
   body: SosRequestBody;
   fetcher: (url: string, init: RequestInit) => Promise<Response>;
   enqueue?: (event: SosEvent) => Promise<void>;
+  isNative?: boolean;
+  apiOrigin?: string | null;
 }): Promise<SosAttemptResult> {
-  let response: Response;
-  try {
-    response = await input.fetcher(
-      '/api/emergency/sos',
-      buildSosRequest(input.clientEventId, input.authHeader, input.body),
-    );
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  } catch (error) {
+  const enqueueAttempt = async (): Promise<{ queued: boolean; queueError?: unknown }> => {
     let queued = false;
     let queueError: unknown;
     if (input.body.projectId && input.enqueue) {
@@ -204,21 +268,44 @@ export async function submitSosAttempt(input: {
         queueError = err;
       }
     }
+    return queueError !== undefined ? { queued, queueError } : { queued };
+  };
+
+  let response: Response;
+  try {
+    const endpointUrl = resolveSosEndpointUrl({
+      ...(input.isNative !== undefined ? { isNative: input.isNative } : {}),
+      ...('apiOrigin' in input ? { apiOrigin: input.apiOrigin } : {}),
+    });
+    if (!endpointUrl) {
+      throw new Error('missing_native_sos_origin');
+    }
+    response = await input.fetcher(
+      endpointUrl,
+      buildSosRequest(input.clientEventId, input.authHeader, input.body),
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  } catch (error) {
+    const queueResult = await enqueueAttempt();
     return {
       kind: 'transport_failure',
       error,
-      queued,
-      ...(queueError !== undefined ? { queueError } : {}),
+      ...queueResult,
     };
   }
 
   const classified = await classifySosResponse(
-    response as unknown as { json?: () => Promise<unknown> },
+    response as unknown as {
+      headers?: { get?: (name: string) => string | null } | null;
+      json?: () => Promise<unknown>;
+    },
   );
-  if (classified.contractWarning) {
-    logger.warn('SOSButton: 2xx SOS response was not a readable JSON contract; assuming delivered', {
+  if (classified.kind === 'unverified') {
+    logger.warn('SOSButton: 2xx SOS response did not satisfy JSON contract; treating as unverified and queueing', {
       status: (response as { status?: number }).status,
     });
+    const queueResult = await enqueueAttempt();
+    return { kind: 'unverified', ...queueResult };
   }
   return classified.kind === 'zero_reach' ? { kind: 'zero_reach' } : { kind: 'delivered' };
 }
@@ -421,10 +508,16 @@ export function SOSButton(): React.ReactElement | null {
         },
       });
 
-      if (attempt.kind === 'transport_failure') {
-        logger.warn('SOSButton: /api/emergency/sos failed; queueing offline + tel: fallback', {
-          err: attempt.error,
-        });
+      if (attempt.kind === 'transport_failure' || attempt.kind === 'unverified') {
+        if (attempt.kind === 'transport_failure') {
+          logger.warn('SOSButton: /api/emergency/sos failed; queueing offline + tel: fallback', {
+            err: attempt.error,
+          });
+        } else {
+          logger.warn('SOSButton: unverified non-JSON SOS response; queued offline + tel: fallback', {
+            queued: attempt.queued,
+          });
+        }
         if (attempt.queueError !== undefined) {
           logger.error('SOSButton: failed to queue offline SOS', { qerr: attempt.queueError });
         }
@@ -433,6 +526,14 @@ export function SOSButton(): React.ReactElement | null {
         // no number to dial, say so in the toast instead of pretending.
         const human = reachAHuman({ geo });
         if (human.dialed) {
+          return;
+        }
+        if (attempt.kind === 'unverified') {
+          showToast(
+            attempt.queued
+              ? `No se pudo confirmar la entrega al servidor: tu alerta quedó en cola para reenvío. ${human.instruction ?? ''}`.trim()
+              : `No se pudo confirmar la entrega al servidor — contacta al supervisor. ${human.instruction ?? ''}`.trim(),
+          );
           return;
         }
         if (attempt.queued) {
@@ -463,10 +564,11 @@ export function SOSButton(): React.ReactElement | null {
       if (attempt.kind === 'zero_reach') throw new Error('sos_not_delivered');
       showToast('Alerta enviada — supervisores notificados');
     } catch (err) {
-      // Transport/HTTP failures are queued by submitSosAttempt and return above.
-      // This catch handles setup failures and the explicit zero-reach response.
-      // A zero-reach SOS is already recorded server-side; re-POSTing would
-      // duplicate it, so do NOT enqueue — reach a human directly via tel:.
+      // Transport/HTTP failures and unverified responses are queued by
+      // submitSosAttempt and return above. This catch handles setup failures
+      // and the explicit zero-reach response. A zero-reach SOS is already
+      // recorded server-side; re-POSTing would duplicate it, so do NOT enqueue
+      // — reach a human directly via tel:.
       const zeroReach = err instanceof Error && err.message === 'sos_not_delivered';
       logger.warn(
         zeroReach
