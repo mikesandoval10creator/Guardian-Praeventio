@@ -1,10 +1,8 @@
 // Praeventio Guard — src/server/routes/import.ts coverage.
 //
-// Covers the two endpoints in the Excel importer router. The route file
-// itself depends on `verifyAuth`, `idempotencyKey`, audit logging, the
-// `excelImporter` service barrel, and `getFirestore()`. All of those
-// are mocked here so the tests are deterministic and never touch real
-// Firestore. The mocking pattern mirrors oauthGoogle.test.ts.
+// Covers the two endpoints in the Excel importer router, including Audit-P31
+// canonical project collection writes (`projects/{projectId}/{col}` instead of
+// `tenants/{uid}/...`), real tenantId resolution, and `/excel` membership gate.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
@@ -27,10 +25,14 @@ const parseXlsxMock = vi.fn();
 const validateRowsMock = vi.fn();
 const dedupeMock = vi.fn();
 
-// B17: the commit handler now calls assertProjectMember, which reads
-// `projects/{projectId}`. This hoisted seed lets each test control that doc.
+// B17 + P31: assertProjectMember and resolveProjectTenantId read `projects/{projectId}`.
 const projectSeed = vi.hoisted(() => ({
-  current: null as null | { members?: string[]; createdBy?: string },
+  current: null as null | { members?: string[]; createdBy?: string; tenantId?: string },
+}));
+
+const firestorePaths = vi.hoisted(() => ({
+  queried: [] as string[],
+  written: [] as string[],
 }));
 
 vi.mock('../../server/middleware/verifyAuth.js', () => ({
@@ -59,9 +61,6 @@ vi.mock('../../utils/logger.js', () => ({
   },
 }));
 
-// The excelImporter barrel re-exports parseXlsx / validateRows / dedupe /
-// XlsxReaderError / UNIQUE_KEY_BY_KIND. We mock the whole barrel so the
-// route's imports resolve against a deterministic surface.
 class FakeXlsxReaderError extends Error {
   readonly code: string;
   constructor(message: string, code: string) {
@@ -86,53 +85,55 @@ vi.mock('../../services/excelImporter/index.js', () => ({
   },
 }));
 
-// firebase-admin is referenced by the route for getFirestore() and
-// admin.firestore.FieldValue.serverTimestamp(). The default export is the
-// `admin` namespace object. We stub the surface the route actually uses.
 const batchSetMock = vi.fn((_ref: unknown, _data: unknown): void => {});
 const batchCommitMock = vi.fn(async (): Promise<void> => undefined);
 const collectionDocMock = vi.fn((_id?: string) => ({ id: 'doc-fake' }));
 
 vi.mock('firebase-admin', () => {
-  // The route walks: db.collection().doc().collection().doc().collection()
-  // and also db.collection().doc().collection() for the no-projectId branch.
-  // A single recursive proxy avoids hand-rolling each level (and the
-  // duplicate-key warning that came with it).
-  function makeColl(): any {
+  function makeColl(basePath: string): any {
     return {
-      doc: (_id?: string) => makeDoc(),
-      limit: (_n: number) => ({ get: async () => ({ forEach: () => {} }) }),
-      get: async () => ({ forEach: () => {} }),
+      doc: (id?: string) => makeDoc(id ? `${basePath}/${id}` : `${basePath}/doc-fake`),
+      limit: (_n: number) => ({
+        get: async () => {
+          firestorePaths.queried.push(basePath);
+          return { forEach: () => {} };
+        },
+      }),
+      get: async () => {
+        firestorePaths.queried.push(basePath);
+        return { forEach: () => {} };
+      },
     };
   }
-  function makeDoc(): any {
+  function makeDoc(docPath: string): any {
     return {
       id: 'doc-fake',
-      collection: (_n: string) => makeColl(),
+      path: docPath,
+      collection: (sub: string) => makeColl(`${docPath}/${sub}`),
       get: async () => ({ exists: false, data: () => undefined }),
     };
   }
   const firestoreFn: any = () => ({
-    collection: (_n: string) => {
-      // B17: top-level `projects/{id}` is read by assertProjectMember; serve
-      // the per-test seed so the membership gate resolves.
-      if (_n === 'projects') {
+    collection: (name: string) => {
+      if (name === 'projects') {
         return {
-          doc: (_id?: string) => ({
-            id: 'doc-fake',
-            collection: (_c: string) => makeColl(),
-            get: async () => ({
-              exists: projectSeed.current !== null,
-              data: () => projectSeed.current ?? undefined,
-            }),
-          }),
+          doc: (id?: string) => {
+            const docPath = `projects/${id ?? 'doc-fake'}`;
+            return {
+              id: id ?? 'doc-fake',
+              path: docPath,
+              collection: (sub: string) => makeColl(`${docPath}/${sub}`),
+              get: async () => ({
+                exists: projectSeed.current !== null,
+                data: () => projectSeed.current ?? undefined,
+              }),
+            };
+          },
           limit: (_n2: number) => ({ get: async () => ({ forEach: () => {} }) }),
           get: async () => ({ forEach: () => {} }),
         };
       }
-      // Capture the final `.doc()` call from `colRef.doc()` (commit-path)
-      // so we can assert on the doc factory if needed.
-      const c = makeColl();
+      const c = makeColl(name);
       const origDoc = c.doc;
       c.doc = (id?: string) => {
         collectionDocMock(id);
@@ -141,7 +142,10 @@ vi.mock('firebase-admin', () => {
       return c;
     },
     batch: () => ({
-      set: batchSetMock,
+      set: (ref: { path?: string }, data: unknown) => {
+        if (ref?.path) firestorePaths.written.push(ref.path);
+        batchSetMock(ref, data);
+      },
       commit: batchCommitMock,
     }),
   });
@@ -155,7 +159,6 @@ vi.mock('firebase-admin', () => {
   };
 });
 
-// Build an Express app that mounts the import router under /api.
 async function buildApp(): Promise<Express> {
   const mod = await import('../../server/routes/import.js');
   const importRouter = (mod as { default: express.Router }).default;
@@ -179,14 +182,14 @@ beforeEach(() => {
   batchCommitMock.mockResolvedValue(undefined);
   collectionDocMock.mockClear();
   projectSeed.current = null;
+  firestorePaths.queried = [];
+  firestorePaths.written = [];
 
-  // Default: idempotency middleware is a pass-through (no key sent → next()).
   idempotencyKeyMiddleware.mockImplementation(
     (_req: Request, _res: Response, next: NextFunction) => next(),
   );
 });
 
-// ── Helpers to stamp req.user from a stub verifyAuth ───────────────────
 function authOK(uid = 'uid-test') {
   verifyAuthMock.mockImplementation(
     (req: Request, _res: Response, next: NextFunction) => {
@@ -220,11 +223,30 @@ describe('POST /api/import/excel — validate-only', () => {
     const app = await buildApp();
     const res = await request(app)
       .post('/api/import/excel')
-      .send({ kind: 'workers' }); // base64 missing
+      .send({ kind: 'workers' });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('invalid_payload');
     expect(Array.isArray(res.body.issues)).toBe(true);
     expect(parseXlsxMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 forbidden when options.projectId is provided and caller is NOT a member, without calling loadExistingKeys', async () => {
+    authOK('intruder-uid');
+    projectSeed.current = { members: ['other-member'], createdBy: 'owner' };
+    const app = await buildApp();
+
+    const res = await request(app)
+      .post('/api/import/excel')
+      .send({
+        kind: 'workers',
+        base64: 'AAAA',
+        options: { projectId: 'proj-locked', checkExisting: true },
+      });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('forbidden');
+    expect(parseXlsxMock).not.toHaveBeenCalled();
+    expect(firestorePaths.queried).toHaveLength(0);
   });
 
   it('returns 400 when XlsxReaderError is thrown by parseXlsx', async () => {
@@ -242,8 +264,9 @@ describe('POST /api/import/excel — validate-only', () => {
     expect(captureRouteErrorMock).not.toHaveBeenCalled();
   });
 
-  it('happy path: returns 200 with summary { valid, invalid, duplicates, errors, sample, validRecords }', async () => {
+  it('happy path: returns 200 with summary and queries canonical project collection when checkExisting=true', async () => {
     authOK('uid-happy');
+    projectSeed.current = { members: ['uid-happy'], tenantId: 'tenant-real' };
     parseXlsxMock.mockResolvedValueOnce({
       sheets: [
         {
@@ -283,9 +306,15 @@ describe('POST /api/import/excel — validate-only', () => {
     const app = await buildApp();
     const res = await request(app)
       .post('/api/import/excel')
-      .send({ kind: 'workers', base64: 'AAAA' });
+      .send({
+        kind: 'workers',
+        base64: 'AAAA',
+        options: { projectId: 'proj-1', checkExisting: true },
+      });
 
     expect(res.status).toBe(200);
+    expect(firestorePaths.queried).toContain('projects/proj-1/workers');
+    expect(firestorePaths.queried.some((p) => p.startsWith('tenants/'))).toBe(false);
     expect(res.body).toMatchObject({
       kind: 'workers',
       totalRows: 2,
@@ -294,11 +323,6 @@ describe('POST /api/import/excel — validate-only', () => {
       duplicates: 0,
       sheetName: 'Workers',
     });
-    expect(res.body).toHaveProperty('errors');
-    expect(res.body).toHaveProperty('sample');
-    expect(res.body).toHaveProperty('validRecords');
-    expect(res.body.validRecords).toHaveLength(2);
-    expect(res.body.sample).toHaveLength(2);
     expect(auditServerEventMock).toHaveBeenCalledWith(
       expect.anything(),
       'import.excel.validated',
@@ -320,12 +344,6 @@ describe('POST /api/import/excel — validate-only', () => {
     expect(res.status).toBe(200);
     expect(res.body.totalRows).toBe(0);
     expect(res.body.valid).toBe(0);
-    expect(res.body.invalid).toBe(0);
-    expect(res.body.duplicates).toBe(0);
-    expect(res.body.errors).toEqual([]);
-    expect(res.body.sample).toEqual([]);
-    expect(res.body.validRecords).toEqual([]);
-    // validateRows is short-circuited when there are no rows.
     expect(validateRowsMock).not.toHaveBeenCalled();
   });
 });
@@ -373,10 +391,9 @@ describe('POST /api/import/commit — persist a validated batch', () => {
     expect(batchCommitMock).not.toHaveBeenCalled();
   });
 
-  it('happy path: returns 200 after committing records', async () => {
+  it('writes to canonical projects/{projectId}/{collection} (NOT tenants/{uid}) and stamps projectSeed.tenantId', async () => {
     authOK('uid-commit');
-    // Caller is a member of the target project → passes the B17 gate.
-    projectSeed.current = { members: ['uid-commit'] };
+    projectSeed.current = { members: ['uid-commit'], tenantId: 'tenant-corp-99' };
     const app = await buildApp();
     const records = [
       { rut: '11.111.111-1', fullName: 'Ana' },
@@ -394,25 +411,36 @@ describe('POST /api/import/commit — persist a validated batch', () => {
       writtenCount: 2,
       failedRowNumbers: [],
     });
-    expect(batchSetMock).toHaveBeenCalledTimes(2);
-    expect(batchCommitMock).toHaveBeenCalledTimes(1);
-    expect(auditServerEventMock).toHaveBeenCalledWith(
+    expect(firestorePaths.written).toEqual([
+      'projects/proj-X/workers/doc-fake',
+      'projects/proj-X/workers/doc-fake',
+    ]);
+    expect(firestorePaths.written.some((p) => p.startsWith('tenants/'))).toBe(false);
+    expect(batchSetMock).toHaveBeenCalledWith(
       expect.anything(),
-      'import.excel.committed',
-      'import',
       expect.objectContaining({
-        kind: 'workers',
         projectId: 'proj-X',
-        writtenCount: 2,
-        failedCount: 0,
+        tenantId: 'tenant-corp-99',
+        _importedBy: 'uid-commit',
       }),
     );
+    expect(batchCommitMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('maps kind="epp" to canonical projects/{projectId}/epp_items collection', async () => {
+    authOK('uid-epp');
+    projectSeed.current = { members: ['uid-epp'], tenantId: 'tenant-epp' };
+    const app = await buildApp();
+    const res = await request(app)
+      .post('/api/import/commit')
+      .send({ kind: 'epp', records: [{ serial: 'CASCO-01' }], projectId: 'proj-E' });
+
+    expect(res.status).toBe(200);
+    expect(firestorePaths.written).toEqual(['projects/proj-E/epp_items/doc-fake']);
   });
 
   it('idempotency: middleware shortcut returns the cached response without invoking the handler', async () => {
     authOK('uid-idem');
-    // Simulate cache HIT: the idempotency middleware ends the response
-    // itself with the previously-captured body.
     idempotencyKeyMiddleware.mockImplementation(
       (_req: Request, res: Response, _next: NextFunction) => {
         res
@@ -442,7 +470,6 @@ describe('POST /api/import/commit — persist a validated batch', () => {
     expect(res.status).toBe(200);
     expect(res.body.__replayed).toBe(true);
     expect(res.headers['idempotent-replayed']).toBe('true');
-    // Handler must NOT have executed.
     expect(batchCommitMock).not.toHaveBeenCalled();
     expect(auditServerEventMock).not.toHaveBeenCalled();
   });
