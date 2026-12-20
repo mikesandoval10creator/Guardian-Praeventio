@@ -3,8 +3,9 @@
 #
 # Levanta la conversación contra UNA imagen ya corriendo y captura evidencia
 # literal de: /api/health (coherencia status↔checks), CSP, CORS (positivo y
-# negativo), deep links SPA y /.well-known/*. Cada check queda en un log
-# auditable y en un JSON de evidencia. Sale ≠ 0 si algún check falla.
+# negativo), deep links SPA, /.well-known/* y /assets/force-graph-layout-*.wasm.
+# Cada check queda en un log auditable y en un JSON de evidencia. Sale ≠ 0 si
+# algún check falla.
 #
 # Uso:
 #   scripts/ops-contract-probe.sh <api|frontend> <base-url> <sha256-esperado>
@@ -29,12 +30,19 @@ TSV="$TSV_DIR/checks.tsv"
 BODY="$TSV_DIR/body"
 HEAD="$TSV_DIR/headers"
 PASS=0
+SKIP=0
 FAIL=0
 
 record() { # name result observed
   printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$TSV"
   echo "[$2] $1 — $3"
-  if [ "$2" = "PASS" ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+  if [ "$2" = "PASS" ]; then
+    PASS=$((PASS + 1))
+  elif [ "$2" = "SKIP" ]; then
+    SKIP=$((SKIP + 1))
+  else
+    FAIL=$((FAIL + 1))
+  fi
 }
 
 fetch() { # url [curl extra args...] → $HEAD headers, $BODY body, $CODE status
@@ -52,6 +60,64 @@ wait_ready() { # url → espera hasta 120s a que responda 200
   return 1
 }
 
+probe_graph_layout_wasm() {
+  # El digest queda inlineado en el bundle JS (forceGraphOptIn.ts), no en index.html.
+  # Buscamos en los chunks de entrada y en los chunks lazy de RiskNetwork/forceGraph.
+  fetch "$BASE_URL/"
+  local entry_js
+  entry_js=$(grep -oE '/assets/[^"'\'' ]+\.js' "$BODY" | sort -u || true)
+  local asset=""
+  local lazy_candidates=""
+
+  for js_path in $entry_js; do
+    fetch "$BASE_URL$js_path"
+    if [ "$CODE" = "200" ]; then
+      asset=$(grep -oE 'force-graph-layout-[a-f0-9]{64}\.wasm' "$BODY" | head -1 || true)
+      if [ -n "$asset" ]; then
+        break
+      fi
+      local more
+      more=$(grep -oE '(assets/)?(RiskNetwork|forceGraph|KnowledgeGraph)[^"'\'' ]*\.js' "$BODY" | sed -E 's|^/?assets/|/assets/|; s|^([^/])|/assets/\1|' | sort -u || true)
+      if [ -n "$more" ]; then
+        lazy_candidates="$lazy_candidates $more"
+      fi
+    fi
+  done
+
+  if [ -z "$asset" ] && [ -n "$lazy_candidates" ]; then
+    for js_path in $(printf '%s\n' $lazy_candidates | sort -u); do
+      fetch "$BASE_URL$js_path"
+      if [ "$CODE" = "200" ]; then
+        asset=$(grep -oE 'force-graph-layout-[a-f0-9]{64}\.wasm' "$BODY" | head -1 || true)
+        if [ -n "$asset" ]; then
+          break
+        fi
+      fi
+    done
+  fi
+
+  if [ -z "$asset" ]; then
+    record "graph-layout-wasm" "SKIP" "sin artefacto force-graph-layout-*.wasm en el bundle (build sin VITE_GRAPH_LAYOUT_WASM_SHA256)"
+    return 0
+  fi
+
+  local expected_sha
+  expected_sha=$(printf '%s' "$asset" | sed -E 's/^force-graph-layout-([a-f0-9]{64})\.wasm$/\1/')
+  fetch "$BASE_URL/assets/$asset"
+  local actual_bytes actual_sha
+  actual_bytes=$(wc -c < "$BODY" | tr -d ' ')
+  actual_sha=$(sha256sum "$BODY" | awk '{print $1}')
+
+  if [ "$CODE" = "200" ] \
+     && grep -qi '^content-type:.*application/wasm' "$HEAD" \
+     && [ "$actual_bytes" -gt 0 ] \
+     && [ "$actual_sha" = "$expected_sha" ]; then
+    record "graph-layout-wasm" "PASS" "200 application/wasm, ${actual_bytes} bytes, sha256=${actual_sha} coincide con /assets/${asset}"
+  else
+    record "graph-layout-wasm" "FAIL" "code=$CODE bytes=$actual_bytes sha256=$actual_sha expected=$expected_sha type=$(grep -i '^content-type' "$HEAD" | tr -d '\r')"
+  fi
+}
+
 echo "=== ops-contract-probe mode=$MODE base=$BASE_URL ==="
 
 if [ "$MODE" = "api" ]; then
@@ -66,7 +132,7 @@ if wait_ready "$READY_URL"; then
   record "ready" "PASS" "$READY_URL responde 200"
 else
   record "ready" "FAIL" "$READY_URL nunca respondió 200 (contenedor no levantó)"
-  echo "=== resumen: pass=$PASS fail=$FAIL ==="
+  echo "=== resumen: pass=$PASS skip=$SKIP fail=$FAIL ==="
   exit 1
 fi
 
@@ -143,6 +209,9 @@ if [ "$MODE" = "api" ]; then
   else
     record "aasa" "FAIL" "code=$CODE bytes=$(wc -c < "$BODY")"
   fi
+
+  # ── 8. force-graph-layout WASM asset (si el build configuró VITE_GRAPH_LAYOUT_WASM_SHA256) ──
+  probe_graph_layout_wasm
 else
   # ── frontend (nginx estático) ──
   fetch "$BASE_URL/healthz"
@@ -185,22 +254,25 @@ else
   else
     record "aasa" "FAIL" "code=$CODE bytes=$(wc -c < "$BODY")"
   fi
+
+  # ── force-graph-layout WASM asset (nginx application/wasm + sha256) ──
+  probe_graph_layout_wasm
 fi
 
-echo "=== resumen: pass=$PASS fail=$FAIL ==="
+echo "=== resumen: pass=$PASS skip=$SKIP fail=$FAIL ==="
 
 # JSON de evidencia (best-effort; el log literal es la autoridad)
 EVIDENCE_JSON="${EVIDENCE_JSON:-ops-contract-evidence-$MODE.json}"
 if command -v python3 >/dev/null 2>&1; then
-  python3 - "$TSV" "$EVIDENCE_JSON" "$MODE" "$BASE_URL" "$PASS" "$FAIL" <<'PY'
+  python3 - "$TSV" "$EVIDENCE_JSON" "$MODE" "$BASE_URL" "$PASS" "$SKIP" "$FAIL" <<'PY'
 import csv, json, sys
-tsv, out, mode, base, p, f = sys.argv[1:7]
+tsv, out, mode, base, p, s, f = sys.argv[1:8]
 checks = []
 with open(tsv, encoding='utf-8') as fh:
     for row in csv.reader(fh, delimiter='\t'):
         if len(row) == 3:
             checks.append({'check': row[0], 'result': row[1], 'observed': row[2]})
-json.dump({'mode': mode, 'base_url': base, 'pass': int(p), 'fail': int(f), 'checks': checks},
+json.dump({'mode': mode, 'base_url': base, 'pass': int(p), 'skip': int(s), 'fail': int(f), 'checks': checks},
           open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
 print(f'evidence json → {out}')
 PY

@@ -34,6 +34,8 @@ out/
 .next/
 coverage/
 .nyc_output/
+wasm/**/target
+wasm/**/dist
 
 # ── Tests / dev tooling not needed at runtime ────────────────────────────
 tests/
