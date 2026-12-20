@@ -5,7 +5,7 @@
 
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { UserCog, WifiOff } from 'lucide-react';
+import { AlertTriangle, UserCog, WifiOff } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
@@ -15,15 +15,35 @@ import {
   type WorkerProfile,
   type Industry,
 } from '../services/criticalRoles/criticalRolesMap';
+import { humanErrorMessage } from '../lib/humanError';
 import type { Worker } from '../types';
 
-function workerToProfile(w: Worker): WorkerProfile {
+const ACTIVE_WORKER_STATUSES = new Set(['active', 'activo', 'activa']);
+
+/**
+ * Normalize legacy Spanish/English worker status values (`active`, `activo`,
+ * `activa`, case-insensitive). Missing or unknown status is treated honestly
+ * as inactive.
+ */
+export function isWorkerStatusActive(status: unknown): boolean {
+  if (typeof status !== 'string') return false;
+  return ACTIVE_WORKER_STATUSES.has(status.trim().toLowerCase());
+}
+
+/**
+ * Map a Firestore `Worker` record into a `WorkerProfile` for critical-role
+ * coverage. `Worker` does not carry a verified license/document registry field
+ * (`requiredEPP` lists PPE gear, NOT legal licenses like `licencia_grua`), so
+ * `activeDocuments` stays `[]` rather than fabricating document compliance from
+ * EPP requirements.
+ */
+export function workerToProfile(w: Worker): WorkerProfile {
   return {
     uid: w.id,
     fullName: w.name,
-    isActive: w.status === 'active',
-    activeTrainings: w.certifications ?? [],
-    activeDocuments: w.requiredEPP ?? [],
+    isActive: isWorkerStatusActive(w.status),
+    activeTrainings: Array.isArray(w.certifications) ? w.certifications : [],
+    activeDocuments: [],
     trainingsInProgress: [],
   };
 }
@@ -32,11 +52,13 @@ export function CriticalRolesPage() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
-  const { data: workers, loading } = useFirestoreCollection<Worker>(
-    selectedProject ? `projects/${selectedProject.id}/workers` : '',
+  const { data: workers, loading, error } = useFirestoreCollection<Worker>(
+    selectedProject ? `projects/${selectedProject.id}/workers` : null,
   );
 
-  const industry = (selectedProject?.industry ?? 'construction') as Industry;
+  const hasDeclaredIndustry =
+    typeof selectedProject?.industry === 'string' && selectedProject.industry.trim().length > 0;
+  const industry = (hasDeclaredIndustry ? selectedProject!.industry : 'construction') as Industry;
   const roles = useMemo(() => getRolesForIndustry(industry), [industry]);
   const profiles = useMemo(() => workers.map(workerToProfile), [workers]);
 
@@ -78,19 +100,45 @@ export function CriticalRolesPage() {
         )}
       </header>
 
+      {!hasDeclaredIndustry && (
+        <div
+          role="status"
+          data-testid="critical-roles-industry-fallback"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2"
+        >
+          <span className="px-2 py-0.5 rounded-md bg-amber-500/20 font-black uppercase tracking-wider text-[10px]">
+            construction
+          </span>
+          <span>
+            El proyecto no tiene industria configurada; se muestra el catálogo de construcción por defecto.
+          </span>
+        </div>
+      )}
+
       {loading && (
         <div className="rounded-2xl border border-default-token bg-surface p-6 text-center text-sm text-secondary-token" data-testid="critical-roles-loading">
           {t('common.loading', 'Cargando…')}
         </div>
       )}
 
-      {!loading && roles.length === 0 && (
+      {!loading && error && (
+        <div
+          role="alert"
+          data-testid="critical-roles-error"
+          className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-700 dark:text-rose-300 flex items-start gap-2.5"
+        >
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+          <span>{humanErrorMessage(error)}</span>
+        </div>
+      )}
+
+      {!loading && !error && roles.length === 0 && (
         <div className="rounded-2xl border border-default-token bg-surface p-6 text-center text-sm text-secondary-token">
           {t('criticalRoles.page.noRoles', 'No hay roles críticos definidos para esta industria.')}
         </div>
       )}
 
-      {!loading && roles.length > 0 && (
+      {!loading && !error && roles.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {roles.map((role) => (
             <CriticalRoleCoverageCard
