@@ -168,6 +168,91 @@ describe('drivers + ranking', () => {
     expect(res.body.ranking[1]).toMatchObject({ canOperate: false, blockers: ['too_many_incidents'] });
   });
 
+  it('GET ranking passes fatigueScore to computeDriverScore (P28-04: fatigueScore 90 yields canOperate:false and matches service)', async () => {
+    const futureExpiry = new Date(Date.now() + 365 * 86_400_000).toISOString();
+    H.db!._seed(`${DRIVERS}/fatigado`, {
+      licenseClass: 'A4',
+      licenseExpiresAt: futureExpiry,
+      yearsExperience: 6,
+      incidents12m: 0,
+      speedingEvents30d: 0,
+      fatigueScore: 90,
+      hoursThisWeek: 40,
+    });
+    H.db!._seed(`${DRIVERS}/sano`, {
+      licenseClass: 'A4',
+      licenseExpiresAt: futureExpiry,
+      yearsExperience: 6,
+      incidents12m: 0,
+      speedingEvents30d: 0,
+      fatigueScore: 0,
+      hoursThisWeek: 20,
+    });
+
+    const actual = await vi.importActual<
+      typeof import('../../services/drivingSafety/drivingSafetyService.js')
+    >('../../services/drivingSafety/drivingSafetyService.js');
+    H.score.mockImplementation((profile) => actual.computeDriverScore(profile));
+
+    const res = await request(buildApp()).get('/api/sprint-k/p1/driving/ranking').set(uid());
+    expect(res.status).toBe(200);
+    expect(H.score.mock.calls[0][0].fatigueScore).toBe(90);
+
+    const byUid = new Map(
+      res.body.ranking.map((r: { workerUid: string }) => [r.workerUid, r]),
+    );
+    const fatigado = byUid.get('fatigado') as {
+      safetyScore: number;
+      level: string;
+      canOperate: boolean;
+      blockers: string[];
+      fatigueScore: number;
+    };
+    const sano = byUid.get('sano') as {
+      safetyScore: number;
+      level: string;
+      canOperate: boolean;
+      blockers: string[];
+      fatigueScore: number;
+    };
+
+    expect(fatigado.canOperate).toBe(false);
+    expect(fatigado.level).toBe('critical');
+    expect(fatigado.safetyScore).toBe(0);
+    expect(fatigado.blockers.some((b) => /Fatiga crítica/i.test(b))).toBe(true);
+    expect(sano.canOperate).toBe(true);
+
+    // Exact parity between GET /driving/ranking and direct computeDriverScore (DriverScoreCard path).
+    const direct = actual.computeDriverScore({
+      workerUid: 'fatigado',
+      licenseClass: 'A4',
+      licenseExpiresAt: futureExpiry,
+      yearsExperience: 6,
+      incidents12m: 0,
+      speedingEvents30d: 0,
+      fatigueScore: 90,
+    });
+    expect(fatigado.safetyScore).toBe(direct.safetyScore);
+    expect(fatigado.level).toBe(direct.level);
+    expect(fatigado.canOperate).toBe(direct.canOperate);
+    expect(fatigado.blockers).toEqual(direct.blockers);
+  });
+
+  it('GET ranking defaults missing fatigueScore to 0 without failing', async () => {
+    const futureExpiry = new Date(Date.now() + 365 * 86_400_000).toISOString();
+    H.db!._seed(`${DRIVERS}/sin-fatiga`, {
+      licenseClass: 'B',
+      licenseExpiresAt: futureExpiry,
+      yearsExperience: 3,
+      incidents12m: 0,
+      speedingEvents30d: 0,
+    });
+    const res = await request(buildApp()).get('/api/sprint-k/p1/driving/ranking').set(uid());
+    expect(res.status).toBe(200);
+    expect(H.score.mock.calls[0][0].fatigueScore).toBe(0);
+    expect(res.body.ranking[0].fatigueScore).toBe(0);
+  });
+
   // [Hy3-audit] Adversarial probes — fail-closed read degradation.
   // Resolves [Audit-2026-08-31] DrivingSafety — error de lectura Firestore
   // se convierte en 200 vacío. Before this fix, a backend outage was
