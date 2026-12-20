@@ -1,19 +1,12 @@
 // @vitest-environment jsdom
 //
-// P1 [VIDA] — Evacuation route shape guard tests (ticket 438aa66d-73fe-81a2-81f6-d896b1294efb).
-//
-// Prevents the runtime ErrorBoundary crash ("SISTEMA INTERRUMPIDO"):
-//   TypeError: Cannot read properties of undefined (reading 'map') at Evacuation.tsx:761
-//
-// Covers:
-//   - Normal structured route response → renders instructions, ETA, alert level
-//   - Degraded string response (SLM fallback) → normalizes into instructions without crash
-//   - Null / undefined response → honest no-route state without crash
-//   - Partial object missing `instrucciones` (e.g. `{}` or E2E mock `{ ok: true, mock: true, source: 'e2e-mode' }`) → honest no-route state without crash
+// P1 [VIDA] — Evacuation route shape guard + Audit-P23 tests
+// (tickets 438aa66d-73fe-81a2-81f6-d896b1294efb & 439aa66d-73fe-81f0-ba08-e92991b254ae).
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import type { EmergencyDeliveryStatus } from '../services/emergency/emergencyDeliveryOutbox';
 
 const mocks = vi.hoisted(() => ({
   selectedProject: {
@@ -31,7 +24,9 @@ const mocks = vi.hoisted(() => ({
   isOnline: true,
   calculateDynamicEvacuationRoute: vi.fn(),
   generateEmergencyPlan: vi.fn(),
+  slmGenerate: vi.fn(),
   triggerEmergency: vi.fn(),
+  emergencyDeliveryStatus: null as EmergencyDeliveryStatus | null,
   addNode: vi.fn(),
   addDoc: vi.fn(),
   idbGet: vi.fn(),
@@ -93,7 +88,10 @@ vi.mock('../hooks/useOnlineStatus', () => ({
 }));
 
 vi.mock('../contexts/EmergencyContext', () => ({
-  useEmergency: () => ({ triggerEmergency: mocks.triggerEmergency }),
+  useEmergency: () => ({
+    triggerEmergency: mocks.triggerEmergency,
+    emergencyDeliveryStatus: mocks.emergencyDeliveryStatus,
+  }),
 }));
 
 vi.mock('../hooks/useSeismicMonitor', () => ({
@@ -102,7 +100,7 @@ vi.mock('../hooks/useSeismicMonitor', () => ({
 
 vi.mock('../hooks/useSlmOffline', () => ({
   useSlmOffline: () => ({
-    generate: vi.fn(),
+    generate: (...args: unknown[]) => mocks.slmGenerate(...args),
     status: 'idle',
     slmAvailable: false,
   }),
@@ -156,13 +154,21 @@ describe('normalizeDynamicEvacuationRoute', () => {
   });
 });
 
-describe('Evacuation — route shape guard (P136)', () => {
+describe('Evacuation — route shape guard (P136) + Audit-P23', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.selectedProject = {
+      id: 'proj-1',
+      name: 'Faena Central',
+      industry: 'Minería',
+      coordinates: { lat: -33.4489, lng: -70.6693 },
+    };
     mocks.nodes = [];
     mocks.isOnline = true;
+    mocks.emergencyDeliveryStatus = null;
     mocks.idbGet.mockResolvedValue(null);
     mocks.triggerEmergency.mockResolvedValue(undefined);
+    mocks.slmGenerate.mockResolvedValue('Plan de evacuación generado');
   });
 
   afterEach(() => {
@@ -246,7 +252,6 @@ describe('Evacuation — route shape guard (P136)', () => {
     expect(screen.queryByTestId('evacuation-instructions-list')).not.toBeInTheDocument();
     expect(screen.getByTestId('evacuation-meeting-point').textContent).toBe('Sin ruta disponible');
 
-    // Also test empty object `{}` on a subsequent recalculation.
     mocks.calculateDynamicEvacuationRoute.mockResolvedValue({});
     fireEvent.click(screen.getByRole('button', { name: /Recalcular Ruta/i }));
 
@@ -256,5 +261,114 @@ describe('Evacuation — route shape guard (P136)', () => {
 
     expect(screen.queryByTestId('evacuation-instructions-list')).not.toBeInTheDocument();
     expect(screen.getByTestId('evacuation-meeting-point').textContent).toBe('Sin ruta disponible');
+  });
+
+  it('blocks manual alarm without selectedProject (0 triggerEmergency calls + visible alert)', async () => {
+    mocks.selectedProject = null;
+    render(<Evacuation />);
+
+    fireEvent.click(screen.getByTestId('evacuation-manual-alarm-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evacuation-alarm-error')).toBeInTheDocument();
+    });
+    expect(mocks.triggerEmergency).not.toHaveBeenCalled();
+  });
+
+  it('passes selected emergency type to triggerEmergency instead of hardcoded sismo', async () => {
+    render(<Evacuation />);
+
+    fireEvent.change(screen.getByTestId('evacuation-alarm-type'), {
+      target: { value: 'incendio' },
+    });
+    fireEvent.click(screen.getByTestId('evacuation-manual-alarm-btn'));
+
+    await waitFor(() => {
+      expect(mocks.triggerEmergency).toHaveBeenCalledWith('incendio', 'proj-1');
+    });
+  });
+
+  it('renders emergencyDeliveryStatus for pending, accepted, and failed states', () => {
+    mocks.emergencyDeliveryStatus = {
+      clientEventId: 'ev-1',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'pending',
+      queued: true,
+    };
+    const { rerender } = render(<Evacuation />);
+    expect(screen.getByTestId('evacuation-delivery-status').textContent).toMatch(/pendiente/i);
+
+    mocks.emergencyDeliveryStatus = {
+      clientEventId: 'ev-1',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'accepted',
+      queued: false,
+      ack: { accepted: true, persisted: true, delivered: true, serverEventId: 'ev-1' },
+    };
+    rerender(<Evacuation />);
+    expect(screen.getByTestId('evacuation-delivery-status').textContent).toMatch(/confirmada por servidor/i);
+
+    mocks.emergencyDeliveryStatus = {
+      clientEventId: 'ev-1',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'failed',
+      queued: false,
+      failureKind: 'server',
+      error: 'HTTP 500',
+    };
+    rerender(<Evacuation />);
+    expect(screen.getByTestId('evacuation-delivery-status').textContent).toMatch(/no confirmada/i);
+  });
+
+  it('clears loaded route and emergency plan when selectedProject changes', async () => {
+    mocks.calculateDynamicEvacuationRoute.mockResolvedValue({
+      rutaSegura: 'Ruta Norte',
+      rutasBloqueadas: [],
+      tiempoEstimado: '2 min',
+      nivelAlerta: 'Amarillo',
+      instrucciones: ['Salir por puerta norte'],
+      puntoEncuentroNombre: 'Patio Norte',
+      startPoint: null,
+      endPoint: null,
+    });
+    mocks.slmGenerate.mockResolvedValue('Procedimiento de evacuación Faena Central');
+
+    const { rerender } = render(<Evacuation />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Recalcular Ruta/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('evacuation-instructions-list')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Generar Plan de Emergencia/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Procedimiento de evacuación Faena Central')).toBeInTheDocument();
+    });
+
+    // Switch project → route & plan from proj-1 MUST disappear.
+    mocks.selectedProject = {
+      id: 'proj-2',
+      name: 'Faena Sur',
+      industry: 'Construcción',
+      coordinates: { lat: -36.8, lng: -73.0 },
+    };
+    rerender(<Evacuation />);
+
+    expect(screen.queryByTestId('evacuation-instructions-list')).not.toBeInTheDocument();
+    expect(screen.queryByText('Procedimiento de evacuación Faena Central')).not.toBeInTheDocument();
+  });
+
+  it('surfaces visible planError alert when slmOffline.generate rejects', async () => {
+    mocks.slmGenerate.mockRejectedValueOnce(new Error('network_unavailable'));
+
+    render(<Evacuation />);
+    fireEvent.click(screen.getByRole('button', { name: /Generar Plan de Emergencia/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('evacuation-plan-error')).toBeInTheDocument();
+    });
   });
 });
