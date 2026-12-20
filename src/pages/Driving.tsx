@@ -56,6 +56,7 @@ import { useSpeedMonitor } from '../services/driving/speedTrigger';
 // from the GPS speed monitor below and reports sustained ≥0.5g braking
 // fire-and-forget; failures are swallowed so driving UX never breaks.
 import { useBrakeTelemetry } from '../hooks/useDriving';
+import { useGeolocationTracking } from '../hooks/useGeolocationTracking';
 import { useToast } from '../hooks/useToast';
 import { ToastContainer } from '../components/shared/ToastContainer';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -87,6 +88,9 @@ export function Driving(): React.ReactElement {
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const speed = useSpeedMonitor(mode === 'driving');
+  // Live GPS fix for incident reporting (never fabricate live driver location
+  // from static project center when GPS has no fix yet).
+  const { lastLocation } = useGeolocationTracking();
   // Best-effort brake telemetry over the same GPS feed (offline tolerated).
   useBrakeTelemetry(selectedProject?.id ?? null, speed, mode === 'driving');
   const { toasts, show, dismiss } = useToast(2500);
@@ -169,29 +173,44 @@ export function Driving(): React.ReactElement {
   const color = speedColor(speedKmh);
   const phone = selectedProject?.phone?.trim();
   const baseEnabled = Boolean(phone && phone.length > 0);
+  const canReport = Boolean(selectedProject?.id && user?.uid);
 
-  // Sprint 50 E.8 P1 H4 — "Reportar near-miss" / "Reportar incidente" / "Llegué
-  // a destino" used to emit a toast only — the user believed they had
-  // reported something and nothing happened (Vida-XX: silent loss of safety
-  // reports). Now near-miss + incidente persist via the same endpoint the
-  // /safe-driving / IncidentReportForm flow uses; "Llegué a destino" still
-  // emits a local ack (no canonical arrival endpoint exists yet — see ticket
-  // 39baa66d-tracking-arrival-endpoint).
+  // Sprint 50 E.8 P1 H4 + Audit-P20 (ticket 439aa66d-73fe-81a2-a79c-cf2c0c4441bc):
+  // Near-miss + incidente persist via POST /api/sprint-k/:projectId/incident-flow/report
+  // with a per-tap UUID used as BOTH `incidentId` and `Idempotency-Key` header
+  // (required by `incidentFlow.ts` `idempotencyKey({ scope: 'uid' })`).
+  // Location comes strictly from live GPS (`lastLocation`); when there is no
+  // GPS fix, `location` is omitted honestly rather than fabricating the static
+  // project center. Offline HTTP replay is not yet supported by `saveForSync`
+  // (Firestore-only outbox), so offline attempts fail loudly without false success.
   const reportPersisted = async (
     severity: 'low' | 'medium',
     description: string,
   ): Promise<void> => {
-    if (!selectedProject?.id || !user?.uid || isReporting) return;
+    if (isReporting) return;
+    if (!selectedProject?.id || !user?.uid) {
+      show(t('driving.toast.report_failed'), 'error');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      logger.warn('driving.report.offline', { projectId: selectedProject.id });
+      show(t('driving.toast.report_failed'), 'error');
+      return;
+    }
     setIsReporting(true);
     try {
       const authHeaders = await apiAuthHeaders();
+      const clientEventId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${selectedProject.id}-${Date.now()}`;
       const payload = {
-        incidentId: `${selectedProject.id}-${Date.now()}`,
+        incidentId: clientEventId,
         occurredAtIso: new Date().toISOString(),
         description,
         severity,
-        location: center
-          ? `${center.lat.toFixed(5)},${center.lng.toFixed(5)}`
+        location: lastLocation
+          ? `${lastLocation.lat.toFixed(5)},${lastLocation.lng.toFixed(5)}`
           : undefined,
       };
       const res = await fetch(
@@ -200,6 +219,7 @@ export function Driving(): React.ReactElement {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'Idempotency-Key': clientEventId,
             ...authHeaders,
           },
           body: JSON.stringify(payload),
@@ -214,7 +234,7 @@ export function Driving(): React.ReactElement {
         show(t('driving.toast.report_failed'), 'error');
         return;
       }
-      show(t('driving.toast.report_persisted', severity), 'success');
+      show(t('driving.toast.report_persisted'), 'success');
     } catch (err) {
       logger.error('driving.report.threw', err);
       show(t('driving.toast.report_failed'), 'error');
@@ -252,7 +272,7 @@ export function Driving(): React.ReactElement {
         {isLoaded ? (
           <GoogleMap
             mapContainerStyle={containerStyle}
-            center={center}
+            center={lastLocation ?? center}
             zoom={14}
             onLoad={onMapLoad}
             onUnmount={onMapUnmount}
@@ -262,7 +282,7 @@ export function Driving(): React.ReactElement {
               gestureHandling: 'greedy',
             }}
           >
-            <Marker position={center} />
+            <Marker position={lastLocation ?? center} />
           </GoogleMap>
         ) : (
           <div className="w-full h-full flex items-center justify-center" style={{ color: 'var(--fg-muted, #a1a1aa)' }}>
@@ -411,7 +431,8 @@ export function Driving(): React.ReactElement {
         <button
           type="button"
           onClick={handleNearMiss}
-          disabled={isReporting}
+          disabled={isReporting || !canReport}
+          title={!canReport ? 'Selecciona un proyecto e inicia sesión para reportar' : undefined}
           data-testid="driving-report-near-miss"
           className="flex flex-col items-center justify-center gap-1 py-3 rounded-2xl active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
           style={{
@@ -426,7 +447,8 @@ export function Driving(): React.ReactElement {
         <button
           type="button"
           onClick={handleIncidente}
-          disabled={isReporting}
+          disabled={isReporting || !canReport}
+          title={!canReport ? 'Selecciona un proyecto e inicia sesión para reportar' : undefined}
           data-testid="driving-report-incident"
           className="flex flex-col items-center justify-center gap-1 py-3 rounded-2xl active:scale-95 transition-transform disabled:opacity-50 disabled:cursor-not-allowed"
           style={{
