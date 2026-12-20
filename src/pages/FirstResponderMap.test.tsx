@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 //
-// Phase 5 "make real" — verifies FirstResponderMap surfaces the previously
-// orphaned FirstResponderDispatchPanel: it fetches the REAL responder feed
-// (coverage), builds a dispatch plan on demand, and the dispatch action posts a
-// REAL note to the project emergency channel. The hook + firebase edges are
-// mocked; the panel renders for real so this pins the integration.
+// Phase 5 "make real" + Audit-P26 (ticket 439aa66d-73fe-8146-a851-dab0562e0d16):
+// Verifies FirstResponderMap coverage feed, dispatch plan, no Santiago/tel:131
+// hardcoding, rose error alerts on write failure, and full reset on project switch.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
@@ -34,6 +32,17 @@ const plan = {
 };
 
 const h = vi.hoisted(() => ({
+  selectedProject: {
+    id: 'proj-1',
+    name: 'Faena Norte',
+    country: 'CL',
+    coordinates: { lat: -33.4, lng: -70.6 },
+  } as {
+    id: string;
+    name: string;
+    country?: string;
+    coordinates?: { lat: number; lng: number };
+  } | null,
   fetchFirstResponderFeed: vi.fn(),
   buildFirstResponderDispatchPlan: vi.fn(),
   addDoc: vi.fn(),
@@ -46,7 +55,7 @@ vi.mock('../hooks/useFirstResponderMap', () => ({
 
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({
-    selectedProject: { id: 'proj-1', name: 'Faena Norte', coordinates: { lat: -33.4, lng: -70.6 } },
+    selectedProject: h.selectedProject,
   }),
 }));
 
@@ -65,22 +74,34 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_k: string, d?: string) => d ?? _k }),
 }));
 
-import { FirstResponderMap } from './FirstResponderMap';
+import { FirstResponderMap, resolveMedicalEmergencyTelUri } from './FirstResponderMap';
 
 beforeEach(() => {
   cleanup();
+  h.selectedProject = {
+    id: 'proj-1',
+    name: 'Faena Norte',
+    country: 'CL',
+    coordinates: { lat: -33.4, lng: -70.6 },
+  };
   h.fetchFirstResponderFeed.mockReset().mockResolvedValue(feed);
   h.buildFirstResponderDispatchPlan.mockReset().mockResolvedValue({ plan });
   h.addDoc.mockReset().mockResolvedValue({ id: 'msg-1' });
 });
 
-describe('<FirstResponderMap /> — orphan FirstResponderDispatchPanel wiring', () => {
-  // The build button is `disabled={building || loadingFeed}`; clicking it before
-  // the feed resolves is a silent no-op (fireEvent ignores disabled elements). On
-  // the constrained CI runner the click otherwise races ahead of the feed load,
-  // so buildFirstResponderDispatchPlan never fires (0 calls) — the real cause of
-  // the shard-4 red on main. Gate every click on the enabled button so the flow
-  // is deterministic regardless of runner speed.
+describe('resolveMedicalEmergencyTelUri — geo/region-aware emergency dial', () => {
+  it('resolves Argentina coords to tel:107 and Chile coords to tel:131', () => {
+    expect(resolveMedicalEmergencyTelUri({ coords: { lat: -34.6, lng: -58.4 } })).toBe('tel:107');
+    expect(resolveMedicalEmergencyTelUri({ coords: { lat: -33.4, lng: -70.6 } })).toBe('tel:131');
+  });
+
+  it('uses project regionCode when coords are missing, and universal tel:112 when both are missing', () => {
+    expect(resolveMedicalEmergencyTelUri({ coords: null, regionCode: 'AR' })).toBe('tel:107');
+    expect(resolveMedicalEmergencyTelUri({ coords: null })).toBe('tel:112');
+  });
+});
+
+describe('<FirstResponderMap /> — orphan FirstResponderDispatchPanel wiring + Audit-P26', () => {
   async function clickBuildWhenEnabled() {
     await waitFor(() =>
       expect((screen.getByTestId('build-dispatch-plan') as HTMLButtonElement).disabled).toBe(false),
@@ -100,7 +121,12 @@ describe('<FirstResponderMap /> — orphan FirstResponderDispatchPanel wiring', 
     await waitFor(() =>
       expect(h.buildFirstResponderDispatchPlan).toHaveBeenCalledWith(
         'proj-1',
-        expect.objectContaining({ incident: expect.objectContaining({ kind: 'medical_emergency' }) }),
+        expect.objectContaining({
+          incident: expect.objectContaining({
+            kind: 'medical_emergency',
+            location: { lat: -33.4, lng: -70.6 },
+          }),
+        }),
       ),
     );
     expect(await screen.findByTestId('first-responder-primary', {}, { timeout: 5_000 })).toBeTruthy();
@@ -112,7 +138,6 @@ describe('<FirstResponderMap /> — orphan FirstResponderDispatchPanel wiring', 
     const notify = await screen.findByTestId('first-responder-notify-primary', {}, { timeout: 5_000 });
     fireEvent.click(notify);
     await waitFor(() => expect(h.addDoc).toHaveBeenCalled());
-    // The dispatch note went to the project emergency channel with a real body.
     const [collRef, payload] = h.addDoc.mock.calls[0] as unknown as [
       { path: string },
       Record<string, unknown>,
@@ -120,5 +145,48 @@ describe('<FirstResponderMap /> — orphan FirstResponderDispatchPanel wiring', 
     expect(collRef.path).toBe('projects/proj-1/emergency_chat');
     expect(String(payload.text)).toContain('Ana Paramédico');
     expect(payload.senderRole).toBe('first_responder_dispatch');
+    expect(screen.getByTestId('first-responder-notice')).toBeInTheDocument();
+  });
+
+  it('disables build-dispatch-plan with honest notice when project has no coordinates (no Santiago fallback)', async () => {
+    h.selectedProject = { id: 'proj-no-coords', name: 'Faena Sin Coords', country: 'AR' };
+    render(<FirstResponderMap />);
+    await waitFor(() => expect(h.fetchFirstResponderFeed).toHaveBeenCalledWith('proj-no-coords'));
+
+    expect(screen.getByTestId('first-responder-no-coords')).toBeInTheDocument();
+    expect(screen.getByTestId('build-dispatch-plan')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('build-dispatch-plan'));
+    expect(h.buildFirstResponderDispatchPlan).not.toHaveBeenCalled();
+  });
+
+  it('renders rose role="alert" error node (NOT green notice) when addDoc rejects', async () => {
+    h.addDoc.mockRejectedValueOnce(new Error('permission-denied'));
+    render(<FirstResponderMap />);
+    await clickBuildWhenEnabled();
+    const notify = await screen.findByTestId('first-responder-notify-primary', {}, { timeout: 5_000 });
+    fireEvent.click(notify);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('first-responder-notice-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('first-responder-notice-error')).toHaveAttribute('role', 'alert');
+    expect(screen.queryByTestId('first-responder-notice')).toBeNull();
+  });
+
+  it('resets dispatch plan and returns to coverage view when selectedProject changes', async () => {
+    const { rerender } = render(<FirstResponderMap />);
+    await clickBuildWhenEnabled();
+    expect(await screen.findByTestId('first-responder-primary', {}, { timeout: 5_000 })).toBeTruthy();
+
+    h.selectedProject = {
+      id: 'proj-2',
+      name: 'Faena Sur',
+      country: 'CL',
+      coordinates: { lat: -36.8, lng: -73.0 },
+    };
+    rerender(<FirstResponderMap />);
+
+    expect(screen.queryByTestId('first-responder-primary')).toBeNull();
+    await waitFor(() => expect(h.fetchFirstResponderFeed).toHaveBeenCalledWith('proj-2'));
   });
 });
