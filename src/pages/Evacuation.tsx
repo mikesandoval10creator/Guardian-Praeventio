@@ -61,6 +61,17 @@ const defaultCenter = {
   lng: -70.6693
 };
 
+const MANUAL_EMERGENCY_TYPES = [
+  { value: 'sismo', label: 'Sismo' },
+  { value: 'incendio', label: 'Incendio' },
+  { value: 'fuga_gas', label: 'Fuga / Hazmat' },
+  { value: 'derrumbe', label: 'Derrumbe' },
+  { value: 'medica', label: 'Emergencia Médica' },
+  { value: 'general', label: 'Emergencia General' },
+] as const;
+
+type ManualEmergencyType = (typeof MANUAL_EMERGENCY_TYPES)[number]['value'];
+
 interface IoTEvent {
   id: string;
   type: 'wearable' | 'machinery';
@@ -181,6 +192,7 @@ export function Evacuation() {
   const [generatingPlan, setGeneratingPlan] = useState(false);
   const [savingPlan, setSavingPlan] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [emergencyPlan, setEmergencyPlan] = useState<string | null>(null);
   // Brecha B: cuando el plan se sirve via SLM on-device, marcamos para
   // que la UI muestre el badge "Modo offline" + el disclaimer científico.
@@ -189,12 +201,32 @@ export function Evacuation() {
   const [directionsResponse, setDirectionsResponse] = useState<google.maps.DirectionsResult | null>(null);
   const [lastRecalculation, setLastRecalculation] = useState<Date | null>(null);
   const [alarmActivatedAt, setAlarmActivatedAt] = useState<string | null>(null);
+  const [manualEmergencyType, setManualEmergencyType] = useState<ManualEmergencyType>('sismo');
+  const [alarmError, setAlarmError] = useState<string | null>(null);
+  const prevProjectIdRef = useRef<string | undefined>(selectedProject?.id);
   const isOnline = useOnlineStatus();
-  const { triggerEmergency } = useEmergency();
+  const { triggerEmergency, emergencyDeliveryStatus } = useEmergency();
   const { criticalAlert } = useSeismicMonitor(
     selectedProject?.coordinates?.lat,
     selectedProject?.coordinates?.lng,
   );
+
+  // Audit-P23: clear project-scoped evacuation state whenever selectedProject
+  // changes so stale routes, plans, or alarm state from a previous faena never leak.
+  useEffect(() => {
+    if (prevProjectIdRef.current !== selectedProject?.id) {
+      prevProjectIdRef.current = selectedProject?.id;
+      setAiRoute(null);
+      setDirectionsResponse(null);
+      setEmergencyPlan(null);
+      setPlanServedOffline(false);
+      setSaveError(null);
+      setPlanError(null);
+      setAlarmActivatedAt(null);
+      setAlarmError(null);
+      setLastRecalculation(null);
+    }
+  }, [selectedProject?.id]);
 
   // Brecha B — SLM offline fallback para generación de Plan de
   // Emergencia. El hook llama a `online(prompt)` (Gemini) primero y, si
@@ -310,14 +342,27 @@ export function Evacuation() {
     }
   }, [recentEvents, lastRecalculation]);
 
+  const handleManualAlarm = async () => {
+    setAlarmError(null);
+    if (!selectedProject?.id) {
+      setAlarmError('Selecciona un proyecto activo antes de activar la alarma manual.');
+      return;
+    }
+    try {
+      await triggerEmergency(manualEmergencyType, selectedProject.id);
+      setAlarmActivatedAt(new Date().toLocaleTimeString('es-CL'));
+    } catch (err) {
+      logger.error('Evacuation: manual alarm trigger failed', { err });
+      setAlarmError(humanErrorMessage(err));
+    }
+  };
+
   const handleGenerateEmergencyPlan = async () => {
-    // Brecha B — antes: `if (!isOnline) return`. Ahora delegamos al
-    // hook `useSlmOffline`, que decide Gemini vs SLM on-device según
-    // `navigator.onLine` y la disponibilidad del adapter ONNX. Si no
-    // hay red Y el SLM no está cacheado, el hook lanza y caemos al
-    // catch (no plan generado, mismo UX que antes).
+    // Brecha B — delegamos al hook `useSlmOffline`, que decide Gemini vs SLM
+    // on-device según `navigator.onLine` y la disponibilidad del adapter ONNX.
     setGeneratingPlan(true);
     setPlanServedOffline(false);
+    setPlanError(null);
     try {
       const context = nodes
         .map((n) => `- [${n.type}] ${n.title}: ${n.description}`)
@@ -336,6 +381,7 @@ export function Evacuation() {
       setPlanServedOffline(slmOffline.status === 'slm-ready');
     } catch (error) {
       logger.error('Error generating emergency plan', { error });
+      setPlanError(humanErrorMessage(error));
     } finally {
       setGeneratingPlan(false);
     }
@@ -466,15 +512,27 @@ export function Evacuation() {
           </p>
         </div>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
+          <select
+            aria-label="Tipo de emergencia manual"
+            data-testid="evacuation-alarm-type"
+            value={manualEmergencyType}
+            onChange={(e) => setManualEmergencyType(e.target.value as ManualEmergencyType)}
+            className="bg-surface border border-default-token text-primary-token px-3 py-2.5 rounded-xl font-bold text-[10px] uppercase tracking-wider"
+          >
+            {MANUAL_EMERGENCY_TYPES.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
           <button
-            onClick={async () => {
-              await triggerEmergency('sismo', selectedProject?.id);
-              setAlarmActivatedAt(new Date().toLocaleTimeString('es-CL'));
-            }}
+            type="button"
+            data-testid="evacuation-manual-alarm-btn"
+            onClick={() => void handleManualAlarm()}
             className={`flex items-center justify-center gap-2 border px-4 py-3 sm:py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all active:scale-95 w-full sm:w-auto ${alarmActivatedAt ? 'bg-red-600/40 border-red-500 text-red-300' : 'bg-red-600/20 border-red-500/50 text-red-500 hover:bg-red-600/30'}`}
           >
             <AlertCircle className="w-4 h-4" />
-            <span>{alarmActivatedAt ? `Alarma Activa ${alarmActivatedAt}` : 'Activar Alarma Manual'}</span>
+            <span>{alarmActivatedAt ? `Alarma local ${alarmActivatedAt}` : 'Activar Alarma Manual'}</span>
           </button>
           {/* Brecha B — botón ya no se inhabilita offline si el SLM está
               cargado: `slmOffline.slmAvailable` reporta el flag
@@ -506,6 +564,7 @@ export function Evacuation() {
           <button
             onClick={() => runDynamicCalculation()}
             disabled={calculating || !isOnline}
+            title={!isOnline ? 'Recálculo de ruta por IA requiere conexión' : undefined}
             className={`flex items-center justify-center gap-2 text-white px-4 py-3 sm:py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95 disabled:opacity-50 w-full sm:w-auto ${!isOnline ? 'bg-elevated text-muted-token cursor-not-allowed shadow-none' : 'bg-emerald-500 hover:bg-emerald-600 shadow-emerald-500/20'}`}
           >
             {!isOnline ? <WifiOff className="w-4 h-4" /> : calculating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
@@ -513,6 +572,51 @@ export function Evacuation() {
           </button>
         </div>
       </div>
+
+      {alarmError && (
+        <div
+          role="alert"
+          data-testid="evacuation-alarm-error"
+          className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-red-300 text-xs font-bold"
+        >
+          {humanErrorMessage(alarmError)}
+        </div>
+      )}
+
+      {emergencyDeliveryStatus && (
+        <div
+          role="status"
+          aria-live="assertive"
+          data-testid="evacuation-delivery-status"
+          className={`p-3 rounded-xl border text-xs font-black uppercase tracking-wider ${
+            emergencyDeliveryStatus.status === 'accepted'
+              ? emergencyDeliveryStatus.ack?.delivered === false
+                ? 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+                : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
+              : emergencyDeliveryStatus.status === 'failed'
+                ? 'border-red-500/50 bg-red-500/10 text-red-300'
+                : 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+          }`}
+        >
+          {emergencyDeliveryStatus.status === 'accepted'
+            ? emergencyDeliveryStatus.ack?.delivered === false
+              ? 'Alarma aceptada por servidor; entrega a supervisor no confirmada.'
+              : 'Alarma confirmada por servidor.'
+            : emergencyDeliveryStatus.status === 'failed'
+              ? `Alarma no confirmada. ${humanErrorMessage(emergencyDeliveryStatus.error)}`
+              : 'Alarma pendiente de confirmación del servidor.'}
+        </div>
+      )}
+
+      {planError && (
+        <div
+          role="alert"
+          data-testid="evacuation-plan-error"
+          className="p-3 rounded-xl border border-rose-500/40 bg-rose-500/10 text-rose-300 text-xs font-bold"
+        >
+          {humanErrorMessage(planError)}
+        </div>
+      )}
 
       {/* Emergency Plan Modal */}
       <AnimatePresence>
