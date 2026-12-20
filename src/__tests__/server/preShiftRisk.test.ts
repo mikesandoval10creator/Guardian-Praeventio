@@ -330,7 +330,7 @@ describe('GET /:projectId/pre-shift-risk — worker data', () => {
     expect(args.workers[0].daysSinceHire).toBeGreaterThan(0);
   });
 
-  it('sets daysSinceHire=999 when no hire date field exists', async () => {
+  it('sets daysSinceHire=null (unknown, not 999 veteran) when no hire date field exists', async () => {
     seedProject();
     H.db!._seed(`projects/${PROJECT_ID}/workers/w3`, {
       name: 'Sin Fecha',
@@ -340,10 +340,10 @@ describe('GET /:projectId/pre-shift-risk — worker data', () => {
       .get(GET_URL)
       .set('x-test-uid', CALLER_UID);
     const args = vi.mocked(composeShiftRiskPanel).mock.calls[0][0];
-    expect(args.workers[0].daysSinceHire).toBe(999);
+    expect(args.workers[0].daysSinceHire).toBeNull();
   });
 
-  it('defaults fatigueRisk=low for unknown values', async () => {
+  it('leaves fatigueRisk=undefined (unknown, not low) for unknown or missing values', async () => {
     seedProject();
     H.db!._seed(`projects/${PROJECT_ID}/workers/w4`, {
       fullName: 'Sin Riesgo',
@@ -353,7 +353,70 @@ describe('GET /:projectId/pre-shift-risk — worker data', () => {
       .get(GET_URL)
       .set('x-test-uid', CALLER_UID);
     const args = vi.mocked(composeShiftRiskPanel).mock.calls[0][0];
-    expect(args.workers[0].fatigueRisk).toBe('low');
+    expect(args.workers[0].fatigueRisk).toBeUndefined();
+  });
+
+  it('preserves optional fatigueUpdatedAt and fatigueSource when present on worker doc', async () => {
+    seedProject();
+    H.db!._seed(`projects/${PROJECT_ID}/workers/w5`, {
+      fullName: 'Con Trazabilidad',
+      fatigueRisk: 'moderate',
+      fatigueUpdatedAt: '2026-06-01T06:00:00.000Z',
+      fatigueSource: 'wearable',
+      hireDate: '2024-01-01',
+    });
+    await request(buildApp())
+      .get(GET_URL)
+      .set('x-test-uid', CALLER_UID);
+    const args = vi.mocked(composeShiftRiskPanel).mock.calls[0][0];
+    expect(args.workers[0].fatigueRisk).toBe('moderate');
+    expect(args.workers[0].fatigueUpdatedAt).toBe('2026-06-01T06:00:00.000Z');
+    expect(args.workers[0].fatigueSource).toBe('wearable');
+  });
+
+  it('composer keeps critical fatigue weight 25 and reports unknown fatigue/hireDate without altering score or counting as newbie', async () => {
+    seedProject({ emergencyBrigadeReady: true });
+    H.db!._seed(`projects/${PROJECT_ID}/workers/w-crit`, {
+      fullName: 'Operador Crítico',
+      fatigueRisk: 'critical',
+      hireDate: '2022-01-01',
+    });
+    H.db!._seed(`projects/${PROJECT_ID}/workers/w-unk`, {
+      fullName: 'Sin Datos',
+      // no fatigueRisk and no hireDate
+    });
+
+    const actual = await vi.importActual<
+      typeof import('../../services/shiftRiskPanel/preShiftRiskComposer.js')
+    >('../../services/shiftRiskPanel/preShiftRiskComposer.js');
+    vi.mocked(composeShiftRiskPanel).mockImplementationOnce(actual.composeShiftRiskPanel);
+
+    const res = await request(buildApp())
+      .get(GET_URL)
+      .set('x-test-uid', CALLER_UID);
+    expect(res.status).toBe(200);
+
+    const factors = res.body.panel.factors as Array<{ id: string; label: string; weight: number }>;
+    const fatigue = factors.find((f) => f.id === 'fatigue');
+    const fatigueUnknown = factors.find((f) => f.id === 'fatigue-unknown');
+    const hireDateUnknown = factors.find((f) => f.id === 'hire-date-unknown');
+    const newWorkers = factors.find((f) => f.id === 'new-workers');
+
+    expect(fatigue).toBeDefined();
+    expect(fatigue!.weight).toBe(25);
+    expect(fatigue!.label).toContain('1 trabajador(es) con fatiga alta/crítica');
+    expect(fatigueUnknown).toMatchObject({
+      id: 'fatigue-unknown',
+      label: '1 trabajador(es) sin dato de fatiga',
+      weight: 0,
+    });
+    expect(hireDateUnknown).toMatchObject({
+      id: 'hire-date-unknown',
+      weight: 0,
+    });
+    expect(newWorkers).toBeUndefined();
+    // Unknown fatigue/hireDate add 0 weight and do not lower the critical fatigue score (25).
+    expect(res.body.panel.riskScore).toBe(25);
   });
 });
 

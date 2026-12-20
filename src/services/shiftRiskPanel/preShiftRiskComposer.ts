@@ -39,7 +39,10 @@ export interface ShiftRiskInputs {
     uid: string;
     fullName: string;
     fatigueRisk?: 'low' | 'moderate' | 'high' | 'critical';
-    daysSinceHire: number;
+    fatigueUpdatedAt?: string;
+    fatigueSource?: string;
+    /** Días desde ingreso, o `null` cuando no hay fecha registrada (desconocido). */
+    daysSinceHire: number | null;
     hasNightShiftHistory?: boolean;
   }>;
 
@@ -187,9 +190,14 @@ function fatigueFactors(workers: ShiftRiskInputs['workers']): ShiftRiskFactor[] 
   const out: ShiftRiskFactor[] = [];
   let totalFatigueWeight = 0;
   const highFatigue: string[] = [];
+  let unknownFatigueCount = 0;
 
   for (const w of workers) {
-    const f = w.fatigueRisk ?? 'low';
+    if (w.fatigueRisk === undefined) {
+      unknownFatigueCount += 1;
+      continue;
+    }
+    const f = w.fatigueRisk;
     totalFatigueWeight += FATIGUE_WEIGHTS[f];
     if (f === 'critical' || f === 'high') {
       highFatigue.push(w.fullName);
@@ -205,19 +213,40 @@ function fatigueFactors(workers: ShiftRiskInputs['workers']): ShiftRiskFactor[] 
     });
   }
 
+  if (unknownFatigueCount > 0) {
+    out.push({
+      id: 'fatigue-unknown',
+      label: `${unknownFatigueCount} trabajador(es) sin dato de fatiga`,
+      weight: 0,
+      recommendation: 'Registrar evaluación de fatiga antes del inicio del turno.',
+    });
+  }
+
   return out;
 }
 
-function newWorkersFactor(workers: ShiftRiskInputs['workers']): ShiftRiskFactor | null {
-  const newbies = workers.filter((w) => w.daysSinceHire <= 14);
-  if (newbies.length === 0) return null;
-  const weight = Math.min(20, newbies.length * 5);
-  return {
-    id: 'new-workers',
-    label: `${newbies.length} trabajador(es) nuevo(s) (<14 días)`,
-    weight,
-    recommendation: 'Asignar mentor + restringir tareas críticas no acompañadas.',
-  };
+function newWorkersFactors(workers: ShiftRiskInputs['workers']): ShiftRiskFactor[] {
+  const out: ShiftRiskFactor[] = [];
+  const newbies = workers.filter((w) => w.daysSinceHire !== null && w.daysSinceHire <= 14);
+  if (newbies.length > 0) {
+    const weight = Math.min(20, newbies.length * 5);
+    out.push({
+      id: 'new-workers',
+      label: `${newbies.length} trabajador(es) nuevo(s) (<14 días)`,
+      weight,
+      recommendation: 'Asignar mentor + restringir tareas críticas no acompañadas.',
+    });
+  }
+  const unknownHireDate = workers.filter((w) => w.daysSinceHire === null);
+  if (unknownHireDate.length > 0) {
+    out.push({
+      id: 'hire-date-unknown',
+      label: `${unknownHireDate.length} trabajador(es) sin fecha de ingreso`,
+      weight: 0,
+      recommendation: 'Completar fecha de ingreso para verificar antigüedad del personal.',
+    });
+  }
+  return out;
 }
 
 function criticalTasksFactor(
@@ -318,9 +347,7 @@ export function composeShiftRiskPanel(inputs: ShiftRiskInputs): ShiftRiskReport 
 
   factors.push(...weatherFactors(inputs.weather));
   factors.push(...fatigueFactors(inputs.workers));
-
-  const newF = newWorkersFactor(inputs.workers);
-  if (newF) factors.push(newF);
+  factors.push(...newWorkersFactors(inputs.workers));
 
   const critF = criticalTasksFactor(inputs.plannedTasks, inputs.activePermitsCount);
   if (critF) factors.push(critF);
