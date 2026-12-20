@@ -153,7 +153,7 @@ export function PlanesiEvaluation() {
   }
 
   // Chilean decimal comma is accepted in numeric fields.
-  const parseInput = (): { input: PlanesiInput | null; validationError?: string } => {
+  const parseInput = (): { input: PlanesiInput | null; validationMessage?: string } => {
     const conc = Number(concentration.replace(',', '.'));
     const hours = Number(hoursPerDay.replace(',', '.'));
     const weekly = weeklyHours.trim() === '' ? undefined : Number(weeklyHours.replace(',', '.'));
@@ -166,7 +166,7 @@ export function PlanesiEvaluation() {
     ) {
       return {
         input: null,
-        validationError:
+        validationMessage:
           'La presión atmosférica debe estar entre 400 y 800 mmHg (Art. 63 DS 594).',
       };
     }
@@ -181,7 +181,7 @@ export function PlanesiEvaluation() {
     ) {
       return {
         input: null,
-        validationError: t(
+        validationMessage: t(
           'planesi.input_required',
           'Revisa la concentración y las horas de exposición.',
         ),
@@ -210,10 +210,10 @@ export function PlanesiEvaluation() {
     if (!isOnline) return;
     setError(null);
     setStatus(null);
-    const { input, validationError } = parseInput();
+    const { input, validationMessage } = parseInput();
     if (!input) {
       setError(
-        validationError ??
+        validationMessage ??
           t('planesi.input_required', 'Revisa la concentración y las horas de exposición.'),
       );
       return;
@@ -237,10 +237,10 @@ export function PlanesiEvaluation() {
       setError(t('protocols_minsal.task_required', 'Ingresa el puesto de trabajo o tarea evaluada.'));
       return;
     }
-    const { input, validationError } = parseInput();
+    const { input, validationMessage } = parseInput();
     if (!input) {
       setError(
-        validationError ??
+        validationMessage ??
           t('planesi.input_required', 'Revisa la concentración y las horas de exposición.'),
       );
       return;
