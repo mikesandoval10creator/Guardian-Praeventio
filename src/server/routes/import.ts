@@ -10,18 +10,14 @@
 //       SIN escribir nada.
 //
 //   • POST /api/import/commit
-//       body: { kind, records, projectId, idempotencyToken? }
-//       Confirma la escritura del set ya validado. Idempotente por
-//       `Idempotency-Key` (replay devuelve el resultado original).
+//       body: { kind, records, projectId }
+//       Confirma la escritura del set ya validado en la colección
+//       canónica del proyecto (`projects/{projectId}/{collection}`).
+//       Idempotente por `Idempotency-Key` (replay devuelve el resultado original).
 //
 // Directiva memoria `product_signing_no_blocking_directives_2026-05-06`:
 //   estos endpoints NUNCA pushean a SUSESO/MINSAL/SII — solo
-//   poblan colecciones Firestore del tenant. La directiva 3 aplica.
-//
-// Tamaño máximo: 5MB el body completo. SheetJS exige raw bytes, así
-// que el caller envía el archivo en base64 dentro del JSON. 5MB JSON
-// ≈ 3.75MB binario después de decode, más que suficiente para los
-// CSVs de hasta ~50k trabajadores que vemos en empresas medianas.
+//   poblan colecciones Firestore del proyecto. La directiva 3 aplica.
 
 import { Router } from 'express';
 import express from 'express';
@@ -63,6 +59,39 @@ const KIND_VALUES = [
   'projects',
   'risks',
 ] as const satisfies readonly ImportEntityKind[];
+
+/**
+ * Canonical project subcollection name under `projects/{projectId}/{col}`
+ * for each `ImportEntityKind` (verified against page readers:
+ * `Workers.tsx` → `workers`, `EPP.tsx` → `epp_items`,
+ * `consistencyStateBuilder.ts` → `workers` + `trainings`).
+ */
+export const CANONICAL_COLLECTION_BY_KIND: Readonly<Record<ImportEntityKind, string>> = {
+  workers: 'workers',
+  epp: 'epp_items',
+  trainings: 'trainings',
+  incidents: 'incidents',
+  projects: 'projects',
+  risks: 'risks',
+};
+
+const EXISTING_KEYS_CAP = 1000;
+
+/**
+ * Resolve the project's canonical tenantId from `projects/{projectId}`
+ * (mirroring `emergency.ts:346-350`), falling back to `projectId` if the
+ * legacy project doc does not carry an explicit `tenantId`.
+ */
+async function resolveProjectTenantId(
+  db: Firestore,
+  projectId: string,
+): Promise<string> {
+  const snap = await db.collection('projects').doc(projectId).get();
+  const data = snap.exists ? (snap.data() as { tenantId?: unknown } | undefined) : undefined;
+  return typeof data?.tenantId === 'string' && data.tenantId.length > 0
+    ? data.tenantId
+    : projectId;
+}
 
 const ImportRequestSchema = z.object({
   kind: z.enum(KIND_VALUES),
@@ -124,50 +153,49 @@ function summarizeIssues(
 
 async function loadExistingKeys(
   db: Firestore,
-  tenantId: string,
   projectId: string | undefined,
   kind: ImportEntityKind,
 ): Promise<Set<string>> {
   const field = UNIQUE_KEY_BY_KIND[kind];
-  if (!field) return new Set();
+  if (!field || !projectId) return new Set();
   const out = new Set<string>();
+  const targetCollection = CANONICAL_COLLECTION_BY_KIND[kind];
   try {
-    // Lectura best-effort, paginada. Si la colección es enorme, sólo
-    // miramos las primeras 1000 — la UI deja claro que la dedupe contra
-    // base no es exhaustiva más allá de eso (issue conocido del Sprint).
-    let snap: QuerySnapshot;
-    if (projectId) {
-      snap = await db
-        .collection('tenants')
-        .doc(tenantId)
-        .collection('projects')
-        .doc(projectId)
-        .collection(kind)
-        .limit(1000)
-        .get();
-    } else {
-      snap = await db
-        .collection('tenants')
-        .doc(tenantId)
-        .collection(kind)
-        .limit(1000)
-        .get();
-    }
+    // Lectura best-effort sobre la colección canónica del proyecto
+    // (`projects/{projectId}/{targetCollection}`). Si la colección alcanza el
+    // cap de 1000 docs se registra un warning para observabilidad.
+    const snap: QuerySnapshot = await db
+      .collection('projects')
+      .doc(projectId)
+      .collection(targetCollection)
+      .limit(EXISTING_KEYS_CAP)
+      .get();
+
+    let count = 0;
     snap.forEach((doc) => {
+      count += 1;
       const data = doc.data() as Record<string, unknown> | undefined;
       const v = data?.[field];
       if (typeof v === 'string' && v.length > 0) {
         out.add(v.toLowerCase().trim());
       }
     });
+    if (count >= EXISTING_KEYS_CAP) {
+      logger.warn('import.existing_keys_cap_reached', {
+        projectId,
+        kind,
+        targetCollection,
+        cap: EXISTING_KEYS_CAP,
+      });
+    }
   } catch (err) {
     // Una caída del Firestore no debe tumbar la validación — el UI puede
     // mostrar "dedupe contra base no disponible". Loggeamos y seguimos.
     logger.warn('import.existing_keys_load_failed', {
       err: (err as Error)?.message,
-      tenantId,
       projectId,
       kind,
+      targetCollection,
     });
   }
   return out;
@@ -197,6 +225,19 @@ router.post(
       });
     }
     const { kind, base64, options } = parsed.data;
+
+    // Audit-P31: enforce project membership on /excel when projectId is supplied
+    // BEFORE parsing or querying Firestore for existing keys.
+    if (options?.projectId) {
+      try {
+        await assertProjectMember(uid, options.projectId, getFirestore());
+      } catch (err) {
+        if (err instanceof ProjectMembershipError) {
+          return res.status(err.httpStatus).json({ error: 'forbidden' });
+        }
+        throw err;
+      }
+    }
 
     // ─── 1. Parseo del archivo Excel ──────────────────────────────────
     let parseResult;
@@ -243,13 +284,12 @@ router.post(
     // ─── 2. Validación Zod por kind ───────────────────────────────────
     const validation = validateRows(kind, targetSheet.rows);
 
-    // ─── 3. Dedupe (lote + opcional contra Firestore) ─────────────────
+    // ─── 3. Dedupe (lote + opcional contra Firestore canónico) ─────────
     let existingKeys: Set<string> | undefined;
-    if (options?.checkExisting) {
+    if (options?.checkExisting && options.projectId) {
       try {
         existingKeys = await loadExistingKeys(
           getFirestore(),
-          uid,
           options.projectId,
           kind,
         );
@@ -345,8 +385,6 @@ router.post(
     // B17 (Fase 5): conectar la verificación de membresía que faltaba — antes,
     // cualquier usuario autenticado podía COMMITear registros a cualquier
     // projectId. Ahora el caller debe ser miembro (o creador) del proyecto.
-    // Aditivo: los miembros legítimos no cambian; sólo se bloquea a quien no
-    // pertenece. Mismo helper que el resto de las rutas server.
     try {
       await assertProjectMember(uid, projectId, db);
     } catch (err) {
@@ -356,13 +394,15 @@ router.post(
       throw err;
     }
 
-    const tenantId = uid;
+    // Audit-P31: resolve the real project tenantId (never `tenantId = uid`)
+    // and write to the canonical project subcollection (`projects/{projectId}/{col}`)
+    // consumed by Workers.tsx, EPP.tsx, and consistencyStateBuilder.ts.
+    const tenantId = await resolveProjectTenantId(db, projectId);
+    const targetCollection = CANONICAL_COLLECTION_BY_KIND[kind];
     const colRef = db
-      .collection('tenants')
-      .doc(tenantId)
       .collection('projects')
       .doc(projectId)
-      .collection(kind);
+      .collection(targetCollection);
 
     // Bulk write: hasta 5000 docs por request. Firestore batch limit
     // es 500, así que partimos en chunks. Cada chunk en transacción.
@@ -377,6 +417,8 @@ router.post(
           const docRef = colRef.doc();
           batch.set(docRef, {
             ...rec,
+            projectId,
+            tenantId,
             _importedAt: FieldValue.serverTimestamp(),
             _importedBy: uid,
             _importSource: 'excel-importer',
@@ -388,6 +430,7 @@ router.post(
         logger.error('import.commit.batch_failed', err as Error, {
           uid,
           kind,
+          targetCollection,
           batchStart: start,
           batchSize: slice.length,
         });
@@ -401,7 +444,9 @@ router.post(
 
     await auditServerEvent(req, 'import.excel.committed', 'import', {
       kind,
+      targetCollection,
       projectId,
+      tenantId,
       writtenCount,
       failedCount: failedRowNumbers.length,
     });
