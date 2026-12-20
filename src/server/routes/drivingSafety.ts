@@ -716,6 +716,10 @@ router.get(
       );
       const ranking = drivers
         .map((d) => {
+          const fatigueScore =
+            typeof d.fatigueScore === 'number' && Number.isFinite(d.fatigueScore)
+              ? d.fatigueScore
+              : 0;
           const report = computeDriverScore({
             workerUid: d.workerUid,
             licenseClass: d.licenseClass,
@@ -723,6 +727,7 @@ router.get(
             yearsExperience: d.yearsExperience,
             incidents12m: d.incidents12m,
             speedingEvents30d: d.speedingEvents30d,
+            fatigueScore,
           });
           return {
             workerUid: d.workerUid,
