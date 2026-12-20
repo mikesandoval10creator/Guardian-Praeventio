@@ -236,4 +236,38 @@ describe('<PreShiftRisk /> page wrapper (Fase F.21)', () => {
     expect(screen.getByTestId('pre-shift-risk-error')).toBeInTheDocument();
     expect(screen.getByText(/conectar con el servidor/i)).toBeInTheDocument();
   });
+
+  // P56-01 follow-up: the composer reports missing fatigue/hire-date data as
+  // explicit `fatigue-unknown` / `hire-date-unknown` factors (weight 0). The
+  // page partitions factors by fixed id; if these ids are not mapped into the
+  // personnel section they are created server-side but silently dropped here.
+  it('renderiza los factores fatigue-unknown y hire-date-unknown en la sección de personal', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockResp = {
+      data: completeData(
+        makePanel({
+          factors: [
+            {
+              id: 'fatigue-unknown',
+              label: '2 trabajador(es) sin dato de fatiga',
+              weight: 0,
+              recommendation: 'Registrar evaluación de fatiga antes del inicio del turno.',
+            },
+            {
+              id: 'hire-date-unknown',
+              label: '1 trabajador(es) sin fecha de ingreso',
+              weight: 0,
+              recommendation: 'Completar fecha de ingreso para verificar antigüedad del personal.',
+            },
+          ],
+        }),
+      ),
+      loading: false,
+      error: null,
+    };
+    render(<PreShiftRisk />);
+    const personnel = screen.getByTestId('pre-shift-risk-personnel');
+    expect(personnel.textContent).toContain('sin dato de fatiga');
+    expect(personnel.textContent).toContain('sin fecha de ingreso');
+  });
 });
