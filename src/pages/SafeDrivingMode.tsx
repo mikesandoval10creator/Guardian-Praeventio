@@ -51,7 +51,7 @@ export function SafeDrivingMode() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { selectedProject } = useProject();
-  const { triggerEmergency } = useEmergency();
+  const { triggerEmergency, emergencyDeliveryStatus } = useEmergency();
   const [isEmergency, setIsEmergency] = useState(false);
   const [sosConfirmedAt, setSosConfirmedAt] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -101,6 +101,17 @@ export function SafeDrivingMode() {
   const onMapUnmount = useCallback(() => { setMap(null); }, []);
   // `map` se referencia para evitar el unused-var del setter de onLoad.
   void map;
+
+  // Stamp confirmation time ONLY when the server acknowledges the emergency
+  // (status === 'accepted'). Pending or failed deliveries must never show a
+  // confirmation timestamp.
+  useEffect(() => {
+    if (emergencyDeliveryStatus?.status === 'accepted') {
+      setSosConfirmedAt((prev) => prev ?? new Date().toLocaleTimeString('es-CL'));
+    } else {
+      setSosConfirmedAt(null);
+    }
+  }, [emergencyDeliveryStatus?.status]);
 
   // The dictated voice note is persisted through the SAME audited server
   // endpoint SafeDriving.tsx uses (POST /api/sprint-k/:pid/driving/incidents).
@@ -212,13 +223,41 @@ export function SafeDrivingMode() {
   };
 
   const handleEmergency = async () => {
+    // Local alarm + vibration fire immediately — delivery status never blocks
+    // the worker's life-safety interaction.
     setIsEmergency(true);
     if ('vibrate' in navigator) {
       navigator.vibrate([200, 100, 200, 100, 500]);
     }
     await triggerEmergency('driving_sos', selectedProject?.id);
-    setSosConfirmedAt(new Date().toLocaleTimeString('es-CL'));
   };
+
+  const sosStatus = emergencyDeliveryStatus?.status ?? (isEmergency ? 'pending' : null);
+  const sosSupervisorUnconfirmed =
+    sosStatus === 'accepted' && emergencyDeliveryStatus?.ack?.delivered === false;
+  const showSosStatus = isEmergency || emergencyDeliveryStatus !== null;
+
+  const sosAriaLabel = !showSosStatus
+    ? 'Activar emergencia S.O.S.'
+    : sosStatus === 'failed'
+      ? 'Emergencia activa — S.O.S. FALLÓ el envío — alarma local activa'
+      : sosStatus === 'accepted'
+        ? sosSupervisorUnconfirmed
+          ? 'Emergencia activa — S.O.S. aceptada por el servidor; entrega a supervisor no confirmada'
+          : 'Emergencia activa — S.O.S. enviado'
+        : 'Emergencia activa — S.O.S. pendiente de envío';
+
+  const sosButtonLabel = !showSosStatus
+    ? t('safeDrivingMode.emergency', 'Emergencia')
+    : sosStatus === 'failed'
+      ? 'S.O.S. FALLÓ el envío'
+      : sosStatus === 'accepted'
+        ? sosSupervisorUnconfirmed
+          ? 'S.O.S. entrega no confirmada'
+          : sosConfirmedAt
+            ? `S.O.S. enviado ${sosConfirmedAt}`
+            : 'S.O.S. enviado'
+        : t('safeDrivingMode.sending', 'Enviando…');
 
   return (
     <div className="fixed inset-0 bg-black z-50 flex flex-col">
@@ -425,12 +464,79 @@ export function SafeDrivingMode() {
           {commute.paused ? t('safeDrivingMode.commutePausedNotice', 'La captura está pausada. El cierre del trayecto sigue pendiente de sincronización.') : t('safeDrivingMode.commuteCaptureNotice', 'La ubicación se captura mientras esta pantalla está abierta y visible. Los errores de ubicación o envío se mostrarán aquí.')}
         </p>
 
+        {/* Honest SOS delivery status banner — mirrors Evacuation.tsx:586-620 */}
+        {showSosStatus && (
+          <div
+            role={sosStatus === 'failed' ? 'alert' : 'status'}
+            aria-live="assertive"
+            data-testid="safe-driving-sos-status"
+            className={`flex items-center justify-between gap-4 px-6 py-4 rounded-2xl border-2 text-sm font-bold ${
+              sosStatus === 'failed'
+                ? 'bg-rose-500/15 border-rose-500/50 text-rose-200'
+                : sosStatus === 'accepted'
+                  ? sosSupervisorUnconfirmed
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-200'
+                    : 'bg-emerald-500/15 border-emerald-500/50 text-emerald-200'
+                  : 'bg-amber-500/15 border-amber-500/50 text-amber-200'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              {sosStatus === 'accepted' && !sosSupervisorUnconfirmed ? (
+                <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 shrink-0" aria-hidden="true" />
+              )}
+              <div>
+                {sosStatus === 'failed' && (
+                  <>
+                    <p>{'S.O.S. FALLÓ el envío — alarma local activa.'}</p>
+                    <p className="text-xs font-medium opacity-90 mt-1">
+                      {humanErrorMessage(
+                        emergencyDeliveryStatus?.error ??
+                          emergencyDeliveryStatus?.failureKind ??
+                          'No se pudo enviar la alerta S.O.S.',
+                      )}
+                    </p>
+                  </>
+                )}
+                {sosStatus === 'pending' && (
+                  <p>
+                    {emergencyDeliveryStatus?.queued
+                      ? 'S.O.S. pendiente en cola de reintento — alarma local activa.'
+                      : 'S.O.S. pendiente de envío — alarma local activa.'}
+                  </p>
+                )}
+                {sosStatus === 'accepted' && sosSupervisorUnconfirmed && (
+                  <p>{'Alerta aceptada por el servidor; entrega a supervisor NO confirmada.'}</p>
+                )}
+                {sosStatus === 'accepted' && !sosSupervisorUnconfirmed && (
+                  <p>
+                    {sosConfirmedAt
+                      ? `S.O.S. enviado (${sosConfirmedAt}).`
+                      : 'S.O.S. enviado.'}
+                  </p>
+                )}
+              </div>
+            </div>
+            {sosStatus === 'failed' && (
+              <button
+                type="button"
+                onClick={() => void handleEmergency()}
+                className="flex items-center gap-2 px-5 py-3 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-black uppercase tracking-widest text-xs transition-colors shrink-0"
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                {'Reintentar S.O.S.'}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Emergency Button (Massive) */}
         <button
           onClick={handleEmergency}
           role="button"
           aria-pressed={isEmergency}
-          aria-label={isEmergency ? 'Emergencia activa — S.O.S. enviado' : 'Activar emergencia S.O.S.'}
+          aria-label={sosAriaLabel}
           aria-live="polite"
           className={`h-48 rounded-[3rem] border-4 flex flex-col items-center justify-center gap-4 transition-all active:scale-95 ${
             isEmergency
@@ -440,7 +546,7 @@ export function SafeDrivingMode() {
         >
           <ShieldAlert className={`w-16 h-16 ${isEmergency ? 'text-white' : 'text-rose-500'}`} aria-hidden="true" />
           <span className={`text-3xl font-black uppercase tracking-widest ${isEmergency ? 'text-white' : 'text-rose-500'}`}>
-            {isEmergency ? (sosConfirmedAt ? `S.O.S. ${sosConfirmedAt}` : t('safeDrivingMode.sending', 'Enviando...')) : t('safeDrivingMode.emergency', 'Emergencia')}
+            {sosButtonLabel}
           </span>
         </button>
       </div>
