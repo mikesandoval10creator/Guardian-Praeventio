@@ -14,6 +14,8 @@
 //   3. On HTTP error: shows a VISIBLE es-CL error banner with a Retry button
 //      (no silent drop) and re-POSTs the same text + idempotency key on retry.
 //   4. On network failure: shows the offline es-CL banner.
+//   5. SOS delivery status (P66-01): reflects real pending/accepted/unconfirmed/
+//      failed states from `emergencyDeliveryStatus` without blocking local alarm.
 //
 // Hermetic: contexts, auth and the Web Speech API are mocked. Pattern mirrors
 // SafeDriving.test.tsx.
@@ -23,10 +25,13 @@ import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-libra
 import { SafeDrivingMode } from './SafeDrivingMode';
 import { setImmediate as defer } from 'node:timers';
 import { apiAuthHeader } from '../lib/apiAuth';
+import type { EmergencyDeliveryStatus } from '../services/emergency/emergencyDeliveryOutbox';
 
 const H = vi.hoisted(() => ({
   uid: 'user-1' as string | null, projectId: 'proj-1', native: false, gate: true,
   stored: new Map<string, unknown>(), storageFails: false, e2eUid: null as string | null,
+  triggerEmergency: vi.fn(async () => undefined),
+  emergencyDeliveryStatus: null as EmergencyDeliveryStatus | null,
 }));
 vi.mock('../lib/e2eAuth', () => ({
   isE2EMode: () => H.e2eUid !== null,
@@ -67,7 +72,10 @@ vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: { id: H.projectId, name: 'Faena Norte' } }),
 }));
 vi.mock('../contexts/EmergencyContext', () => ({
-  useEmergency: () => ({ triggerEmergency: vi.fn(async () => undefined) }),
+  useEmergency: () => ({
+    triggerEmergency: H.triggerEmergency,
+    emergencyDeliveryStatus: H.emergencyDeliveryStatus,
+  }),
 }));
 vi.mock('../components/WeatherBulletin', () => ({ WeatherBulletin: () => null }));
 vi.mock('../lib/apiAuth', () => ({ apiAuthHeader: vi.fn(async () => 'Bearer test-token') }));
@@ -110,6 +118,8 @@ beforeEach(() => {
   vi.mocked(apiAuthHeader).mockReset().mockResolvedValue('Bearer test-token');
   H.uid = 'user-1'; H.projectId = 'proj-1'; H.native = false; H.gate = true;
   H.storageFails = false; H.stored.clear(); H.e2eUid = null;
+  H.triggerEmergency.mockReset().mockResolvedValue(undefined);
+  H.emergencyDeliveryStatus = null;
   fetchMock.mockReset(); recoveryMock.mockReset(); geolocationMock.mockReset();
   recoveryMock.mockImplementation(nullRecovery);
   geolocationMock.mockImplementation((_success, error) => error({ code: 1 }));
@@ -529,5 +539,110 @@ describe('SafeDrivingMode — recovered HTTP sampling lifecycle', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).timestamp).toBe(fix.timestamp);
     expect(geolocationMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SafeDrivingMode — honest SOS delivery status (P66-01)', () => {
+  it('(a) pending status announces pendiente, NOT enviado, and shows no confirmation time', async () => {
+    H.emergencyDeliveryStatus = {
+      clientEventId: 'act-1',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'pending',
+      queued: true,
+    };
+    render(<SafeDrivingMode />);
+    const sosBtn = screen.getByRole('button', { name: /pendiente de envío/i });
+    await act(async () => {
+      fireEvent.click(sosBtn);
+    });
+    expect(H.triggerEmergency).toHaveBeenCalledWith('driving_sos', 'proj-1');
+    const statusBox = screen.getByTestId('safe-driving-sos-status');
+    expect(statusBox.getAttribute('role')).toBe('status');
+    expect(statusBox.textContent).toMatch(/pendiente/i);
+    expect(statusBox.textContent).not.toMatch(/enviado/i);
+    expect(sosBtn.getAttribute('aria-label')).toContain('pendiente');
+    expect(sosBtn.getAttribute('aria-label')).not.toContain('enviado');
+    expect(sosBtn.textContent).not.toMatch(/\d{1,2}:\d{2}/);
+  });
+
+  it('(b) accepted status with confirmed delivery shows S.O.S. enviado + confirmation time', async () => {
+    H.emergencyDeliveryStatus = {
+      clientEventId: 'act-2',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'accepted',
+      queued: false,
+      ack: { accepted: true, persisted: true, delivered: true },
+    };
+    render(<SafeDrivingMode />);
+    const statusBox = await waitFor(() => screen.getByTestId('safe-driving-sos-status'));
+    expect(statusBox.getAttribute('role')).toBe('status');
+    expect(statusBox.textContent).toContain('S.O.S. enviado');
+    expect(statusBox.textContent).toMatch(/\d{1,2}:\d{2}/);
+    const sosBtn = screen.getByRole('button', { name: 'Emergencia activa — S.O.S. enviado' });
+    expect(sosBtn.textContent).toContain('S.O.S. enviado');
+    expect(sosBtn.textContent).toMatch(/\d{1,2}:\d{2}/);
+  });
+
+  it('(c) accepted status with ack.delivered === false warns that supervisor delivery is not confirmed', async () => {
+    H.emergencyDeliveryStatus = {
+      clientEventId: 'act-3',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'accepted',
+      queued: false,
+      ack: { accepted: true, persisted: true, delivered: false },
+    };
+    render(<SafeDrivingMode />);
+    const statusBox = await waitFor(() => screen.getByTestId('safe-driving-sos-status'));
+    expect(statusBox.getAttribute('role')).toBe('status');
+    expect(statusBox.textContent).toMatch(/no confirmada/i);
+    const sosBtn = screen.getByRole('button', { name: /entrega a supervisor no confirmada/i });
+    expect(sosBtn.textContent).not.toContain('S.O.S. enviado');
+  });
+
+  it('(d) failed status renders role="alert" with humanized error and Reintentar S.O.S. re-invokes triggerEmergency', async () => {
+    H.emergencyDeliveryStatus = {
+      clientEventId: 'act-4',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'failed',
+      queued: false,
+      failureKind: 'network',
+      error: 'TypeError: Failed to fetch',
+    };
+    render(<SafeDrivingMode />);
+    const statusBox = screen.getByTestId('safe-driving-sos-status');
+    expect(statusBox.getAttribute('role')).toBe('alert');
+    expect(statusBox.textContent).toContain('FALLÓ');
+    expect(statusBox.textContent).not.toContain('TypeError: Failed to fetch');
+    const retryBtn = screen.getByRole('button', { name: /Reintentar S\.O\.S\./i });
+    await act(async () => {
+      fireEvent.click(retryBtn);
+    });
+    expect(H.triggerEmergency).toHaveBeenCalledWith('driving_sos', 'proj-1');
+  });
+
+  it('(e) even when delivery fails, local vibration and emergency state still activate immediately', async () => {
+    const vibrateMock = vi.fn(() => true);
+    Object.defineProperty(navigator, 'vibrate', { configurable: true, value: vibrateMock });
+    H.emergencyDeliveryStatus = {
+      clientEventId: 'act-5',
+      operation: 'activation',
+      projectId: 'proj-1',
+      status: 'failed',
+      queued: false,
+      failureKind: 'network',
+      error: 'network_down',
+    };
+    render(<SafeDrivingMode />);
+    const sosBtn = screen.getByRole('button', { name: /FALLÓ el envío/i });
+    await act(async () => {
+      fireEvent.click(sosBtn);
+    });
+    expect(vibrateMock).toHaveBeenCalledWith([200, 100, 200, 100, 500]);
+    expect(sosBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(H.triggerEmergency).toHaveBeenCalledWith('driving_sos', 'proj-1');
   });
 });
