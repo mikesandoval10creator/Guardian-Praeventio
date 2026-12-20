@@ -1,14 +1,18 @@
-// Praeventio Guard — Sprint 23 Bucket FF.
+// Praeventio Guard — Sprint 23 Bucket FF + Audit-P41.
 //
 // /my-data — Data-subject control center (Ley 19.628).
+// Isolated from Zettelkasten by design (personal privacy/ARCO controls never
+// project into the shared operational knowledge graph).
 //
 // Sections:
 //   1. Consents — toggleable per finalidad (analytics/marketing/research).
 //   2. Rights — 4 buttons (access / rectification / erasure / portability)
 //      that open a confirmation modal and POST /api/compliance/data-request.
-//   3. RAT — collapsible table sourced from PROCESSING_ACTIVITIES.
+//   3. ARCO Requests History — hydrated via GET /api/compliance/data-requests
+//      with download links (`exportedToUrl`) and rejection reasons.
+//   4. RAT — collapsible table sourced from PROCESSING_ACTIVITIES.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import {
@@ -20,14 +24,17 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  WifiOff,
+  ExternalLink,
 } from 'lucide-react';
-import { auth } from '../services/firebase';
 import { PROCESSING_ACTIVITIES } from '../services/compliance/processingActivities';
 import type {
   ConsentRecord,
   DataAccessRequest,
 } from '../services/compliance/ley19628';
 import { apiAuthHeader } from '../lib/apiAuth';
+import { useFirebase } from '../contexts/FirebaseContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 // ADR 0012 — Vista que toca consentimientos médicos (health vault, examen
 // ocupacional, etc.) DEBE renderizar el disclaimer "Praeventio nunca
 // diagnostica" en banner/card/compact.
@@ -57,43 +64,114 @@ async function authedFetch(input: string, init: RequestInit = {}) {
   });
 }
 
+function mergeRequestsById(
+  incoming: DataAccessRequest[],
+  existing: DataAccessRequest[] = [],
+): DataAccessRequest[] {
+  const seen = new Set<string>();
+  const out: DataAccessRequest[] = [];
+  for (const item of [...incoming, ...existing]) {
+    if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
 export function MyData() {
   const { t } = useTranslation();
+  const { user } = useFirebase();
+  const isOnline = useOnlineStatus();
   const [consents, setConsents] = useState<ConsentMap>({});
   const [loadingConsents, setLoadingConsents] = useState(true);
   const [requests, setRequests] = useState<DataAccessRequest[]>([]);
+  const [loadingRequests, setLoadingRequests] = useState(true);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
   const [showActivities, setShowActivities] = useState(false);
   const [pendingAction, setPendingAction] = useState<null | DataAccessRequest['type']>(
     null,
   );
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const prevUidRef = useRef<string | undefined>(user?.uid);
 
-  const refreshConsents = async () => {
+  const refreshConsents = useCallback(async (signal?: AbortSignal) => {
     setLoadingConsents(true);
     try {
-      const res = await authedFetch('/api/compliance/consent');
+      const res = await authedFetch('/api/compliance/consent', signal ? { signal } : {});
+      if (signal?.aborted) return;
       if (res.ok) {
         const body = await res.json();
+        if (signal?.aborted) return;
         setConsents(body.consents || {});
         // Firestore es la fuente del consentimiento de analítica: traduce el
         // estado al storage que consulta AnalyticsAdapter para que el opt-out
         // de 'Mis datos' detenga eventos y breadcrumbs (tarea P1 privacidad).
         applyAnalyticsConsentToLocalStorage(body.consents);
       }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || signal?.aborted) return;
     } finally {
-      setLoadingConsents(false);
+      if (!signal?.aborted) {
+        setLoadingConsents(false);
+      }
     }
-  };
+  }, []);
+
+  const refreshRequests = useCallback(async (signal?: AbortSignal) => {
+    setLoadingRequests(true);
+    setRequestsError(null);
+    try {
+      const res = await authedFetch('/api/compliance/data-requests', signal ? { signal } : {});
+      if (signal?.aborted) return;
+      if (!res.ok) {
+        setRequestsError(
+          humanErrorMessage('No pudimos cargar tu historial de solicitudes ARCO.'),
+        );
+        return;
+      }
+      const body = (await res.json()) as { requests?: DataAccessRequest[] };
+      if (signal?.aborted) return;
+      const fetched = Array.isArray(body?.requests) ? body.requests : [];
+      setRequests(mergeRequestsById(fetched));
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError' || signal?.aborted) return;
+      setRequestsError(humanErrorMessage(err));
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingRequests(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    refreshConsents();
-  }, []);
+    if (prevUidRef.current !== user?.uid) {
+      prevUidRef.current = user?.uid;
+      setRequests([]);
+      setRequestsError(null);
+      setError(null);
+      setInfo(null);
+    }
+
+    if (!isOnline) {
+      setLoadingConsents(false);
+      setLoadingRequests(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    void refreshConsents(controller.signal);
+    void refreshRequests(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [user?.uid, isOnline, refreshConsents, refreshRequests]);
 
   const handleToggleConsent = async (
     purpose: 'analytics' | 'marketing' | 'research_anonymized',
     value: boolean,
   ) => {
+    if (!isOnline) return;
     setError(null);
     if (value) {
       const res = await authedFetch('/api/compliance/consent', {
@@ -124,28 +202,36 @@ export function MyData() {
     type: DataAccessRequest['type'],
     extras?: Record<string, unknown>,
   ) => {
+    if (!isOnline) return;
     setError(null);
     setInfo(null);
-    const res = await authedFetch('/api/compliance/data-request', {
-      method: 'POST',
-      body: JSON.stringify({ type, ...extras }),
-    });
-    if (!res.ok) {
-      setError('No pudimos registrar tu solicitud.');
-      return;
-    }
-    const body = await res.json();
-    setRequests((r) => [body.request, ...r]);
-    if (type === 'erasure') {
-      setInfo(
-        'Solicitud de eliminación recibida. Te enviaremos un correo cuando se complete.',
-      );
-    } else if (type === 'access' || type === 'portability') {
-      setInfo(
-        'Tu archivo se está preparando. Recibirás un correo con el enlace de descarga.',
-      );
-    } else {
-      setInfo('Solicitud de rectificación enviada al equipo de protección de datos.');
+    try {
+      const res = await authedFetch('/api/compliance/data-request', {
+        method: 'POST',
+        body: JSON.stringify({ type, ...extras }),
+      });
+      if (!res.ok) {
+        setError('No pudimos registrar tu solicitud.');
+        return;
+      }
+      const body = (await res.json()) as { request?: DataAccessRequest };
+      if (body?.request) {
+        setRequests((prev) => mergeRequestsById([body.request!], prev));
+        setRequestsError(null);
+      }
+      if (type === 'erasure') {
+        setInfo(
+          'Solicitud de eliminación recibida. Te enviaremos un correo cuando se complete.',
+        );
+      } else if (type === 'access' || type === 'portability') {
+        setInfo(
+          'Tu archivo se está preparando. Recibirás un correo con el enlace de descarga.',
+        );
+      } else {
+        setInfo('Solicitud de rectificación enviada al equipo de protección de datos.');
+      }
+    } catch (err) {
+      setError(humanErrorMessage(err));
     }
   };
 
@@ -173,8 +259,24 @@ export function MyData() {
         </p>
       </header>
 
+      {!isOnline && (
+        <div
+          role="status"
+          data-testid="mydata-offline-notice"
+          className="mb-4 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300"
+        >
+          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {t('common.offline', 'Sin conexión')}: las solicitudes ARCO y el historial requieren conexión a internet.
+          </span>
+        </div>
+      )}
+
       {error && (
-        <div className="mb-4 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-900/40 dark:text-red-200">
+        <div
+          role="alert"
+          className="mb-4 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-900/40 dark:text-red-200"
+        >
           <AlertTriangle className="mt-0.5 h-4 w-4" />
           <div>{humanErrorMessage(error)}</div>
         </div>
@@ -191,7 +293,7 @@ export function MyData() {
           {t('myData.consents', 'Mis consentimientos')}
         </h2>
         {loadingConsents ? (
-          <p className="text-sm text-zinc-500">Cargando…</p>
+          <p className="text-sm text-zinc-500">{t('common.loading', 'Cargando…')}</p>
         ) : (
           <div className="space-y-2">
             <CoreConsentRow granted={consents.core_service?.granted === true} />
@@ -228,52 +330,105 @@ export function MyData() {
             title="Descargar mis datos"
             description="Te enviaremos un correo con un enlace para descargar todos tus datos."
             onClick={() => setPendingAction('access')}
+            disabled={!isOnline}
+            testId="mydata-right-access"
           />
           <RightButton
             icon={Edit3}
             title="Rectificar mis datos"
             description="Solicita corrección de información inexacta o desactualizada."
             onClick={() => setPendingAction('rectification')}
+            disabled={!isOnline}
+            testId="mydata-right-rectification"
           />
           <RightButton
             icon={PackageOpen}
             title="Portabilidad"
             description="Recibe tus datos en formato estándar para migrar a otra plataforma."
             onClick={() => setPendingAction('portability')}
+            disabled={!isOnline}
+            testId="mydata-right-portability"
           />
           <RightButton
             icon={Trash2}
             title="Eliminar mi cuenta y datos"
             description="Eliminación permanente. Algunos registros legales se conservan 7 años (Ley 16.744)."
             onClick={() => setPendingAction('erasure')}
+            disabled={!isOnline}
+            testId="mydata-right-erasure"
             danger
           />
         </div>
       </section>
 
-      {/* Requests history */}
-      {requests.length > 0 && (
-        <section className="mb-8 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
-          <h2 className="mb-3 text-lg font-bold text-zinc-900 dark:text-zinc-100">
-            Solicitudes recientes
-          </h2>
-          <ul className="space-y-2 text-sm">
+      {/* Requests history (ARCO inbox) */}
+      <section
+        data-testid="mydata-requests-section"
+        className="mb-8 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900"
+      >
+        <h2 className="mb-3 text-lg font-bold text-zinc-900 dark:text-zinc-100">
+          Solicitudes recientes
+        </h2>
+        {loadingRequests ? (
+          <p data-testid="mydata-requests-loading" className="text-sm text-zinc-500">
+            {t('common.loading', 'Cargando…')}
+          </p>
+        ) : requestsError ? (
+          <div
+            role="alert"
+            data-testid="mydata-requests-error"
+            className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-900/40 dark:text-red-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{humanErrorMessage(requestsError)}</span>
+          </div>
+        ) : requests.length === 0 ? (
+          <p data-testid="mydata-requests-empty" className="text-sm text-zinc-500">
+            No tienes solicitudes ARCO registradas todavía.
+          </p>
+        ) : (
+          <ul data-testid="mydata-requests-list" className="space-y-2 text-sm">
             {requests.map((r) => (
               <li
                 key={r.id}
-                className="flex items-center justify-between rounded border border-zinc-200 p-2 dark:border-zinc-700"
+                data-testid={`mydata-request-${r.id}`}
+                className="flex flex-col gap-2 rounded border border-zinc-200 p-3 dark:border-zinc-700"
               >
-                <span>
-                  <strong>{r.type}</strong> · {new Date(r.requestedAt).toLocaleString('es-CL')}
-                </span>
-                <span className="rounded bg-zinc-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                  {r.status}
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span>
+                    <strong>{r.type}</strong> · {new Date(r.requestedAt).toLocaleString('es-CL')}
+                  </span>
+                  <span className="rounded bg-zinc-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                    {r.status}
+                  </span>
+                </div>
+                {r.status === 'completed' && r.exportedToUrl && (
+                  <div>
+                    <a
+                      href={r.exportedToUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`mydata-request-download-${r.id}`}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#014c66] hover:underline dark:text-[#4db6ac]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      Descargar exportación
+                    </a>
+                  </div>
+                )}
+                {r.rejectionReason && (
+                  <p
+                    data-testid={`mydata-request-rejection-${r.id}`}
+                    className="text-xs text-rose-700 dark:text-rose-300"
+                  >
+                    Motivo de rechazo: {r.rejectionReason}
+                  </p>
+                )}
               </li>
             ))}
           </ul>
-        </section>
-      )}
+        )}
+      </section>
 
       {/* RAT */}
       <section className="mb-8 rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
@@ -331,9 +486,9 @@ export function MyData() {
           type={pendingAction}
           onCancel={() => setPendingAction(null)}
           onConfirm={async () => {
-            const t = pendingAction;
+            const actionType = pendingAction;
             setPendingAction(null);
-            await submitRequest(t);
+            await submitRequest(actionType);
           }}
         />
       )}
@@ -402,19 +557,25 @@ function RightButton({
   title,
   description,
   onClick,
+  disabled,
+  testId,
   danger,
 }: {
   icon: React.ComponentType<{ className?: string }>;
   title: string;
   description: string;
   onClick: () => void;
+  disabled?: boolean;
+  testId?: string;
   danger?: boolean;
 }) {
   return (
     <button
       type="button"
+      data-testid={testId}
       onClick={onClick}
-      className={`flex items-start gap-3 rounded-lg border p-3 text-left transition hover:shadow ${
+      disabled={disabled}
+      className={`flex items-start gap-3 rounded-lg border p-3 text-left transition hover:shadow disabled:cursor-not-allowed disabled:opacity-50 ${
         danger
           ? 'border-red-200 bg-red-50 hover:bg-red-100 dark:border-red-800 dark:bg-red-900/30 dark:hover:bg-red-900/40'
           : 'border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800'
