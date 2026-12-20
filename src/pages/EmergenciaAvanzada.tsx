@@ -108,14 +108,28 @@ export function EmergenciaAvanzada() {
   // per-channel failure so the UI can render an honest error instead of a
   // permanently-empty list.
   const [chatError, setChatError] = useState<string | null>(null);
+  const [chatSendError, setChatSendError] = useState<string | null>(null);
   const [safetyError, setSafetyError] = useState<string | null>(null);
+  const [markWorkerError, setMarkWorkerError] = useState<string | null>(null);
   const [sosAlerts, setSosAlerts] = useState<SosAlert[]>([]);
   const [activationDelivery, setActivationDelivery] = useState<EmergencyDeliveryAttempt | null>(null);
   const activationUnsubscribeRef = useRef<(() => void) | null>(null);
+  const activeProjectIdRef = useRef<string | undefined>(projectForData?.id);
 
   useEffect(() => () => {
     activationUnsubscribeRef.current?.();
   }, []);
+
+  // Audit-P21: reset delivery banner + subscription + write errors when
+  // switching projects so an ACK from the previous faena cannot leak across.
+  useEffect(() => {
+    activeProjectIdRef.current = projectForData?.id;
+    activationUnsubscribeRef.current?.();
+    activationUnsubscribeRef.current = null;
+    setActivationDelivery(null);
+    setMarkWorkerError(null);
+    setChatSendError(null);
+  }, [projectForData?.id]);
 
   const acousticSOS = useAcousticSOS({
     threshold: 75,
@@ -181,13 +195,14 @@ export function EmergenciaAvanzada() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectForData?.id]);
 
-  // Real-time worker safety statuses
+  // Real-time worker safety statuses (Audit-P21: no limit(50) cap — roll-call
+  // must read all workers in the faena so workers 51+ never stay stuck in
+  // 'unknown' even after confirming safe).
   useEffect(() => {
     if (!projectForData) return undefined;
     setSafetyError(null);
     const safetyQuery = query(
       collection(db, `projects/${projectForData.id}/emergency_safety`),
-      limit(50),
     );
     return onSnapshot(
       safetyQuery,
@@ -263,7 +278,9 @@ export function EmergenciaAvanzada() {
     setSafetyStatuses({});
     setSosAlerts([]);
     setChatError(null);
+    setChatSendError(null);
     setSafetyError(null);
+    setMarkWorkerError(null);
   }, [deepLinkReady]);
 
   useEffect(() => {
@@ -306,6 +323,7 @@ export function EmergenciaAvanzada() {
       occurredAt: new Date().toISOString(),
     })
       .then((attempt) => {
+        if (activeProjectIdRef.current !== pid) return;
         setActivationDelivery(attempt);
         activationUnsubscribeRef.current?.();
         activationUnsubscribeRef.current = subscribeEmergencyDelivery(
@@ -314,6 +332,7 @@ export function EmergenciaAvanzada() {
         );
       })
       .catch((err) => {
+        if (activeProjectIdRef.current !== pid) return;
         setActivationDelivery({
           ...localPending,
           status: 'failed',
@@ -327,10 +346,11 @@ export function EmergenciaAvanzada() {
   const resolveEmergency = () => {
     if (!projectForData || !activeEmergency) return;
     const eventId = activeEmergency.id;
+    const pid = projectForData.id;
     const localPending: EmergencyDeliveryAttempt = {
       clientEventId: `resolution-local-${eventId}`,
       operation: 'resolution',
-      projectId: projectForData.id,
+      projectId: pid,
       status: 'pending',
       queued: true,
     };
@@ -338,11 +358,12 @@ export function EmergenciaAvanzada() {
     setShowResolveConfirm(false);
     void submitEmergencyDelivery({
       operation: 'resolution',
-      projectId: projectForData.id,
+      projectId: pid,
       eventId,
       occurredAt: new Date().toISOString(),
     }, { clientEventId: `resolution-${eventId}` })
       .then((attempt) => {
+        if (activeProjectIdRef.current !== pid) return;
         setActivationDelivery(attempt);
         activationUnsubscribeRef.current?.();
         activationUnsubscribeRef.current = subscribeEmergencyDelivery(
@@ -351,6 +372,7 @@ export function EmergenciaAvanzada() {
         );
       })
       .catch((err) => {
+        if (activeProjectIdRef.current !== pid) return;
         setActivationDelivery({
           ...localPending,
           status: 'failed',
@@ -364,6 +386,7 @@ export function EmergenciaAvanzada() {
   const sendMessage = async () => {
     if (!chatInput.trim() || !selectedProject || !user) return;
     setSendingMsg(true);
+    setChatSendError(null);
     try {
       await addDoc(collection(db, `projects/${selectedProject.id}/emergency_chat`), {
         text: chatInput.trim(),
@@ -374,6 +397,7 @@ export function EmergenciaAvanzada() {
       setChatInput('');
     } catch (err) {
       logger.error('EmergenciaAvanzada: emergency_chat send failed', { err });
+      setChatSendError(humanErrorMessage(err));
     } finally {
       setSendingMsg(false);
     }
@@ -383,21 +407,29 @@ export function EmergenciaAvanzada() {
 
   const markWorker = async (workerId: string, status: 'safe' | 'danger') => {
     if (!selectedProject || !canMarkWorker(workerId)) return;
-    // A failed roll-call write must not throw out of the click handler.
+    setMarkWorkerError(null);
+    // A failed roll-call write must not throw out of the click handler,
+    // and must surface an honest alert without hiding the roll-call list.
     try {
-      await setDoc(doc(db, `projects/${selectedProject.id}/emergency_safety`, workerId), {
-        workerId,
-        status,
-        confirmedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, `projects/${selectedProject.id}/emergency_safety`, workerId),
+        {
+          workerId,
+          status,
+          confirmedAt: serverTimestamp(),
+          ...(activeEmergency?.id ? { activationEventId: activeEmergency.id } : {}),
+        },
+        { merge: true },
+      );
     } catch (err) {
       logger.error('EmergenciaAvanzada: markWorker failed', { workerId, err });
+      setMarkWorkerError(humanErrorMessage(err));
     }
   };
 
   const safeCount = Object.values(safetyStatuses).filter(s => s === 'safe').length;
   const dangerCount = Object.values(safetyStatuses).filter(s => s === 'danger').length;
-  const unknownCount = (workers?.length ?? 0) - safeCount - dangerCount;
+  const unknownCount = Math.max(0, (workers?.length ?? 0) - safeCount - dangerCount);
 
   const recentQuakes = earthquakes.slice(0, 5);
 
@@ -539,9 +571,9 @@ export function EmergenciaAvanzada() {
               </p>
             </div>
             <div className="flex gap-4 text-xs font-bold shrink-0">
-              <span className="text-emerald-400">{safeCount} {t('emergenciaAvanzada.safe', 'Seguros')}</span>
-              <span className="text-red-400">{dangerCount} {t('emergenciaAvanzada.danger', 'En Peligro')}</span>
-              <span className="text-zinc-400">{unknownCount} {t('emergenciaAvanzada.unknown', 'Sin Confirmar')}</span>
+              <span data-testid="rollcall-safe-count" className="text-emerald-400">{safeCount} {t('emergenciaAvanzada.safe', 'Seguros')}</span>
+              <span data-testid="rollcall-danger-count" className="text-red-400">{dangerCount} {t('emergenciaAvanzada.danger', 'En Peligro')}</span>
+              <span data-testid="rollcall-unknown-count" className="text-zinc-400">{unknownCount} {t('emergenciaAvanzada.unknown', 'Sin Confirmar')}</span>
             </div>
           </motion.div>
         )}
@@ -814,6 +846,16 @@ export function EmergenciaAvanzada() {
                 )}
                 <div ref={chatEndRef} />
               </div>
+              {chatSendError && (
+                <div
+                  role="alert"
+                  data-testid="chat-send-error"
+                  className="shrink-0 flex items-center gap-2 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold"
+                >
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  {humanErrorMessage(chatSendError)}
+                </div>
+              )}
               <div className="flex gap-2 shrink-0">
                 <input
                   value={chatInput}
@@ -847,6 +889,16 @@ export function EmergenciaAvanzada() {
                 >
                   <XCircle className="w-4 h-4 shrink-0" />
                   {humanErrorMessage(safetyError)}
+                </div>
+              )}
+              {markWorkerError && (
+                <div
+                  role="alert"
+                  data-testid="mark-worker-error"
+                  className="shrink-0 flex items-center gap-2 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold"
+                >
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  {humanErrorMessage(markWorkerError)}
                 </div>
               )}
               {safetyError ? null : !workers || workers.length === 0 ? (

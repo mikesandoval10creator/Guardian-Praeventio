@@ -1,29 +1,12 @@
 // @vitest-environment jsdom
 //
-// B.3 (VIDA) — EmergenciaAvanzada surfaces worker SOS alerts.
-//
-// The SOS server route writes tenants/{tenantId}/emergency_alerts (Admin SDK;
-// tenantId = projects/{pid}.tenantId || pid) but no dashboard ever subscribed:
-// a worker's SOS reached Firestore and stayed invisible. This suite pins:
-//   1. the dashboard subscribes to tenants/{project.tenantId}/emergency_alerts.
-//   2. tenantId falls back to projectId (server parity) when the project has
-//      no tenantId field.
-//   3. alerts pushed by the subscription render the banner (count + rows +
-//      Google Maps link from geo).
-//   4. stale alerts (> 24 h) are filtered out; empty feed hides the banner.
-//
-// Hermetic: mocks react-i18next, framer-motion, contexts, hooks and the
-// firebase service module (onSnapshot handlers captured per collection path).
-//
-// NOTE (merge 2026-07-02): the de-fabrication suite for this same page lives
-// in EmergenciaAvanzada.defabrication.test.tsx — the two suites need
-// incompatible hermetic mock sets (this one mocks react-i18next and captures
-// onNext by path; that one uses real i18n and captures onError callbacks), so
-// they are kept as separate files on purpose.
+// B.3 (VIDA) + Audit-P21 (ticket 439aa66d-73fe-8168-8e56-fbf6037b31a8)
+// EmergenciaAvanzada SOS alerts, uncapped roll-call (>50 workers), visible
+// markWorker/chat write errors, and activationDelivery reset on project switch.
 
 import type { ReactNode, HTMLAttributes } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -103,7 +86,8 @@ vi.mock('../utils/logger', () => ({
 
 const emergencyDeliveryState = vi.hoisted(() => ({
   submit: vi.fn(),
-  subscribe: vi.fn(() => () => undefined),
+  unsubscribe: vi.fn(),
+  subscribe: vi.fn(),
 }));
 vi.mock('../services/emergency/emergencyDeliveryOutbox', () => ({
   submitEmergencyDelivery: (...args: unknown[]) =>
@@ -112,28 +96,42 @@ vi.mock('../services/emergency/emergencyDeliveryOutbox', () => ({
     (emergencyDeliveryState.subscribe as (...items: unknown[]) => unknown)(...args),
 }));
 
-// firebase service: capture each onSnapshot handler by its collection path.
+// firebase service: capture each onSnapshot handler AND any limit constraint
+// so tests fail if an accidental limit(50) truncates >50 roll-call docs.
 type SnapDoc = { id: string; data: () => Record<string, unknown> };
 type FakeSnap = { docs: SnapDoc[] };
 const snapshotHandlers = new Map<string, (snap: FakeSnap) => void>();
+const firebaseWrites = vi.hoisted(() => ({
+  addDoc: vi.fn(async () => ({ id: 'new-doc' })),
+  setDoc: vi.fn(async () => undefined),
+  updateDoc: vi.fn(async () => undefined),
+}));
+
 vi.mock('../services/firebase', () => ({
   db: {},
   serverTimestamp: () => ({ __serverTimestamp: true }),
   collection: (_db: unknown, path: string) => ({ __path: path }),
-  query: (col: { __path: string }, ..._constraints: unknown[]) => ({ __path: col.__path }),
+  query: (col: { __path: string }, ...constraints: Array<{ __limit?: number }>) => {
+    const limitConstraint = constraints.find((c) => typeof c?.__limit === 'number')?.__limit;
+    return { __path: col.__path, __limit: limitConstraint };
+  },
   where: (...args: unknown[]) => ({ __where: args }),
   orderBy: (...args: unknown[]) => ({ __orderBy: args }),
   limit: (n: number) => ({ __limit: n }),
   doc: (_db: unknown, path: string, id?: string) => ({ __path: id ? `${path}/${id}` : path }),
-  addDoc: vi.fn(async () => ({ id: 'new-doc' })),
-  updateDoc: vi.fn(async () => undefined),
-  setDoc: vi.fn(async () => undefined),
+  addDoc: (...args: unknown[]) => (firebaseWrites.addDoc as (...a: unknown[]) => unknown)(...args),
+  updateDoc: (...args: unknown[]) => (firebaseWrites.updateDoc as (...a: unknown[]) => unknown)(...args),
+  setDoc: (...args: unknown[]) => (firebaseWrites.setDoc as (...a: unknown[]) => unknown)(...args),
   onSnapshot: (
-    q: { __path: string },
+    q: { __path: string; __limit?: number },
     onNext: (snap: FakeSnap) => void,
     _onError?: (err: unknown) => void,
   ) => {
-    snapshotHandlers.set(q.__path, onNext);
+    const wrapped = (snap: FakeSnap) => {
+      const docs = typeof q.__limit === 'number' ? snap.docs.slice(0, q.__limit) : snap.docs;
+      onNext({ docs });
+    };
+    snapshotHandlers.set(q.__path, wrapped);
     return () => snapshotHandlers.delete(q.__path);
   },
 }));
@@ -160,6 +158,9 @@ const sosDoc = (
 beforeEach(() => {
   snapshotHandlers.clear();
   collectionData.clear();
+  firebaseWrites.addDoc.mockReset().mockResolvedValue({ id: 'new-doc' });
+  firebaseWrites.setDoc.mockReset().mockResolvedValue(undefined);
+  firebaseWrites.updateDoc.mockReset().mockResolvedValue(undefined);
   mockFirebaseState.isAdmin = true;
   mockFirebaseState.userRole = 'supervisor';
   mockProject = { id: 'p1', name: 'Faena Norte', tenantId: 'tA' };
@@ -167,7 +168,8 @@ beforeEach(() => {
   mockDeepLink.status = 'idle';
   mockDeepLink.targetProjectId = null;
   emergencyDeliveryState.submit.mockReset();
-  emergencyDeliveryState.subscribe.mockClear();
+  emergencyDeliveryState.unsubscribe.mockReset();
+  emergencyDeliveryState.subscribe.mockReset().mockReturnValue(emergencyDeliveryState.unsubscribe);
   emergencyDeliveryState.submit.mockResolvedValue({
     clientEventId: 'activation-1',
     operation: 'activation',
@@ -232,6 +234,7 @@ describe('<EmergenciaAvanzada /> — SOS de trabajadores (B.3 VIDA)', () => {
     });
     expect(screen.getByTestId('emergency-delivery-status').textContent).toMatch(/confirmada por servidor/i);
   });
+
   it('subscribes to tenants/{project.tenantId}/emergency_alerts', () => {
     render(<EmergenciaAvanzada />);
     expect(snapshotHandlers.has('tenants/tA/emergency_alerts')).toBe(true);
@@ -341,5 +344,128 @@ describe('<EmergenciaAvanzada /> — SOS de trabajadores (B.3 VIDA)', () => {
     expect(screen.getByRole('button', { name: 'Marcar a Yo como seguro' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Marcar a Otra persona como seguro' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Marcar a Otra persona en peligro' })).not.toBeInTheDocument();
+  });
+});
+
+describe('<EmergenciaAvanzada /> — Audit-P21 roll-call, write errors, and project switch', () => {
+  it('does NOT truncate emergency_safety roll-call at 50: counts all 60 safe workers', () => {
+    collectionData.set('projects/p1/emergency_events', [{
+      id: 'event-60',
+      type: 'Sismo M6.2',
+      status: 'active',
+      startedBy: 'supervisor-1',
+      startedAt: '2026-12-19T00:00:00.000Z',
+      active: true,
+    }]);
+    const sixtyWorkers = Array.from({ length: 60 }, (_, idx) => ({
+      id: `w-${idx + 1}`,
+      name: `Trabajador ${idx + 1}`,
+      role: 'Operario',
+    }));
+    collectionData.set('projects/p1/workers', sixtyWorkers);
+
+    render(<EmergenciaAvanzada />);
+    const pushSafety = snapshotHandlers.get('projects/p1/emergency_safety');
+    expect(pushSafety).toBeDefined();
+
+    act(() => {
+      pushSafety!({
+        docs: sixtyWorkers.map((w) => ({
+          id: w.id,
+          data: () => ({ workerId: w.id, status: 'safe' }),
+        })),
+      });
+    });
+
+    expect(screen.getByTestId('rollcall-safe-count').textContent).toContain('60');
+    expect(screen.getByTestId('rollcall-unknown-count').textContent).toContain('0');
+  });
+
+  it('markWorker includes activationEventId and surfaces visible alert when setDoc rejects', async () => {
+    firebaseWrites.setDoc.mockRejectedValueOnce(new Error('permission-denied'));
+    collectionData.set('projects/p1/emergency_events', [{
+      id: 'event-active-9',
+      type: 'Incendio',
+      status: 'active',
+      startedBy: 'supervisor-1',
+      startedAt: '2026-12-19T00:00:00.000Z',
+      active: true,
+    }]);
+    collectionData.set('projects/p1/workers', [
+      { id: 'w-1', name: 'Carlos', role: 'Operario' },
+    ]);
+
+    render(<EmergenciaAvanzada />);
+    await act(async () => {
+      screen.getByRole('button', { name: /brigadas y recursos/i }).click();
+    });
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Marcar a Carlos como seguro' }).click();
+    });
+
+    expect(firebaseWrites.setDoc).toHaveBeenCalledWith(
+      expect.objectContaining({ __path: 'projects/p1/emergency_safety/w-1' }),
+      expect.objectContaining({
+        workerId: 'w-1',
+        status: 'safe',
+        activationEventId: 'event-active-9',
+      }),
+      { merge: true },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mark-worker-error')).toBeInTheDocument();
+    });
+    // Worker list stays visible so the supervisor can retry.
+    expect(screen.getByText('Carlos')).toBeInTheDocument();
+  });
+
+  it('sendMessage surfaces visible error alert and preserves chat input when addDoc rejects', async () => {
+    firebaseWrites.addDoc.mockRejectedValueOnce(new Error('network-failed'));
+    collectionData.set('projects/p1/emergency_events', [{
+      id: 'event-chat-1',
+      type: 'Sismo',
+      status: 'active',
+      startedBy: 'supervisor-1',
+      startedAt: '2026-12-19T00:00:00.000Z',
+      active: true,
+    }]);
+
+    render(<EmergenciaAvanzada />);
+    await act(async () => {
+      screen.getByRole('button', { name: /canal de emergencia/i }).click();
+    });
+
+    const input = screen.getByPlaceholderText('Mensaje de emergencia...') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Sector B despejado' } });
+    await act(async () => {
+      screen.getByRole('button', { name: 'Enviar mensaje' }).click();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('chat-send-error')).toBeInTheDocument();
+    });
+    expect(input.value).toBe('Sector B despejado');
+  });
+
+  it('resets activationDelivery banner and unsubscribes when selected project changes', async () => {
+    const { rerender } = render(<EmergenciaAvanzada />);
+
+    await act(async () => {
+      screen.getByRole('button', { name: /Activar Emergencia/i }).click();
+    });
+    await act(async () => {
+      screen.getByTestId('confirm-emergency').click();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('emergency-delivery-status')).toBeInTheDocument();
+
+    mockProject = { id: 'p2', name: 'Faena Sur', tenantId: 'tB' };
+    rerender(<EmergenciaAvanzada />);
+
+    expect(screen.queryByTestId('emergency-delivery-status')).not.toBeInTheDocument();
+    expect(emergencyDeliveryState.unsubscribe).toHaveBeenCalled();
   });
 });
