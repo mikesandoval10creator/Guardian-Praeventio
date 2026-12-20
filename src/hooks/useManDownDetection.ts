@@ -20,9 +20,10 @@ import {
   type ManDownEvidence,
 } from '../services/sensorBus/manDownCorrelation';
 import {
-  getDecisionClientForKernel,
+  decideEngine,
+  getDecisionClient,
   isShadowModeEnabled,
-  observeShadowComparison,
+  reportShadowIfDivergent,
 } from '../services/device/engineRouter';
 import type { ManDownRequest, ManDownResult } from '../workers/decisionWasmProtocol';
 import { getBatterySnapshot } from '../services/battery/batteryAdvisor';
@@ -36,7 +37,7 @@ import {
 // derives only from a compile-time constant, so it is never a hook dependency.
 const BATTERY_REPUBLISH_MS = BATTERY_EVIDENCE_WINDOW_MS - 60_000;
 
-const MANDOWN_EVENT_KINDS = new Set<ManDownRequest['events'][number]['kind']>([
+const MANDOWN_WASM_KINDS = new Set<ManDownRequest['events'][number]['kind']>([
   'fall',
   'inactivity',
   'ble_proximity',
@@ -51,6 +52,7 @@ function scopeReadingsForWasm(
   if (!projectId || projectId === LOCAL_DEVICE_UID) return [];
   const events: ManDownRequest['events'] = [];
   for (const r of readings) {
+    if (!MANDOWN_WASM_KINDS.has(r.kind as ManDownRequest['events'][number]['kind'])) continue;
     if (r.workerUid !== workerUid && r.workerUid !== LOCAL_DEVICE_UID) continue;
     const inProject =
       r.projectId === projectId ||
@@ -58,8 +60,7 @@ function scopeReadingsForWasm(
         r.workerUid === LOCAL_DEVICE_UID &&
         (r.kind === 'ble_proximity' || r.kind === 'battery'));
     if (!inProject) continue;
-    if (!MANDOWN_EVENT_KINDS.has(r.kind as ManDownRequest['events'][number]['kind'])) continue;
-    const atMs = new Date(r.at).getTime();
+    const atMs = Date.parse(r.at);
     if (!Number.isFinite(atMs)) continue;
     events.push({
       kind: r.kind as ManDownRequest['events'][number]['kind'],
@@ -87,7 +88,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   const { triggerEmergency } = useEmergency();
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownRef = useRef<NodeJS.Timeout | null>(null);
-  const decisionAbortRef = useRef<AbortController | null>(null);
+  const evidenceAbortRef = useRef<AbortController | null>(null);
   // Stores the Firestore mandown_events doc so acknowledgeAlert() can update it
   const mandownEventRef = useRef<{ projectId: string; docId: string } | null>(null);
 
@@ -287,8 +288,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     setIsActive(false);
     setIsAlerting(false);
     stopListening();
-    decisionAbortRef.current?.abort();
-    decisionAbortRef.current = null;
+    evidenceAbortRef.current?.abort();
+    evidenceAbortRef.current = null;
     if (timerRef.current) clearInterval(timerRef.current);
     if (countdownRef.current) clearInterval(countdownRef.current);
     stopAlarmLoop();
@@ -303,8 +304,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     setIsActive(false);
     setIsAlerting(false);
     stopListening();
-    decisionAbortRef.current?.abort();
-    decisionAbortRef.current = null;
+    evidenceAbortRef.current?.abort();
+    evidenceAbortRef.current = null;
     if (timerRef.current) clearInterval(timerRef.current);
     if (countdownRef.current) clearInterval(countdownRef.current);
     if (alarmIntervalRef.current) clearInterval(alarmIntervalRef.current);
@@ -324,6 +325,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   const cancelCountdown = () => {
     setIsAlerting(false);
     setCountdown(MANDOWN_COUNTDOWN_DEFAULT_S);
+    evidenceAbortRef.current?.abort();
+    evidenceAbortRef.current = null;
     if (countdownRef.current) clearInterval(countdownRef.current);
     // If the countdown was cancelled before reaching 0, no alarm has started yet,
     // but defensively stop any loop just in case.
@@ -577,40 +580,34 @@ export function useManDownDetection(options: ManDownOptions = {}) {
         );
         const workerUid = user?.uid ?? LOCAL_DEVICE_UID;
         const projectId = selectedProject?.id ?? null;
-        // Pin identity/project at suspicion time. A later selection must not
-        // cancel this countdown or dispatch it into the newly selected site.
-        const triggerCountdownAlert = triggerAlertRef.current;
 
         const beginCountdown = (
           evidence: ManDownEvidence | null,
-          engineMeta: { engine: 'wasm' | 'typescript'; reason: string; engineVersion?: string },
+          engine: 'wasm' | 'typescript',
+          reason: string,
+          engineVersion?: string,
         ) => {
           let startCountdownS = MANDOWN_COUNTDOWN_DEFAULT_S;
-          if (evidence) {
-            logger.info('useManDownDetection: evidence evaluated', {
-              level: evidence.level,
-              engine: engineMeta.engine,
-              reason: engineMeta.reason,
-              ...(engineMeta.engineVersion ? { engineVersion: engineMeta.engineVersion } : {}),
-            });
-            if (evidence.level === 'critical') {
-              startCountdownS = MANDOWN_COUNTDOWN_CRITICAL_S;
-              logger.warn(
-                'useManDownDetection: critical multi-sensor evidence — reduced countdown',
-                {
-                  reasons: evidence.reasons,
-                  engine: engineMeta.engine,
-                  reason: engineMeta.reason,
-                  ...(engineMeta.engineVersion ? { engineVersion: engineMeta.engineVersion } : {}),
-                },
-              );
-            }
+          logger.info('useManDownDetection: evidence engine', {
+            engine,
+            reason,
+            ...(engineVersion ? { engineVersion } : {}),
+          });
+          if (evidence?.level === 'critical') {
+            startCountdownS = MANDOWN_COUNTDOWN_CRITICAL_S;
+            logger.warn(
+              'useManDownDetection: critical multi-sensor evidence — reduced countdown',
+              { reasons: evidence.reasons, engine, reason },
+            );
           }
           setIsAlerting(true);
           // Mirror immediately so the next 1s tick (before React commits the
           // state) doesn't stack a second countdown.
           isAlertingRef.current = true;
           setCountdown(startCountdownS);
+          // Pin identity/project at suspicion time. A later selection must not
+          // cancel this countdown or dispatch it into the newly selected site.
+          const triggerCountdownAlert = triggerAlertRef.current;
           let remaining = startCountdownS;
           countdownRef.current = setInterval(() => {
             remaining -= 1;
@@ -624,57 +621,55 @@ export function useManDownDetection(options: ManDownOptions = {}) {
           }, 1000);
         };
 
-        const { decision, client } = getDecisionClientForKernel('man-down');
-        if (decision.engine === 'wasm' && client) {
-          // Guard against overlapping 1s ticks while the async WASM worker runs.
+        const engineDecision = decideEngine('man-down');
+        const client = engineDecision.engine === 'wasm' ? getDecisionClient('man-down') : undefined;
+        if (engineDecision.engine === 'wasm' && client) {
           isAlertingRef.current = true;
-          decisionAbortRef.current?.abort();
-          const controller = new AbortController();
-          decisionAbortRef.current = controller;
-          const events = scopeReadingsForWasm(filteredReadings, workerUid, projectId);
+          evidenceAbortRef.current?.abort();
+          const ac = new AbortController();
+          evidenceAbortRef.current = ac;
+          const wasmEvents = scopeReadingsForWasm(filteredReadings, workerUid, projectId);
           void client
             .evaluate(
               {
                 kernel: 'man-down',
-                events,
+                events: wasmEvents,
                 nowMs: now,
                 scope: {
                   workerUid,
                   ...(projectId ? { projectId } : {}),
                 },
               },
-              { signal: controller.signal },
+              { signal: ac.signal },
             )
             .then((outcome) => {
-              if (controller.signal.aborted) return;
+              if (ac.signal.aborted) return;
               const mdRes = outcome.result as ManDownResult;
-              if (outcome.engine === 'wasm' && isShadowModeEnabled()) {
-                const tsEvidence = evaluateManDownEvidence(
+              if (isShadowModeEnabled() && outcome.engine === 'wasm') {
+                const tsShadow = evaluateManDownEvidence(
                   filteredReadings,
                   new Date(now),
                   { workerUid, projectId },
                 );
-                observeShadowComparison('man-down', mdRes, {
+                reportShadowIfDivergent('man-down', mdRes, {
                   kernel: 'man-down',
-                  level: tsEvidence.level,
-                  reasons: tsEvidence.reasons,
+                  level: tsShadow.level,
+                  reasons: tsShadow.reasons,
                 });
               }
               beginCountdown(
                 { level: mdRes.level, reasons: mdRes.reasons },
-                {
-                  engine: outcome.engine,
-                  reason: outcome.fallbackReason ?? decision.reason,
-                  engineVersion: outcome.engineVersion,
-                },
+                outcome.engine,
+                outcome.fallbackReason ?? engineDecision.reason,
+                outcome.engineVersion,
               );
             })
             .catch((err) => {
-              if (controller.signal.aborted) return;
-              logger.warn('useManDownDetection: wasm evidence evaluation failed, falling back to TS', { err });
-              let evidence: ManDownEvidence | null = null;
+              if (ac.signal.aborted) return;
+              logger.error('useManDownDetection: wasm evidence evaluation failed, falling back to TS', { err });
+              let fallbackEvidence: ManDownEvidence | null = null;
               try {
-                evidence = evaluateManDownEvidence(
+                fallbackEvidence = evaluateManDownEvidence(
                   filteredReadings,
                   new Date(now),
                   { workerUid, projectId },
@@ -682,26 +677,27 @@ export function useManDownDetection(options: ManDownOptions = {}) {
               } catch (tsErr) {
                 logger.error('useManDownDetection: evidence evaluation failed', { err: tsErr });
               }
-              beginCountdown(evidence, { engine: 'typescript', reason: 'wasm_eval_failed' });
+              beginCountdown(fallbackEvidence, 'typescript', 'wasm_eval_failed');
             });
-        } else {
-          let evidence: ManDownEvidence | null = null;
-          try {
-            evidence = evaluateManDownEvidence(
-              filteredReadings,
-              new Date(now),
-              { workerUid, projectId },
-            );
-          } catch (err) {
-            // Correlation failures must never delay or break the alert.
-            logger.error('useManDownDetection: evidence evaluation failed', { err });
-          }
-          beginCountdown(evidence, {
-            engine: decision.engine,
-            reason: decision.reason,
-            engineVersion: decision.engineVersion,
-          });
+          return;
         }
+
+        let evidence: ManDownEvidence | null = null;
+        try {
+          evidence = evaluateManDownEvidence(
+            filteredReadings,
+            new Date(now),
+            { workerUid, projectId },
+          );
+        } catch (err) {
+          // Correlation failures must never delay or break the alert.
+          logger.error('useManDownDetection: evidence evaluation failed', { err });
+        }
+        beginCountdown(
+          evidence,
+          'typescript',
+          engineDecision.engine === 'wasm' ? 'optin_unavailable' : engineDecision.reason,
+        );
       }
     }, 1000);
 
@@ -719,9 +715,9 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   // close the AudioContext so we don't leak audio nodes between sessions.
   useEffect(() => {
     return () => {
-      decisionAbortRef.current?.abort();
-      decisionAbortRef.current = null;
       stopAlarmLoop();
+      evidenceAbortRef.current?.abort();
+      evidenceAbortRef.current = null;
       if (timerRef.current) clearInterval(timerRef.current);
       if (countdownRef.current) clearInterval(countdownRef.current);
       try { audioCtxRef.current?.close(); } catch {}

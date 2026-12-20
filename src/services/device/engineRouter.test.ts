@@ -1,16 +1,38 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '../../utils/logger';
-import * as decisionWasmOptIn from '../../workers/decisionWasmOptIn';
-import type { HeartRateResult } from '../../workers/decisionWasmProtocol';
+import { createDecisionDualClient } from '../../workers/decisionWasmClient';
+import type { DecisionDualClient } from '../../workers/decisionWasmClient';
+import type { HeartRateRequest, HeartRateResult } from '../../workers/decisionWasmProtocol';
 import {
   __resetEngineRouterForTests,
+  compareDecisionResults,
   decideEngine,
   decideEngineAsync,
-  observeShadowComparison,
+  evaluateDecisionWithRouter,
 } from './engineRouter';
 
 const VALID_DIGEST = 'a'.repeat(64);
+
+function makeFakeClient(result: HeartRateResult): DecisionDualClient {
+  const worker = {
+    onmessage: null as ((event: MessageEvent) => void) | null,
+    onerror: null as ((event: Event) => void) | null,
+    terminate: vi.fn(),
+    postMessage: vi.fn(() => {
+      queueMicrotask(() => {
+        worker.onmessage?.({
+          data: { type: 'done', result },
+        } as MessageEvent);
+      });
+    }),
+  };
+  return createDecisionDualClient({
+    wasmEnabled: true,
+    createWasmWorker: () => worker as unknown as Worker,
+    engineVersions: { wasm: VALID_DIGEST },
+  });
+}
 
 function setDeviceMemory(value: number | undefined): void {
   Object.defineProperty(navigator, 'deviceMemory', {
@@ -20,62 +42,96 @@ function setDeviceMemory(value: number | undefined): void {
   });
 }
 
+afterEach(() => {
+  __resetEngineRouterForTests();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  setDeviceMemory(undefined);
+});
+
 describe('engineRouter', () => {
-  beforeEach(() => {
-    __resetEngineRouterForTests();
+  it('(a) selects wasm with engineVersion when WASM is available and wins the micro-bench', async () => {
     setDeviceMemory(4);
-    vi.stubEnv('VITE_DECISION_WASM_SHA256', VALID_DIGEST);
-    vi.stubEnv('VITE_ENGINE_SHADOW', '');
-  });
+    const clientFactory = vi.fn(() =>
+      makeFakeClient({
+        kernel: 'heart-rate',
+        severity: 'info',
+        window: [],
+      }),
+    );
 
-  afterEach(() => {
-    __resetEngineRouterForTests();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
-  });
+    const decision = decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchFn: () => {},
+      createClient: clientFactory,
+    });
 
-  it('(a) selects wasm with engineVersion when WASM is available, digest is set, and bench passes', async () => {
-    const syncDecision = decideEngine('heart-rate');
-    expect(syncDecision).toEqual({
+    expect(decision).toEqual({
       engine: 'wasm',
-      reason: 'wasm_ready',
+      reason: 'wasm_selected',
       engineVersion: VALID_DIGEST,
     });
+    expect(clientFactory).toHaveBeenCalledExactlyOnceWith(VALID_DIGEST);
 
     const asyncDecision = await decideEngineAsync('heart-rate');
-    expect(asyncDecision).toEqual(syncDecision);
+    expect(asyncDecision).toEqual(decision);
   });
 
-  it('(b) falls back to typescript with memory_low when deviceMemory is 0.5, but does not block when absent', () => {
-    setDeviceMemory(0.5);
-    const lowMem = decideEngine('heart-rate');
-    expect(lowMem.engine).toBe('typescript');
-    expect(lowMem.reason).toBe('memory_low');
-    expect(lowMem.engineVersion).toBeUndefined();
+  it('(b) falls back to typescript with memory_low when deviceMemory is 0.5, and fail-softs when absent', () => {
+    const clientFactory = vi.fn(() =>
+      makeFakeClient({ kernel: 'heart-rate', severity: 'info', window: [] }),
+    );
 
+    setDeviceMemory(0.5);
+    const lowMem = decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchFn: () => {},
+      createClient: clientFactory,
+    });
+    expect(lowMem).toEqual({
+      engine: 'typescript',
+      reason: 'memory_low',
+    });
+    expect(clientFactory).not.toHaveBeenCalled();
+
+    // Absent deviceMemory must NOT block (fail-soft, same as slmPreflight).
     __resetEngineRouterForTests();
     setDeviceMemory(undefined);
-    const absentMem = decideEngine('heart-rate');
-    expect(absentMem).toEqual({
+    const missingMem = decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchFn: () => {},
+      createClient: clientFactory,
+    });
+    expect(missingMem).toEqual({
       engine: 'wasm',
-      reason: 'wasm_ready',
+      reason: 'wasm_selected',
       engineVersion: VALID_DIGEST,
     });
+    expect(clientFactory).toHaveBeenCalledOnce();
   });
 
   it('(c) returns typescript with wasm_unavailable when WebAssembly is undefined', () => {
     vi.stubGlobal('WebAssembly', undefined);
-    const decision = decideEngine('man-down');
+    const decision = decideEngine('man-down', {
+      digest: VALID_DIGEST,
+    });
     expect(decision).toEqual({
       engine: 'typescript',
       reason: 'wasm_unavailable',
     });
   });
 
-  it('(c2) returns typescript with wasm_unsupported when WebAssembly.validate returns false', () => {
-    vi.stubGlobal('WebAssembly', { validate: vi.fn(() => false) });
-    const decision = decideEngine('man-down');
+  it('(c.2) returns typescript with wasm_unsupported when WebAssembly.validate returns false', () => {
+    vi.stubGlobal('WebAssembly', {
+      validate: () => false,
+    });
+    const decision = decideEngine('man-down', {
+      digest: VALID_DIGEST,
+    });
     expect(decision).toEqual({
       engine: 'typescript',
       reason: 'wasm_unsupported',
@@ -85,24 +141,26 @@ describe('engineRouter', () => {
   it('(d) returns typescript with bench_slow when micro-bench exceeds budget and bench_failed when it throws', () => {
     let tick = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => {
-      // 1000 iterations taking 100ms => 100_000 ns/call > 50_000 ns/call budget.
-      const value = tick === 0 ? 10 : 110;
-      tick += 1;
-      return value;
+      const current = tick;
+      tick += 100; // 100ms for 1000 iterations => 100_000 ns/call > 50_000 ns budget
+      return current;
     });
 
-    const slow = decideEngine('heart-rate');
+    const slow = decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 50_000,
+      benchFn: () => {},
+    });
     expect(slow).toEqual({
       engine: 'typescript',
       reason: 'bench_slow',
     });
 
     __resetEngineRouterForTests();
-    vi.restoreAllMocks();
-
     const failed = decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
       benchFn: () => {
-        throw new Error('simulated bench crash');
+        throw new Error('boom');
       },
     });
     expect(failed).toEqual({
@@ -111,83 +169,136 @@ describe('engineRouter', () => {
     });
   });
 
-  it('(e) shadow mode logs divergence when wasm and TS disagree without changing the returned decision', () => {
-    vi.stubEnv('VITE_ENGINE_SHADOW', '1');
+  it('(e) shadow mode logs divergence (wasm info vs TS critical) and does NOT alter the decision', async () => {
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
     const wasmResult: HeartRateResult = {
       kernel: 'heart-rate',
       severity: 'info',
-      window: [{ atMs: 1_700_000_000_000, bpm: 130 }],
-    };
-    const tsResult: HeartRateResult = {
-      kernel: 'heart-rate',
-      severity: 'critical',
-      window: [{ atMs: 1_700_000_000_000, bpm: 130 }],
+      window: [{ atMs: 1_700_000_000_000, bpm: 195 }],
     };
 
-    const returned = observeShadowComparison('heart-rate', wasmResult, tsResult);
-    expect(returned).toBe(wasmResult);
-    expect(returned.severity).toBe('info');
-    expect(warnSpy).toHaveBeenCalledWith('engineRouter: shadow divergence', {
+    const req: HeartRateRequest = {
       kernel: 'heart-rate',
-      wasm: wasmResult,
-      ts: tsResult,
+      window: [],
+      sample: { atMs: 1_700_000_000_000, bpm: 195 }, // TS evaluates this as 'critical'
+      options: {
+        windowMs: 60_000,
+        minConfirmations: 3,
+        elevatedAboveBpm: 120,
+        criticalAboveBpm: 180,
+      },
+    };
+
+    const outcome = await evaluateDecisionWithRouter(req, {
+      signal: new AbortController().signal,
+      routerOptions: {
+        digest: VALID_DIGEST,
+        shadow: true,
+        budgetNsPerCall: 10_000_000,
+        benchFn: () => {},
+        createClient: () => makeFakeClient(wasmResult),
+      },
     });
+
+    // Decision is NOT changed by shadow mode.
+    expect(outcome.engine).toBe('wasm');
+    expect(outcome.engineVersion).toBe(VALID_DIGEST);
+    expect(outcome.result).toEqual(wasmResult);
+
+    // Divergence is logged with both results.
+    expect(warnSpy).toHaveBeenCalledWith(
+      'engineRouter: shadow divergence',
+      expect.objectContaining({
+        kernel: 'heart-rate',
+        wasm: wasmResult,
+        ts: expect.objectContaining({
+          kernel: 'heart-rate',
+          severity: 'critical',
+        }),
+      }),
+    );
   });
 
-  it('(e2) shadow mode stays silent when wasm and TS match within 1e-5 float tolerance', () => {
-    vi.stubEnv('VITE_ENGINE_SHADOW', '1');
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-
-    const wasmResult: HeartRateResult = {
+  it('(e.2) compareDecisionResults respects 1e-5 float tolerance and exact severity', () => {
+    const a: HeartRateResult = {
       kernel: 'heart-rate',
       severity: 'warning',
-      window: [{ atMs: 1_700_000_000_000, bpm: 130.000001 }],
+      window: [{ atMs: 1000, bpm: 125.000001 }],
     };
-    const tsResult: HeartRateResult = {
+    const b: HeartRateResult = {
       kernel: 'heart-rate',
       severity: 'warning',
-      window: [{ atMs: 1_700_000_000_000, bpm: 130.0 }],
+      window: [{ atMs: 1000, bpm: 125.000005 }],
     };
+    expect(compareDecisionResults(a, b)).toBe(true);
 
-    const returned = observeShadowComparison('heart-rate', wasmResult, tsResult);
-    expect(returned).toBe(wasmResult);
-    expect(warnSpy).not.toHaveBeenCalled();
+    const drifted: HeartRateResult = {
+      kernel: 'heart-rate',
+      severity: 'warning',
+      window: [{ atMs: 1000, bpm: 125.01 }],
+    };
+    expect(compareDecisionResults(a, drifted)).toBe(false);
   });
 
-  it('(f) makes zero wasm opt-in calls and returns typescript when VITE_DECISION_WASM_SHA256 is absent', () => {
+  it('(f) makes 0 wasm calls and returns typescript when VITE_DECISION_WASM_SHA256 is absent', () => {
     vi.stubEnv('VITE_DECISION_WASM_SHA256', '');
-    const optInSpy = vi.spyOn(decisionWasmOptIn, 'createOptInDecisionClient');
+    const clientFactory = vi.fn();
 
-    const decision = decideEngine('heart-rate');
+    const decision = decideEngine('heart-rate', {
+      createClient: clientFactory,
+    });
+
     expect(decision).toEqual({
       engine: 'typescript',
       reason: 'digest_not_configured',
     });
-    expect(optInSpy).not.toHaveBeenCalled();
+    expect(clientFactory).not.toHaveBeenCalled();
   });
 
-  it('(g) memoizes decisions per kernel and __resetEngineRouterForTests clears the cache', () => {
-    const first = decideEngine('heart-rate');
-    expect(first.engine).toBe('wasm');
+  it('(g) __resetEngineRouterForTests() clears the session cache', () => {
+    const benchFn = vi.fn();
+    const clientFactory = vi.fn(() =>
+      makeFakeClient({ kernel: 'heart-rate', severity: 'info', window: [] }),
+    );
 
-    // Mutate environment: cached result must persist until reset.
-    setDeviceMemory(0.5);
-    const cached = decideEngine('heart-rate');
-    expect(cached).toEqual(first);
-
-    __resetEngineRouterForTests();
-    const afterReset = decideEngine('heart-rate');
-    expect(afterReset).toEqual({
-      engine: 'typescript',
-      reason: 'memory_low',
+    decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchIterations: 10,
+      benchFn,
+      createClient: clientFactory,
     });
+    expect(benchFn).toHaveBeenCalledTimes(10);
+
+    // Cached call: bench does not re-run.
+    decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchIterations: 10,
+      benchFn,
+      createClient: clientFactory,
+    });
+    expect(benchFn).toHaveBeenCalledTimes(10);
+
+    // After reset: bench runs again.
+    __resetEngineRouterForTests();
+    decideEngine('heart-rate', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchIterations: 10,
+      benchFn,
+      createClient: clientFactory,
+    });
+    expect(benchFn).toHaveBeenCalledTimes(20);
   });
 
-  it('falls back to typescript with optin_unavailable if opt-in client returns undefined', () => {
-    vi.spyOn(decisionWasmOptIn, 'createOptInDecisionClient').mockReturnValue(undefined);
-    const decision = decideEngine('man-down');
+  it('falls back to typescript with optin_unavailable when createClient returns undefined', () => {
+    const decision = decideEngine('man-down', {
+      digest: VALID_DIGEST,
+      budgetNsPerCall: 10_000_000,
+      benchFn: () => {},
+      createClient: () => undefined,
+    });
     expect(decision).toEqual({
       engine: 'typescript',
       reason: 'optin_unavailable',

@@ -25,9 +25,10 @@ import {
   type HeartRateSample,
 } from '../services/sensorBus/heartRateWindow';
 import {
-  getDecisionClientForKernel,
+  decideEngine,
+  getDecisionClient,
   isShadowModeEnabled,
-  observeShadowComparison,
+  reportShadowIfDivergent,
 } from '../services/device/engineRouter';
 import type { HeartRateResult } from '../workers/decisionWasmProtocol';
 import { DigitalTwin } from '../components/telemetry/DigitalTwin';
@@ -85,7 +86,7 @@ export function Telemetry() {
   const triggeredEarthquakeKeys = useRef(new Set<string>());
   /** Sustained-window buffer for BLE heart-rate readings (P0 VIDA). */
   const hrWindowRef = useRef<HeartRateSample[]>([]);
-  /** AbortController for in-flight BLE decision-engine evaluations (unmount/disconnect). */
+  /** AbortController for active BLE heart-rate engine evaluations (unmount/disconnect). */
   const bleAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -221,20 +222,14 @@ export function Telemetry() {
       await characteristic.startNotifications();
 
       bleAbortRef.current?.abort();
-      const bleController = new AbortController();
-      bleAbortRef.current = bleController;
-      if (typeof device.addEventListener === 'function') {
-        device.addEventListener(
-          'gattserverdisconnected',
-          () => {
-            bleController.abort();
-          },
-          { once: true },
-        );
-      }
+      const bleAbort = new AbortController();
+      bleAbortRef.current = bleAbort;
+      device.addEventListener?.('gattserverdisconnected', () => {
+        bleAbort.abort();
+      });
 
-      characteristic.addEventListener('characteristicvaluechanged', async (event: any) => {
-        if (bleController.signal.aborted) return;
+      characteristic.addEventListener('characteristicvaluechanged', (event: any) => {
+        if (bleAbort.signal.aborted) return;
         const value = event.target.value;
         // Heart Rate Measurement format:
         // Flags (8 bits) + Heart Rate Measurement Value (8 or 16 bits)
@@ -263,74 +258,90 @@ export function Telemetry() {
         //     rules (hr+gas, noise+hr) and supervisor escalation can fire;
         //  3. the local alert mirrors the confirmed severity.
         const sample = { bpm: heartRate, atMs: Date.now() };
-        const prevWindow = hrWindowRef.current;
-        const { decision, client } = getDecisionClientForKernel('heart-rate');
-        let verdict: { severity: HeartRateResult['severity']; window: HeartRateSample[] };
-        let activeEngine: 'wasm' | 'typescript' = decision.engine;
-        let activeReason = decision.reason;
-        let activeEngineVersion = decision.engineVersion;
+        const publishVerdict = (
+          verdict: { severity: 'info' | 'warning' | 'critical'; window: HeartRateSample[] },
+          engine: 'wasm' | 'typescript',
+          reason: string,
+          engineVersion?: string,
+        ) => {
+          hrWindowRef.current = verdict.window;
 
-        if (decision.engine === 'wasm' && client) {
-          try {
-            const outcome = await client.evaluate(
-              {
-                kernel: 'heart-rate',
-                window: prevWindow,
-                sample,
-                options: DEFAULT_HR_WINDOW_OPTIONS,
-              },
-              { signal: bleController.signal },
-            );
-            if (bleController.signal.aborted) return;
-            const hrRes = outcome.result as HeartRateResult;
-            if (outcome.engine === 'wasm' && isShadowModeEnabled()) {
-              const tsVerdict = evaluateHeartRateWindow(prevWindow, sample, DEFAULT_HR_WINDOW_OPTIONS);
-              observeShadowComparison('heart-rate', hrRes, {
-                kernel: 'heart-rate',
-                severity: tsVerdict.severity,
-                window: tsVerdict.window,
-              });
-            }
-            verdict = { severity: hrRes.severity, window: hrRes.window };
-            activeEngine = outcome.engine;
-            activeReason = outcome.fallbackReason ?? decision.reason;
-            activeEngineVersion = outcome.engineVersion;
-          } catch (err) {
-            if (bleController.signal.aborted) return;
-            logger.warn('Telemetry: wasm heart-rate evaluation failed, falling back to TS', { err });
-            verdict = evaluateHeartRateWindow(prevWindow, sample);
-            activeEngine = 'typescript';
-            activeReason = 'wasm_eval_failed';
-            activeEngineVersion = undefined;
+          publishSensorEvent({
+            kind: 'heart_rate',
+            severity: verdict.severity,
+            workerUid: auth.currentUser?.uid ?? null,
+            projectId: selectedProject?.id ?? null,
+            value: heartRate,
+            unit: 'bpm',
+            meta: {
+              source: 'TelemetryBLE',
+              sustained: verdict.severity !== 'info',
+              windowMs: hrWindowRef.current.length,
+              engine,
+              reason,
+              ...(engineVersion ? { engineVersion } : {}),
+            },
+          });
+
+          if (verdict.severity !== 'info') {
+            const level = verdict.severity === 'critical' ? 'Crítica' : 'Elevada';
+            const msg = `Alerta BLE: Ritmo cardíaco ${level} (${heartRate} bpm, confirmado por ${hrWindowRef.current.length} lecturas).`;
+            setAlerts(prev => (prev.includes(msg) ? prev : [...prev, msg]));
           }
-        } else {
-          verdict = evaluateHeartRateWindow(prevWindow, sample);
+        };
+
+        const engineDecision = decideEngine('heart-rate');
+        if (engineDecision.engine === 'wasm') {
+          const client = getDecisionClient('heart-rate');
+          if (client) {
+            const snapshotWindow = hrWindowRef.current;
+            void client
+              .evaluate(
+                {
+                  kernel: 'heart-rate',
+                  window: snapshotWindow,
+                  sample,
+                  options: DEFAULT_HR_WINDOW_OPTIONS,
+                },
+                { signal: bleAbort.signal },
+              )
+              .then((outcome) => {
+                if (bleAbort.signal.aborted) return;
+                const hrRes = outcome.result as HeartRateResult;
+                if (isShadowModeEnabled() && outcome.engine === 'wasm') {
+                  const tsShadow = evaluateHeartRateWindow(
+                    snapshotWindow,
+                    sample,
+                    DEFAULT_HR_WINDOW_OPTIONS,
+                  );
+                  reportShadowIfDivergent('heart-rate', hrRes, {
+                    kernel: 'heart-rate',
+                    severity: tsShadow.severity,
+                    window: tsShadow.window,
+                  });
+                }
+                publishVerdict(
+                  { severity: hrRes.severity, window: hrRes.window },
+                  outcome.engine,
+                  outcome.fallbackReason ?? engineDecision.reason,
+                  outcome.engineVersion,
+                );
+              })
+              .catch(() => {
+                if (bleAbort.signal.aborted) return;
+                const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
+                publishVerdict(verdict, 'typescript', 'wasm_eval_failed');
+              });
+            return;
+          }
         }
 
-        hrWindowRef.current = verdict.window;
-
-        publishSensorEvent({
-          kind: 'heart_rate',
-          severity: verdict.severity,
-          workerUid: auth.currentUser?.uid ?? null,
-          projectId: selectedProject?.id ?? null,
-          value: heartRate,
-          unit: 'bpm',
-          meta: {
-            source: 'TelemetryBLE',
-            sustained: verdict.severity !== 'info',
-            windowMs: hrWindowRef.current.length,
-            engine: activeEngine,
-            reason: activeReason,
-            ...(activeEngineVersion ? { engineVersion: activeEngineVersion } : {}),
-          },
-        });
-
-        if (verdict.severity !== 'info') {
-          const level = verdict.severity === 'critical' ? 'Crítica' : 'Elevada';
-          const msg = `Alerta BLE: Ritmo cardíaco ${level} (${heartRate} bpm, confirmado por ${hrWindowRef.current.length} lecturas).`;
-          setAlerts(prev => (prev.includes(msg) ? prev : [...prev, msg]));
-        }
+        const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
+        publishVerdict(
+          verdict,
+          'typescript',
+          engineDecision.engine === 'wasm' ? 'optin_unavailable' : engineDecision.reason,
+        );
       });
 
       setFitTokens({ connected: true, deviceName: device.name });
