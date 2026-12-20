@@ -60,7 +60,7 @@ function createBatchIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return `import-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `import-${Date.now()}`;
 }
 
 async function fileToBase64(file: File): Promise<string> {

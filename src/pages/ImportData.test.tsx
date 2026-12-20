@@ -65,7 +65,7 @@ describe('<ImportData /> — Audit-P31 Idempotency-Key and project-switch reset'
   });
 
   it('sends Idempotency-Key on /api/import/excel and /api/import/commit', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url === '/api/import/excel') {
         return new Response(JSON.stringify(VALID_SUMMARY), {
           status: 200,
