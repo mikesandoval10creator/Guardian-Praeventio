@@ -1,24 +1,36 @@
 // @vitest-environment jsdom
 // SPDX-License-Identifier: MIT
 //
-// Sprint 50 E.8 P1 H4 — Vida-XX persistence tests.
-// Ticket: 39aaa66d-73fe-8138-b4b8-c2580c86a3b5
-//
-// Before this fix: "Reportar near-miss", "Reportar incidente", "Llegué a destino"
-// buttons in Driving.tsx only emitted a toast — the user believed they had
-// reported something and nothing happened. After this fix near-miss + incidente
-// POST to /api/sprint-k/:projectId/incident-flow/report (the same endpoint the
-// /safe-driving / IncidentReportForm flow uses), and "Llegué a destino" still
-// emits a local ack with an honest label.
+// Sprint 50 E.8 P1 H4 + Audit-P20 (ticket 439aa66d-73fe-81a2-a79c-cf2c0c4441bc)
+// Driving report persistence, idempotency, live GPS, toast i18n, and offline/guard tests.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act, cleanup } from '@testing-library/react';
 import { Driving } from './Driving';
+
+const mocks = vi.hoisted(() => ({
+  selectedProject: {
+    id: 'proj-test-1',
+    phone: '+56912345678',
+    coordinates: { lat: -33.45, lng: -70.66 },
+  } as {
+    id: string;
+    phone?: string;
+    coordinates?: { lat: number; lng: number };
+  } | null,
+  user: { uid: 'user-test-uid' } as { uid: string } | null,
+  lastLocation: { lat: -33.5, lng: -70.7 } as { lat: number; lng: number } | null,
+  showToast: vi.fn(),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_k: string, fallback?: string | string[]) =>
-      typeof fallback === 'string' ? fallback : Array.isArray(fallback) ? fallback.join(' ') : _k,
+    t: (key: string, fallback?: string | string[] | Record<string, unknown>) =>
+      typeof fallback === 'string'
+        ? fallback
+        : Array.isArray(fallback)
+          ? fallback.join(' ')
+          : key,
   }),
 }));
 
@@ -26,13 +38,8 @@ vi.mock('../contexts/AppModeContext', () => ({
   useAppMode: () => ({ mode: 'driving' }),
 }));
 
-const mockSelectedProject = {
-  id: 'proj-test-1',
-  phone: '+56912345678',
-  coordinates: { lat: -33.45, lng: -70.66 },
-};
 vi.mock('../contexts/ProjectContext', () => ({
-  useProject: () => ({ selectedProject: mockSelectedProject }),
+  useProject: () => ({ selectedProject: mocks.selectedProject }),
 }));
 
 const speedStub = {
@@ -46,22 +53,23 @@ vi.mock('../services/driving/speedTrigger', () => ({
   useSpeedMonitor: () => speedStub,
 }));
 
+vi.mock('../hooks/useGeolocationTracking', () => ({
+  useGeolocationTracking: () => ({
+    isTracking: mocks.lastLocation !== null,
+    lastLocation: mocks.lastLocation,
+  }),
+}));
+
 vi.mock('../hooks/useDriving', () => ({
   useBrakeTelemetry: () => undefined,
 }));
 
-vi.mock('../hooks/useToast', () => {
-  const show = vi.fn();
-  return {
-    useToast: () => ({ toasts: [], show, dismiss: vi.fn() }),
-    show,
-  };
-});
+vi.mock('../hooks/useToast', () => ({
+  useToast: () => ({ toasts: [], show: mocks.showToast, dismiss: vi.fn() }),
+}));
 
 vi.mock('../contexts/FirebaseContext', () => ({
-  useFirebase: () => ({
-    user: { uid: 'user-test-uid' },
-  }),
+  useFirebase: () => ({ user: mocks.user }),
 }));
 
 vi.mock('../lib/apiAuth', () => ({
@@ -101,6 +109,14 @@ function mockReportResponse(body: unknown, status = 200): Response {
 
 beforeEach(() => {
   fetchSpy.mockReset();
+  mocks.showToast.mockReset();
+  mocks.selectedProject = {
+    id: 'proj-test-1',
+    phone: '+56912345678',
+    coordinates: { lat: -33.45, lng: -70.66 },
+  };
+  mocks.user = { uid: 'user-test-uid' };
+  mocks.lastLocation = { lat: -33.5, lng: -70.7 };
   // Default: every /api/sprint-k/* call succeeds
   fetchSpy.mockImplementation(async (url: string) => {
     if (typeof url === 'string' && url.includes('eonet')) {
@@ -112,10 +128,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-describe('<Driving /> (Vida-XX report persistence)', () => {
+describe('<Driving /> (Vida-XX + Audit-P20 report persistence)', () => {
   it('renders the three report buttons with testids', () => {
     render(<Driving />);
     expect(screen.getByTestId('driving-report-near-miss')).toBeInTheDocument();
@@ -123,7 +141,7 @@ describe('<Driving /> (Vida-XX report persistence)', () => {
     expect(screen.getByTestId('driving-report-arrived')).toBeInTheDocument();
   });
 
-  it('"Reportar near-miss" POSTs to incident-flow/report with severity=low', async () => {
+  it('"Reportar near-miss" POSTs with Idempotency-Key matching incidentId, live GPS location, and i18n persisted toast (not severity)', async () => {
     render(<Driving />);
     const btn = screen.getByTestId('driving-report-near-miss');
     await act(async () => {
@@ -139,14 +157,38 @@ describe('<Driving /> (Vida-XX report persistence)', () => {
     expect(init.method).toBe('POST');
     expect(init.headers['Content-Type']).toBe('application/json');
     expect(init.headers.Authorization).toBe('Bearer test-token');
+    expect(typeof init.headers['Idempotency-Key']).toBe('string');
+    expect(init.headers['Idempotency-Key'].length).toBeGreaterThan(0);
+
     const body = JSON.parse(init.body);
+    expect(body.incidentId).toBe(init.headers['Idempotency-Key']);
     expect(body.severity).toBe('low');
     expect(body.description).toMatch(/near-miss/i);
-    expect(body.location).toBe('-33.45000,-70.66000');
+    // Uses live GPS lastLocation (-33.5, -70.7), NOT static project center (-33.45, -70.66).
+    expect(body.location).toBe('-33.50000,-70.70000');
     expect(body.occurredAtIso).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    // Toast must use the i18n key without passing `severity` ('low') as fallback.
+    expect(mocks.showToast).toHaveBeenCalledWith('driving.toast.report_persisted', 'success');
+    expect(mocks.showToast).not.toHaveBeenCalledWith('low', 'success');
   });
 
-  it('"Reportar incidente" POSTs with severity=medium', async () => {
+  it('omits location honestly (undefined) when GPS has no fix instead of sending static project center', async () => {
+    mocks.lastLocation = null;
+    render(<Driving />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('driving-report-near-miss'));
+    });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const call = fetchSpy.mock.calls.find(
+      ([u]) => typeof u === 'string' && u.includes('/incident-flow/report'),
+    );
+    expect(call).toBeDefined();
+    const body = JSON.parse(call![1].body);
+    expect(body.location).toBeUndefined();
+  });
+
+  it('"Reportar incidente" POSTs with severity=medium and matching Idempotency-Key', async () => {
     render(<Driving />);
     const btn = screen.getByTestId('driving-report-incident');
     await act(async () => {
@@ -159,7 +201,44 @@ describe('<Driving /> (Vida-XX report persistence)', () => {
     expect(call).toBeDefined();
     const body = JSON.parse(call![1].body);
     expect(body.severity).toBe('medium');
+    expect(body.incidentId).toBe(call![1].headers['Idempotency-Key']);
     expect(body.description).toMatch(/incidente/i);
+  });
+
+  it('fails loudly without fetch or false success when navigator.onLine is false', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    render(<Driving />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('driving-report-near-miss'));
+    });
+
+    const reportCalls = fetchSpy.mock.calls.filter(
+      ([u]) => typeof u === 'string' && u.includes('/incident-flow/report'),
+    );
+    expect(reportCalls).toHaveLength(0);
+    expect(mocks.showToast).toHaveBeenCalledWith('driving.toast.report_failed', 'error');
+    expect(mocks.showToast).not.toHaveBeenCalledWith(expect.anything(), 'success');
+  });
+
+  it('disables report buttons with explanatory title when selectedProject or user is missing', () => {
+    mocks.selectedProject = null;
+    const { rerender } = render(<Driving />);
+
+    const nearMiss = screen.getByTestId('driving-report-near-miss');
+    const incident = screen.getByTestId('driving-report-incident');
+    expect(nearMiss).toBeDisabled();
+    expect(incident).toBeDisabled();
+    expect(nearMiss.getAttribute('title')).toMatch(/proyecto|sesión/i);
+
+    mocks.selectedProject = {
+      id: 'proj-test-1',
+      coordinates: { lat: -33.45, lng: -70.66 },
+    };
+    mocks.user = null;
+    rerender(<Driving />);
+    expect(screen.getByTestId('driving-report-near-miss')).toBeDisabled();
+    expect(screen.getByTestId('driving-report-incident')).toBeDisabled();
   });
 
   it('"Llegué a destino" does NOT POST (no canonical arrival endpoint exists)', async () => {

@@ -333,7 +333,7 @@ function suggestionToSmartAction(s: SmartActionSuggestion): SmartAction {
 // Legacy module type (preserved)
 // ---------------------------------------------------------------------------
 
-type ModuleType =
+export type ModuleType =
   | 'risk_network'
   | 'workers'
   | 'training'
@@ -341,7 +341,7 @@ type ModuleType =
   | 'safe_driving'
   | 'dashboard';
 
-function deriveModule(pathname: string): ModuleType {
+export function deriveModule(pathname: string): ModuleType {
   if (pathname.startsWith('/map')) return 'risk_network';
   if (pathname.startsWith('/workers')) return 'workers';
   if (pathname.startsWith('/training')) return 'training';
@@ -350,6 +350,7 @@ function deriveModule(pathname: string): ModuleType {
   // Fase 5 D2 slice 1 — SafeDriving (incidentes) re-pathed from
   // /safe-driving to /driving-incidents; same knowledge-module context.
   if (pathname.startsWith('/driving-incidents')) return 'safe_driving';
+  if (pathname.startsWith('/driving')) return 'safe_driving';
   return 'dashboard';
 }
 
