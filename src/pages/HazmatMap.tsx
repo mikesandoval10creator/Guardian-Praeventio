@@ -1,10 +1,12 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { motion } from 'framer-motion';
-import { ShieldAlert, Wind, AlertTriangle, MapPin, Navigation, Info, Droplet, Loader2 } from 'lucide-react';
-import { Card, Button } from '../components/shared/Card';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { ShieldAlert, Wind, AlertTriangle, Navigation, Info, Droplet, Loader2, MapPin } from 'lucide-react';
+import { Card } from '../components/shared/Card';
 import { GoogleMap, useJsApiLoader, Marker, Circle, Polygon } from '@react-google-maps/api';
 import { getMapLoaderConfig } from '../components/maps/mapConfig';
 import { useTranslation } from 'react-i18next';
+import { useProject } from '../contexts/ProjectContext';
+import { useEmergency } from '../contexts/EmergencyContext';
+import { humanErrorMessage } from '../lib/humanError';
 import {
   computeExposureDistances,
   estimatePlumeConeDegrees,
@@ -17,6 +19,12 @@ const containerStyle = {
   width: '100%',
   height: '100%'
 };
+
+interface IncidentLocation {
+  lat: number;
+  lng: number;
+  name: string;
+}
 
 // Helper to calculate destination point given distance and bearing
 const getDestinationPoint = (lat: number, lng: number, distance: number, bearing: number) => {
@@ -40,36 +48,71 @@ const getDestinationPoint = (lat: number, lng: number, distance: number, bearing
   return { lat: (lat2 * 180) / Math.PI, lng: (lon2 * 180) / Math.PI };
 };
 
+function resolveProjectLocation(
+  project: { name?: string; coordinates?: { lat: number; lng: number } } | null | undefined,
+): IncidentLocation | null {
+  const lat = project?.coordinates?.lat;
+  const lng = project?.coordinates?.lng;
+  if (typeof lat === 'number' && Number.isFinite(lat) && typeof lng === 'number' && Number.isFinite(lng)) {
+    return { lat, lng, name: project?.name ?? 'Sitio' };
+  }
+  return null;
+}
+
 export function HazmatMap() {
   const { t } = useTranslation();
-  const [incidentLocation, setIncidentLocation] = useState({ lat: -33.4489, lng: -70.6693, name: 'Planta Química' });
-  // ── Real-wind seeding (2026-05-17) ─────────────────────────────────
-  // Antes: windDirection=120° y windSpeed=15 km/h hardcoded "para
-  // visualización". Una pluma tóxica calculada con viento ficticio
-  // puede orientar la zona de evacuación hacia la dirección opuesta al
-  // viento real — directamente peligroso. Ahora consultamos
-  // `environmentBackend.getCurrentWeather` (OpenWeather /weather) en
-  // mount y cuando cambia la ubicación del incidente. Mantenemos los
-  // setters como override manual: el usuario puede pasar a "modo
-  // simulación" para hipotetizar otros escenarios. Si el fetch falla,
-  // degradamos a los defaults y mostramos una nota visible.
+  const { selectedProject } = useProject();
+  const { triggerEmergency, emergencyDeliveryStatus } = useEmergency();
+
+  // Audit-P28: center strictly on the selected project's real coordinates
+  // (never fabricate Santiago coordinates when project coordinates are absent).
+  const [incidentLocation, setIncidentLocation] = useState<IncidentLocation | null>(() =>
+    resolveProjectLocation(selectedProject),
+  );
+  const [alarmError, setAlarmError] = useState<string | null>(null);
   const [windDirection, setWindDirection] = useState(120); // Degrees (direction wind is blowing towards)
   const [windSpeed, setWindSpeed] = useState(15); // km/h
   const [useRealWind, setUseRealWind] = useState(true);
   const [windUnavailable, setWindUnavailable] = useState(false);
   const [loadingWind, setLoadingWind] = useState(false);
-  // 2026-05-15 (Sprint C): antes este UI usaba dos toggles ('gas'/'liquid' y
-  // 'small'/'large') y hardcoded los radios (30/60 isolation, 100/300
-  // protection) sin referenciar fuente. Ahora aceptamos hazmatClass NU
-  // (Class 2.1, 2.3, 3, 8, etc.) y delegamos al calculador GRE 2024.
+  // 2026-05-15 (Sprint C): GRE 2024 NU class distances.
   const [hazmatClass, setHazmatClass] = useState<HazmatClass>('class_2_3');
   const [spillSize, setSpillSize] = useState<'small' | 'large'>('large');
 
-  // Fetch real wind on mount + whenever the incident location changes (or the
-  // user toggles back into "viento real"). If we're in simulation mode the
-  // effect short-circuits so the user's manual values stick.
+  const projectId = selectedProject?.id ?? null;
+  const projectLat = selectedProject?.coordinates?.lat;
+  const projectLng = selectedProject?.coordinates?.lng;
+  const projectName = selectedProject?.name;
+  const prevProjectKeyRef = useRef<string>(`${projectId ?? ''}:${projectLat ?? ''}:${projectLng ?? ''}`);
+
+  // Reset incidentLocation + wind/alarm errors whenever the selected project or
+  // its configured coordinates change.
   useEffect(() => {
-    if (!useRealWind) return;
+    const key = `${projectId ?? ''}:${projectLat ?? ''}:${projectLng ?? ''}`;
+    if (prevProjectKeyRef.current !== key) {
+      prevProjectKeyRef.current = key;
+      setIncidentLocation(
+        resolveProjectLocation(
+          selectedProject
+            ? {
+                name: projectName,
+                coordinates:
+                  typeof projectLat === 'number' && typeof projectLng === 'number'
+                    ? { lat: projectLat, lng: projectLng }
+                    : undefined,
+              }
+            : null,
+        ),
+      );
+      setWindUnavailable(false);
+      setAlarmError(null);
+    }
+  }, [projectId, projectLat, projectLng, projectName, selectedProject]);
+
+  // Fetch real wind on mount + whenever the incident location changes (or the
+  // user toggles back into "viento real"). Never fetches without real coords.
+  useEffect(() => {
+    if (!useRealWind || !incidentLocation) return undefined;
     let cancelled = false;
     setLoadingWind(true);
     environmentBackend
@@ -78,13 +121,15 @@ export function HazmatMap() {
         if (cancelled) return;
         if (wx.unavailable) {
           setWindUnavailable(true);
-          // Leave windSpeed/windDirection at their last value — they default
-          // to 15/120 if the user never touched the sliders.
           return;
         }
         setWindUnavailable(false);
         setWindDirection(wx.windDirectionDeg);
         setWindSpeed(Math.round(wx.windSpeedKmh));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setWindUnavailable(true);
       })
       .finally(() => {
         if (!cancelled) setLoadingWind(false);
@@ -92,7 +137,7 @@ export function HazmatMap() {
     return () => {
       cancelled = true;
     };
-  }, [incidentLocation.lat, incidentLocation.lng, useRealWind]);
+  }, [incidentLocation?.lat, incidentLocation?.lng, useRealWind]);
 
   const { isLoaded } = useJsApiLoader(getMapLoaderConfig());
 
@@ -112,9 +157,9 @@ export function HazmatMap() {
   const protectionDistance = exposure.protectiveActionDistanceM;
 
   // Calculate plume polygon (cone shape) — ancho depende del viento real
-  // (estabilidad atmosférica Pasquill aproximada). 45° era arbitrario y
-  // hacía la pluma idéntica con viento de 5 km/h o 50 km/h.
+  // (estabilidad atmosférica Pasquill aproximada).
   const plumePaths = useMemo(() => {
+    if (!incidentLocation) return [];
     const spreadAngle = estimatePlumeConeDegrees(windSpeed);
     const points: { lat: number; lng: number }[] = [{ lat: incidentLocation.lat, lng: incidentLocation.lng }];
 
@@ -133,6 +178,36 @@ export function HazmatMap() {
         ? '#f59e0b'
         : '#10b981';
 
+  const handleMapClick = (ev: google.maps.MapMouseEvent) => {
+    const clickedLat = ev.latLng?.lat();
+    const clickedLng = ev.latLng?.lng();
+    if (
+      typeof clickedLat === 'number' &&
+      Number.isFinite(clickedLat) &&
+      typeof clickedLng === 'number' &&
+      Number.isFinite(clickedLng)
+    ) {
+      setIncidentLocation({
+        lat: clickedLat,
+        lng: clickedLng,
+        name: selectedProject?.name ?? 'Foco reubicado',
+      });
+    }
+  };
+
+  const handleTriggerGasEmergency = async () => {
+    setAlarmError(null);
+    if (!selectedProject?.id) {
+      setAlarmError('Selecciona un proyecto activo antes de activar la alarma Hazmat.');
+      return;
+    }
+    try {
+      await triggerEmergency('gas', selectedProject.id);
+    } catch (err) {
+      setAlarmError(humanErrorMessage(err));
+    }
+  };
+
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
@@ -145,13 +220,68 @@ export function HazmatMap() {
             {t('hazmat.subtitle', 'Radio de Exposición y Evacuación GRE')}
           </p>
         </div>
-        <div className="px-4 py-2 rounded-xl border text-violet-500 bg-violet-500/10 border-violet-500/20 flex items-center gap-2">
-          <ShieldAlert className="w-5 h-5" />
-          <span className="font-bold uppercase tracking-wider text-sm">
-            {t('hazmat.status.active', 'Protocolo Activo')}
-          </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            data-testid="hazmat-trigger-emergency"
+            onClick={() => void handleTriggerGasEmergency()}
+            className="px-4 py-2 rounded-xl border border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 font-black uppercase tracking-wider text-xs flex items-center gap-2 transition-colors"
+          >
+            <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+            Activar Alarma Gas / Hazmat
+          </button>
+          <div className="px-4 py-2 rounded-xl border text-violet-500 bg-violet-500/10 border-violet-500/20 flex items-center gap-2">
+            <ShieldAlert className="w-5 h-5" />
+            <span className="font-bold uppercase tracking-wider text-sm">
+              {t('hazmat.status.active', 'Protocolo Activo')}
+            </span>
+          </div>
         </div>
       </div>
+
+      {!incidentLocation && (
+        <div
+          role="alert"
+          data-testid="hazmat-no-coords"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3 text-xs text-amber-200"
+        >
+          <MapPin className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            Este proyecto no tiene coordenadas configuradas. Configura la ubicación de la faena para calcular la pluma de dispersión y consultar el viento real (no se usan coordenadas ficticias).
+          </span>
+        </div>
+      )}
+
+      {alarmError && (
+        <div
+          role="alert"
+          data-testid="hazmat-alarm-error"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs font-bold text-rose-300"
+        >
+          {humanErrorMessage(alarmError)}
+        </div>
+      )}
+
+      {emergencyDeliveryStatus && (
+        <div
+          role="status"
+          aria-live="assertive"
+          data-testid="hazmat-delivery-status"
+          className={`p-3 rounded-xl border text-xs font-black uppercase tracking-wider ${
+            emergencyDeliveryStatus.status === 'accepted'
+              ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
+              : emergencyDeliveryStatus.status === 'failed'
+                ? 'border-red-500/50 bg-red-500/10 text-red-300'
+                : 'border-amber-500/50 bg-amber-500/10 text-amber-300'
+          }`}
+        >
+          {emergencyDeliveryStatus.status === 'accepted'
+            ? 'Alarma Hazmat confirmada por servidor.'
+            : emergencyDeliveryStatus.status === 'failed'
+              ? `Alarma Hazmat no confirmada. ${humanErrorMessage(emergencyDeliveryStatus.error)}`
+              : 'Alarma Hazmat pendiente de confirmación del servidor.'}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Controls Panel */}
@@ -212,8 +342,17 @@ export function HazmatMap() {
                   {useRealWind ? '🌐 Viento real' : '✋ Modo simulación'}
                 </button>
               </div>
+              {!useRealWind && (
+                <p className="text-[10px] text-amber-300 mb-2" role="status">
+                  Modo simulación: valores de viento ingresados manualmente.
+                </p>
+              )}
               {useRealWind && windUnavailable && (
-                <p className="text-[10px] text-amber-400 mb-2" role="status">
+                <p
+                  className="text-[10px] text-amber-400 mb-2"
+                  role="status"
+                  data-testid="hazmat-wind-unavailable"
+                >
                   Viento no disponible — usando valores manuales.
                 </p>
               )}
@@ -257,6 +396,13 @@ export function HazmatMap() {
                 <span>100 km/h</span>
               </div>
             </div>
+
+            {incidentLocation && (
+              <div className="pt-2 border-t border-default-token text-[11px] text-muted-token" data-testid="hazmat-focus-coords">
+                <span className="font-bold text-secondary-token">Foco actual:</span>{' '}
+                {incidentLocation.lat.toFixed(4)}, {incidentLocation.lng.toFixed(4)} — haz click en el mapa para reubicar.
+              </div>
+            )}
           </div>
 
           <div className="pt-4 border-t border-default-token">
@@ -288,7 +434,15 @@ export function HazmatMap() {
 
         {/* Map Visualization */}
         <Card className="p-0 border-default-token lg:col-span-2 overflow-hidden relative min-h-[500px] bg-surface flex items-center justify-center">
-          {!isLoaded ? (
+          {!incidentLocation ? (
+            <div className="flex flex-col items-center justify-center p-8 text-center text-muted-token">
+              <MapPin className="w-10 h-10 mb-3 opacity-50" aria-hidden="true" />
+              <p className="text-sm font-bold text-primary-token">Sin coordenadas de proyecto</p>
+              <p className="text-xs mt-1 max-w-sm">
+                Asigna coordenadas reales a la faena en la configuración del proyecto para visualizar la zona de aislamiento y la pluma tóxica.
+              </p>
+            </div>
+          ) : !isLoaded ? (
             <div className="flex flex-col items-center justify-center text-muted-token">
               <Loader2 className="w-8 h-8 animate-spin mb-2" />
               <p className="text-sm font-bold uppercase tracking-widest">Cargando Mapa...</p>
@@ -298,6 +452,7 @@ export function HazmatMap() {
               mapContainerStyle={containerStyle}
               center={incidentLocation}
               zoom={16}
+              onClick={handleMapClick}
               options={{
                 styles: [
                   { elementType: "geometry", stylers: [{ color: "#242f3e" }] },
@@ -384,8 +539,8 @@ export function HazmatMap() {
               }}
             >
               {/* Incident Marker */}
-              <Marker 
-                position={incidentLocation} 
+              <Marker
+                position={incidentLocation}
                 icon={{
                   path: google.maps.SymbolPath.CIRCLE,
                   scale: 8,
@@ -425,7 +580,7 @@ export function HazmatMap() {
 
           {/* Wind Indicator Overlay */}
           <div className="absolute bottom-6 left-6 bg-black/70 backdrop-blur-md border border-default-token p-3 rounded-xl flex items-center gap-3 z-10">
-            <div 
+            <div
               className="w-8 h-8 rounded-full border border-blue-500/30 flex items-center justify-center transition-transform duration-500"
               style={{ transform: `rotate(${windDirection}deg)` }}
             >
