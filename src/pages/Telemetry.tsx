@@ -20,9 +20,17 @@ import { collection, addDoc, serverTimestamp, orderBy, limit, where } from 'fire
 import { auth, db, handleFirestoreError, OperationType } from '../services/firebase';
 import { publishSensorEvent } from '../services/sensorBus/publishSensorEvent';
 import {
+  DEFAULT_HR_WINDOW_OPTIONS,
   evaluateHeartRateWindow,
   type HeartRateSample,
 } from '../services/sensorBus/heartRateWindow';
+import {
+  decideEngine,
+  getDecisionClient,
+  isShadowModeEnabled,
+  reportShadowIfDivergent,
+} from '../services/device/engineRouter';
+import type { HeartRateResult } from '../workers/decisionWasmProtocol';
 import { DigitalTwin } from '../components/telemetry/DigitalTwin';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PremiumFeatureGuard } from '../components/shared/PremiumFeatureGuard';
@@ -78,6 +86,27 @@ export function Telemetry() {
   const triggeredEarthquakeKeys = useRef(new Set<string>());
   /** Sustained-window buffer for BLE heart-rate readings (P0 VIDA). */
   const hrWindowRef = useRef<HeartRateSample[]>([]);
+  /** AbortController for active BLE heart-rate engine evaluations (unmount/disconnect). */
+  const bleAbortRef = useRef<AbortController | null>(null);
+  /**
+   * Serialized evaluation chain for BLE heart-rate samples.
+   *
+   * The dual client accepts ONE request at a time (`decision_busy` on
+   * overlap). BLE notifications arrive ~1/s and a WASM evaluation is async,
+   * so two readings can overlap. Without this chain the second reading would
+   * hit `decision_busy`, fall back to TS on the STALE window, and then the
+   * first (late) WASM result would overwrite the window — dropping a
+   * clinically relevant reading. Chaining guarantees every sample is
+   * evaluated against the window published by the previous sample, in order.
+   */
+  const hrEvalChainRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    return () => {
+      bleAbortRef.current?.abort();
+      bleAbortRef.current = null;
+    };
+  }, []);
 
 
   // Bucket B.3 — Dike hydrostatic monitor (DS 248/2007, Resolución 1500 SERNAGEOMIN).
@@ -204,7 +233,15 @@ export function Telemetry() {
 
       await characteristic.startNotifications();
 
+      bleAbortRef.current?.abort();
+      const bleAbort = new AbortController();
+      bleAbortRef.current = bleAbort;
+      device.addEventListener?.('gattserverdisconnected', () => {
+        bleAbort.abort();
+      });
+
       characteristic.addEventListener('characteristicvaluechanged', (event: any) => {
+        if (bleAbort.signal.aborted) return;
         const value = event.target.value;
         // Heart Rate Measurement format:
         // Flags (8 bits) + Heart Rate Measurement Value (8 or 16 bits)
@@ -233,28 +270,99 @@ export function Telemetry() {
         //     rules (hr+gas, noise+hr) and supervisor escalation can fire;
         //  3. the local alert mirrors the confirmed severity.
         const sample = { bpm: heartRate, atMs: Date.now() };
-        const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
-        hrWindowRef.current = verdict.window;
+        const publishVerdict = (
+          verdict: { severity: 'info' | 'warning' | 'critical'; window: HeartRateSample[] },
+          engine: 'wasm' | 'typescript',
+          reason: string,
+          engineVersion?: string,
+        ) => {
+          hrWindowRef.current = verdict.window;
 
-        publishSensorEvent({
-          kind: 'heart_rate',
-          severity: verdict.severity,
-          workerUid: auth.currentUser?.uid ?? null,
-          projectId: selectedProject?.id ?? null,
-          value: heartRate,
-          unit: 'bpm',
-          meta: {
-            source: 'TelemetryBLE',
-            sustained: verdict.severity !== 'info',
-            windowMs: hrWindowRef.current.length,
-          },
-        });
+          publishSensorEvent({
+            kind: 'heart_rate',
+            severity: verdict.severity,
+            workerUid: auth.currentUser?.uid ?? null,
+            projectId: selectedProject?.id ?? null,
+            value: heartRate,
+            unit: 'bpm',
+            meta: {
+              source: 'TelemetryBLE',
+              sustained: verdict.severity !== 'info',
+              windowMs: hrWindowRef.current.length,
+              engine,
+              reason,
+              ...(engineVersion ? { engineVersion } : {}),
+            },
+          });
 
-        if (verdict.severity !== 'info') {
-          const level = verdict.severity === 'critical' ? 'Crítica' : 'Elevada';
-          const msg = `Alerta BLE: Ritmo cardíaco ${level} (${heartRate} bpm, confirmado por ${hrWindowRef.current.length} lecturas).`;
-          setAlerts(prev => (prev.includes(msg) ? prev : [...prev, msg]));
+          if (verdict.severity !== 'info') {
+            const level = verdict.severity === 'critical' ? 'Crítica' : 'Elevada';
+            const msg = `Alerta BLE: Ritmo cardíaco ${level} (${heartRate} bpm, confirmado por ${hrWindowRef.current.length} lecturas).`;
+            setAlerts(prev => (prev.includes(msg) ? prev : [...prev, msg]));
+          }
+        };
+
+        const engineDecision = decideEngine('heart-rate');
+        if (engineDecision.engine === 'wasm') {
+          const client = getDecisionClient('heart-rate');
+          if (client) {
+            // Serialize: each sample is evaluated against the window the
+            // previous sample published (see hrEvalChainRef).
+            hrEvalChainRef.current = hrEvalChainRef.current
+              .then(() => {
+                if (bleAbort.signal.aborted) return undefined;
+                const snapshotWindow = hrWindowRef.current;
+                return client
+                  .evaluate(
+                    {
+                      kernel: 'heart-rate',
+                      window: snapshotWindow,
+                      sample,
+                      options: DEFAULT_HR_WINDOW_OPTIONS,
+                    },
+                    { signal: bleAbort.signal },
+                  )
+                  .then((outcome) => {
+                    if (bleAbort.signal.aborted) return;
+                    const hrRes = outcome.result as HeartRateResult;
+                    if (isShadowModeEnabled() && outcome.engine === 'wasm') {
+                      const tsShadow = evaluateHeartRateWindow(
+                        snapshotWindow,
+                        sample,
+                        DEFAULT_HR_WINDOW_OPTIONS,
+                      );
+                      reportShadowIfDivergent('heart-rate', hrRes, {
+                        kernel: 'heart-rate',
+                        severity: tsShadow.severity,
+                        window: tsShadow.window,
+                      });
+                    }
+                    publishVerdict(
+                      { severity: hrRes.severity, window: hrRes.window },
+                      outcome.engine,
+                      outcome.fallbackReason ?? engineDecision.reason,
+                      outcome.engineVersion,
+                    );
+                  })
+                  .catch(() => {
+                    if (bleAbort.signal.aborted) return;
+                    const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
+                    publishVerdict(verdict, 'typescript', 'wasm_eval_failed');
+                  });
+              })
+              .catch(() => {
+                // Never let a rejection break the chain for later samples.
+              });
+            return;
+          }
         }
+
+        const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
+        publishVerdict(
+          verdict,
+          'typescript',
+          engineDecision.engine === 'wasm' ? 'optin_unavailable' : engineDecision.reason,
+        );
       });
 
       setFitTokens({ connected: true, deviceName: device.name });
