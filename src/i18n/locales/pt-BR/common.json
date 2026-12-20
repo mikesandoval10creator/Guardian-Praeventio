@@ -2812,6 +2812,7 @@
     "title": "Trabalho solitário",
     "subtitle": "Controle de trabalhadores operando em zonas remotas ou isoladas. Check-in periódico obrigatório; sem resposta há escalonamento automático (supervisor → brigada → serviços de emergência).",
     "cta_start": "Iniciar sessão",
+    "offline_notice": "Sem conexão. As ações de sessão exigem conexão com o servidor.",
     "empty": {
       "select_project": "Selecione um projeto para iniciar sessões de trabalho solitário."
     },
