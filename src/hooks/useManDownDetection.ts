@@ -9,7 +9,7 @@ import { db, collection, addDoc, serverTimestamp } from '../services/firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 import { saveBlackBox } from '../utils/offlineStorage';
 import { logger } from '../utils/logger';
-import { useSensorBus } from '../services/sensorBus/sensorBus';
+import { useSensorBus, type SensorReading } from '../services/sensorBus/sensorBus';
 import { publishSensorEvent } from '../services/sensorBus/publishSensorEvent';
 import {
   evaluateManDownEvidence,
@@ -17,7 +17,14 @@ import {
   BATTERY_EVIDENCE_WINDOW_MS,
   MANDOWN_COUNTDOWN_DEFAULT_S,
   MANDOWN_COUNTDOWN_CRITICAL_S,
+  type ManDownEvidence,
 } from '../services/sensorBus/manDownCorrelation';
+import {
+  getDecisionClientForKernel,
+  isShadowModeEnabled,
+  observeShadowComparison,
+} from '../services/device/engineRouter';
+import type { ManDownRequest, ManDownResult } from '../workers/decisionWasmProtocol';
 import { getBatterySnapshot } from '../services/battery/batteryAdvisor';
 import {
   isNativeManDownActive,
@@ -28,6 +35,40 @@ import {
 // a downed worker's battery state stays fresh for the engine. Module-scoped: it
 // derives only from a compile-time constant, so it is never a hook dependency.
 const BATTERY_REPUBLISH_MS = BATTERY_EVIDENCE_WINDOW_MS - 60_000;
+
+const MANDOWN_EVENT_KINDS = new Set<ManDownRequest['events'][number]['kind']>([
+  'fall',
+  'inactivity',
+  'ble_proximity',
+  'battery',
+]);
+
+function scopeReadingsForWasm(
+  readings: readonly SensorReading[],
+  workerUid: string,
+  projectId: string | null,
+): ManDownRequest['events'] {
+  if (!projectId || projectId === LOCAL_DEVICE_UID) return [];
+  const events: ManDownRequest['events'] = [];
+  for (const r of readings) {
+    if (r.workerUid !== workerUid && r.workerUid !== LOCAL_DEVICE_UID) continue;
+    const inProject =
+      r.projectId === projectId ||
+      (r.projectId === LOCAL_DEVICE_UID &&
+        r.workerUid === LOCAL_DEVICE_UID &&
+        (r.kind === 'ble_proximity' || r.kind === 'battery'));
+    if (!inProject) continue;
+    if (!MANDOWN_EVENT_KINDS.has(r.kind as ManDownRequest['events'][number]['kind'])) continue;
+    const atMs = new Date(r.at).getTime();
+    if (!Number.isFinite(atMs)) continue;
+    events.push({
+      kind: r.kind as ManDownRequest['events'][number]['kind'],
+      atMs,
+      severity: r.severity,
+    });
+  }
+  return events;
+}
 
 interface ManDownOptions {
   onManDownConfirmed?: (impactData: { userId?: string; userName?: string; timestamp: string }) => void;
@@ -46,6 +87,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   const { triggerEmergency } = useEmergency();
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownRef = useRef<NodeJS.Timeout | null>(null);
+  const decisionAbortRef = useRef<AbortController | null>(null);
   // Stores the Firestore mandown_events doc so acknowledgeAlert() can update it
   const mandownEventRef = useRef<{ projectId: string; docId: string } | null>(null);
 
@@ -86,7 +128,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   // miners/construction workers (PPE, gait, vehicle vibration). 1.5 m/s² roughly
   // separates resting hand tremor / vehicle idle from intentional limb motion.
   const JERK_THRESHOLD = 1.5;
-  // ~5 samples â‰ˆ 100–200ms at typical DeviceMotion rates (30–60Hz).
+  // ~5 samples ≈ 100–200ms at typical DeviceMotion rates (30–60Hz).
   const JERK_WINDOW = 5;
 
   // Sustained alarm parameters (B9).
@@ -245,6 +287,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     setIsActive(false);
     setIsAlerting(false);
     stopListening();
+    decisionAbortRef.current?.abort();
+    decisionAbortRef.current = null;
     if (timerRef.current) clearInterval(timerRef.current);
     if (countdownRef.current) clearInterval(countdownRef.current);
     stopAlarmLoop();
@@ -259,6 +303,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     setIsActive(false);
     setIsAlerting(false);
     stopListening();
+    decisionAbortRef.current?.abort();
+    decisionAbortRef.current = null;
     if (timerRef.current) clearInterval(timerRef.current);
     if (countdownRef.current) clearInterval(countdownRef.current);
     if (alarmIntervalRef.current) clearInterval(alarmIntervalRef.current);
@@ -285,7 +331,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   };
 
   const triggerAlert = async () => {
-    // â”€â”€ Offline-first alarm: fire immediately, no network required â”€â”€
+    // ── Offline-first alarm: fire immediately, no network required ──
     // B9: sustained loop instead of single 3s burst.
     startAlarmLoop();
 
@@ -392,7 +438,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
           senderId: user.uid,
           senderName: 'SISTEMA AUTOMÁTICO',
           senderRole: 'ALERTA MAN DOWN',
-          text: `ðŸš¨ ALERTA CRÍTICA: Se ha detectado una posible caída o inmovilidad prolongada del trabajador ${user.displayName || 'Desconocido'}. Ubicación: ${location}`,
+          text: `🚨 ALERTA CRÍTICA: Se ha detectado una posible caída o inmovilidad prolongada del trabajador ${user.displayName || 'Desconocido'}. Ubicación: ${location}`,
           type: 'emergency',
           timestamp: serverTimestamp()
         });
@@ -435,8 +481,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
 
       // H-mandown fix: jerk-based movement detection. The previous
       // |totalAcc - 9.8| heuristic broke when the device rested at an angle
-      // (gravity vector rotated, magnitude still â‰ˆ 9.8 but per-axis components
-      // differ from the assumed orientation). Jerk = |Î”acc| over a short window
+      // (gravity vector rotated, magnitude still ≈ 9.8 but per-axis components
+      // differ from the assumed orientation). Jerk = |Δacc| over a short window
       // is orientation-invariant.
       const history = accHistoryRef.current;
       history.push(totalAcc);
@@ -526,45 +572,136 @@ export function useManDownDetection(options: ManDownOptions = {}) {
         // bus ⇒ 'critical' ⇒ reduced self-cancel countdown. With no extra
         // evidence the verdict is 'none'/'suspect' and the DEFAULT 10s flow
         // is untouched — the bus only ever ADDS confidence, never blocks.
-        let startCountdownS = MANDOWN_COUNTDOWN_DEFAULT_S;
-        try {
-          const evidence = evaluateManDownEvidence(
-            Array.from(useSensorBus.getState().readings.values()).filter(
-              (r) => !excludedEvidenceRef.current.has(r.readingId),
-            ),
-            new Date(now),
-            { workerUid: user?.uid ?? LOCAL_DEVICE_UID, projectId: selectedProject?.id ?? null },
-          );
-          if (evidence.level === 'critical') {
-            startCountdownS = MANDOWN_COUNTDOWN_CRITICAL_S;
-            logger.warn(
-              'useManDownDetection: critical multi-sensor evidence — reduced countdown',
-              { reasons: evidence.reasons },
-            );
-          }
-        } catch (err) {
-          // Correlation failures must never delay or break the alert.
-          logger.error('useManDownDetection: evidence evaluation failed', { err });
-        }
-        setIsAlerting(true);
-        // Mirror immediately so the next 1s tick (before React commits the
-        // state) doesn't stack a second countdown.
-        isAlertingRef.current = true;
-        setCountdown(startCountdownS);
+        const filteredReadings = Array.from(useSensorBus.getState().readings.values()).filter(
+          (r) => !excludedEvidenceRef.current.has(r.readingId),
+        );
+        const workerUid = user?.uid ?? LOCAL_DEVICE_UID;
+        const projectId = selectedProject?.id ?? null;
         // Pin identity/project at suspicion time. A later selection must not
         // cancel this countdown or dispatch it into the newly selected site.
         const triggerCountdownAlert = triggerAlertRef.current;
-        let remaining = startCountdownS;
-        countdownRef.current = setInterval(() => {
-          remaining -= 1;
-          setCountdown(remaining);
-          if (remaining <= 0) {
-            if (countdownRef.current) clearInterval(countdownRef.current);
-            countdownRef.current = null;
-            // Dispatch outside React state updaters, which StrictMode may replay.
-            void triggerCountdownAlert();
+
+        const beginCountdown = (
+          evidence: ManDownEvidence | null,
+          engineMeta: { engine: 'wasm' | 'typescript'; reason: string; engineVersion?: string },
+        ) => {
+          let startCountdownS = MANDOWN_COUNTDOWN_DEFAULT_S;
+          if (evidence) {
+            logger.info('useManDownDetection: evidence evaluated', {
+              level: evidence.level,
+              engine: engineMeta.engine,
+              reason: engineMeta.reason,
+              ...(engineMeta.engineVersion ? { engineVersion: engineMeta.engineVersion } : {}),
+            });
+            if (evidence.level === 'critical') {
+              startCountdownS = MANDOWN_COUNTDOWN_CRITICAL_S;
+              logger.warn(
+                'useManDownDetection: critical multi-sensor evidence — reduced countdown',
+                {
+                  reasons: evidence.reasons,
+                  engine: engineMeta.engine,
+                  reason: engineMeta.reason,
+                  ...(engineMeta.engineVersion ? { engineVersion: engineMeta.engineVersion } : {}),
+                },
+              );
+            }
           }
-        }, 1000);
+          setIsAlerting(true);
+          // Mirror immediately so the next 1s tick (before React commits the
+          // state) doesn't stack a second countdown.
+          isAlertingRef.current = true;
+          setCountdown(startCountdownS);
+          let remaining = startCountdownS;
+          countdownRef.current = setInterval(() => {
+            remaining -= 1;
+            setCountdown(remaining);
+            if (remaining <= 0) {
+              if (countdownRef.current) clearInterval(countdownRef.current);
+              countdownRef.current = null;
+              // Dispatch outside React state updaters, which StrictMode may replay.
+              void triggerCountdownAlert();
+            }
+          }, 1000);
+        };
+
+        const { decision, client } = getDecisionClientForKernel('man-down');
+        if (decision.engine === 'wasm' && client) {
+          // Guard against overlapping 1s ticks while the async WASM worker runs.
+          isAlertingRef.current = true;
+          decisionAbortRef.current?.abort();
+          const controller = new AbortController();
+          decisionAbortRef.current = controller;
+          const events = scopeReadingsForWasm(filteredReadings, workerUid, projectId);
+          void client
+            .evaluate(
+              {
+                kernel: 'man-down',
+                events,
+                nowMs: now,
+                scope: {
+                  workerUid,
+                  ...(projectId ? { projectId } : {}),
+                },
+              },
+              { signal: controller.signal },
+            )
+            .then((outcome) => {
+              if (controller.signal.aborted) return;
+              const mdRes = outcome.result as ManDownResult;
+              if (outcome.engine === 'wasm' && isShadowModeEnabled()) {
+                const tsEvidence = evaluateManDownEvidence(
+                  filteredReadings,
+                  new Date(now),
+                  { workerUid, projectId },
+                );
+                observeShadowComparison('man-down', mdRes, {
+                  kernel: 'man-down',
+                  level: tsEvidence.level,
+                  reasons: tsEvidence.reasons,
+                });
+              }
+              beginCountdown(
+                { level: mdRes.level, reasons: mdRes.reasons },
+                {
+                  engine: outcome.engine,
+                  reason: outcome.fallbackReason ?? decision.reason,
+                  engineVersion: outcome.engineVersion,
+                },
+              );
+            })
+            .catch((err) => {
+              if (controller.signal.aborted) return;
+              logger.warn('useManDownDetection: wasm evidence evaluation failed, falling back to TS', { err });
+              let evidence: ManDownEvidence | null = null;
+              try {
+                evidence = evaluateManDownEvidence(
+                  filteredReadings,
+                  new Date(now),
+                  { workerUid, projectId },
+                );
+              } catch (tsErr) {
+                logger.error('useManDownDetection: evidence evaluation failed', { err: tsErr });
+              }
+              beginCountdown(evidence, { engine: 'typescript', reason: 'wasm_eval_failed' });
+            });
+        } else {
+          let evidence: ManDownEvidence | null = null;
+          try {
+            evidence = evaluateManDownEvidence(
+              filteredReadings,
+              new Date(now),
+              { workerUid, projectId },
+            );
+          } catch (err) {
+            // Correlation failures must never delay or break the alert.
+            logger.error('useManDownDetection: evidence evaluation failed', { err });
+          }
+          beginCountdown(evidence, {
+            engine: decision.engine,
+            reason: decision.reason,
+            engineVersion: decision.engineVersion,
+          });
+        }
       }
     }, 1000);
 
@@ -582,6 +719,8 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   // close the AudioContext so we don't leak audio nodes between sessions.
   useEffect(() => {
     return () => {
+      decisionAbortRef.current?.abort();
+      decisionAbortRef.current = null;
       stopAlarmLoop();
       if (timerRef.current) clearInterval(timerRef.current);
       if (countdownRef.current) clearInterval(countdownRef.current);

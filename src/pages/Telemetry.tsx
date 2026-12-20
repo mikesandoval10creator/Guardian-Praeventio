@@ -20,9 +20,16 @@ import { collection, addDoc, serverTimestamp, orderBy, limit, where } from 'fire
 import { auth, db, handleFirestoreError, OperationType } from '../services/firebase';
 import { publishSensorEvent } from '../services/sensorBus/publishSensorEvent';
 import {
+  DEFAULT_HR_WINDOW_OPTIONS,
   evaluateHeartRateWindow,
   type HeartRateSample,
 } from '../services/sensorBus/heartRateWindow';
+import {
+  getDecisionClientForKernel,
+  isShadowModeEnabled,
+  observeShadowComparison,
+} from '../services/device/engineRouter';
+import type { HeartRateResult } from '../workers/decisionWasmProtocol';
 import { DigitalTwin } from '../components/telemetry/DigitalTwin';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PremiumFeatureGuard } from '../components/shared/PremiumFeatureGuard';
@@ -78,6 +85,15 @@ export function Telemetry() {
   const triggeredEarthquakeKeys = useRef(new Set<string>());
   /** Sustained-window buffer for BLE heart-rate readings (P0 VIDA). */
   const hrWindowRef = useRef<HeartRateSample[]>([]);
+  /** AbortController for in-flight BLE decision-engine evaluations (unmount/disconnect). */
+  const bleAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      bleAbortRef.current?.abort();
+      bleAbortRef.current = null;
+    };
+  }, []);
 
 
   // Bucket B.3 — Dike hydrostatic monitor (DS 248/2007, Resolución 1500 SERNAGEOMIN).
@@ -204,7 +220,21 @@ export function Telemetry() {
 
       await characteristic.startNotifications();
 
-      characteristic.addEventListener('characteristicvaluechanged', (event: any) => {
+      bleAbortRef.current?.abort();
+      const bleController = new AbortController();
+      bleAbortRef.current = bleController;
+      if (typeof device.addEventListener === 'function') {
+        device.addEventListener(
+          'gattserverdisconnected',
+          () => {
+            bleController.abort();
+          },
+          { once: true },
+        );
+      }
+
+      characteristic.addEventListener('characteristicvaluechanged', async (event: any) => {
+        if (bleController.signal.aborted) return;
         const value = event.target.value;
         // Heart Rate Measurement format:
         // Flags (8 bits) + Heart Rate Measurement Value (8 or 16 bits)
@@ -233,7 +263,50 @@ export function Telemetry() {
         //     rules (hr+gas, noise+hr) and supervisor escalation can fire;
         //  3. the local alert mirrors the confirmed severity.
         const sample = { bpm: heartRate, atMs: Date.now() };
-        const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
+        const prevWindow = hrWindowRef.current;
+        const { decision, client } = getDecisionClientForKernel('heart-rate');
+        let verdict: { severity: HeartRateResult['severity']; window: HeartRateSample[] };
+        let activeEngine: 'wasm' | 'typescript' = decision.engine;
+        let activeReason = decision.reason;
+        let activeEngineVersion = decision.engineVersion;
+
+        if (decision.engine === 'wasm' && client) {
+          try {
+            const outcome = await client.evaluate(
+              {
+                kernel: 'heart-rate',
+                window: prevWindow,
+                sample,
+                options: DEFAULT_HR_WINDOW_OPTIONS,
+              },
+              { signal: bleController.signal },
+            );
+            if (bleController.signal.aborted) return;
+            const hrRes = outcome.result as HeartRateResult;
+            if (outcome.engine === 'wasm' && isShadowModeEnabled()) {
+              const tsVerdict = evaluateHeartRateWindow(prevWindow, sample, DEFAULT_HR_WINDOW_OPTIONS);
+              observeShadowComparison('heart-rate', hrRes, {
+                kernel: 'heart-rate',
+                severity: tsVerdict.severity,
+                window: tsVerdict.window,
+              });
+            }
+            verdict = { severity: hrRes.severity, window: hrRes.window };
+            activeEngine = outcome.engine;
+            activeReason = outcome.fallbackReason ?? decision.reason;
+            activeEngineVersion = outcome.engineVersion;
+          } catch (err) {
+            if (bleController.signal.aborted) return;
+            logger.warn('Telemetry: wasm heart-rate evaluation failed, falling back to TS', { err });
+            verdict = evaluateHeartRateWindow(prevWindow, sample);
+            activeEngine = 'typescript';
+            activeReason = 'wasm_eval_failed';
+            activeEngineVersion = undefined;
+          }
+        } else {
+          verdict = evaluateHeartRateWindow(prevWindow, sample);
+        }
+
         hrWindowRef.current = verdict.window;
 
         publishSensorEvent({
@@ -247,6 +320,9 @@ export function Telemetry() {
             source: 'TelemetryBLE',
             sustained: verdict.severity !== 'info',
             windowMs: hrWindowRef.current.length,
+            engine: activeEngine,
+            reason: activeReason,
+            ...(activeEngineVersion ? { engineVersion: activeEngineVersion } : {}),
           },
         });
 
