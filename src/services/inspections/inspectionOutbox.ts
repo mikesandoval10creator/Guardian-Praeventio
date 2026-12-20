@@ -1,4 +1,4 @@
-// Praeventio Guard — Fase F.6 P1 #3 fix (PR #322 Codex review).
+// Praeventio Guard — Fase F.6 P1 #3 fix (PR #322 Codex review) + P42-03 photo blobs.
 //
 // IndexedDB-backed outbox for offline inspection starts + observations.
 //
@@ -21,7 +21,7 @@
 //   badge on each local-only session/observation, and re-tries the
 //   flush on every `online` event.
 //
-// STORAGE LAYOUT:
+// STORAGE LAYOUT (DB_VERSION = 2, P42-03):
 //   Database: `praeventio-inspections` (separate DB from the SLM queue
 //     so the inspector quota doesn't fight the on-device model cache).
 //   Stores:
@@ -32,6 +32,10 @@
 //       under user B's auth token.
 //     - `pending_observations` keyed by `observationId`, also tagged
 //       with `ownerUid` for the same isolation reason.
+//     - `pending_observation_photos` keyed by `observationId` (v2):
+//       stores binary `Blob` bytes in a dedicated store written in the
+//       same transaction as `pending_observations` so v1 rows migrate
+//       losslessly and metadata scans stay lightweight.
 //
 // IDEMPOTENCY:
 //   The server endpoints are idempotent by id / observationId (see
@@ -105,6 +109,12 @@ export interface PendingObservation {
   itemId?: string;
   notes?: string;
   photoStoragePath?: string;
+  /** P42-03: captured image binary persisted until uploaded to Storage. */
+  photoBlob?: Blob;
+  photoContentType?: string;
+  photoSize?: number;
+  /** P42-03: real remote Storage path once uploadBytes succeeds. */
+  photoUploadedPath?: string;
   locationLatLng?: { lat: number; lng: number };
   /** Same role as PendingInspection.ownerUid — see comment above. */
   ownerUid?: string;
@@ -117,19 +127,28 @@ export interface PendingObservation {
   syncedAt?: number;
 }
 
+interface StoredObservationPhoto {
+  observationId: string;
+  blob: Blob;
+  contentType?: string;
+  size?: number;
+}
+
 // ────────────────────────────────────────────────────────────────────────
 // IndexedDB plumbing (with in-memory fallback for SSR / older jsdom)
 // ────────────────────────────────────────────────────────────────────────
 
 const DB_NAME = 'praeventio-inspections';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const INSPECTIONS_STORE = 'pending_inspections';
 const OBSERVATIONS_STORE = 'pending_observations';
+const OBSERVATION_PHOTOS_STORE = 'pending_observation_photos';
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
 const memInspections = new Map<string, PendingInspection>();
 const memObservations = new Map<string, PendingObservation>();
+const memObservationPhotos = new Map<string, StoredObservationPhoto>();
 
 function hasIndexedDB(): boolean {
   return typeof indexedDB !== 'undefined';
@@ -146,6 +165,11 @@ function getDb(): Promise<IDBPDatabase> | null {
         if (!db.objectStoreNames.contains(OBSERVATIONS_STORE)) {
           db.createObjectStore(OBSERVATIONS_STORE, { keyPath: 'observationId' });
         }
+        if (!db.objectStoreNames.contains(OBSERVATION_PHOTOS_STORE)) {
+          db.createObjectStore(OBSERVATION_PHOTOS_STORE, {
+            keyPath: 'observationId',
+          });
+        }
       },
     });
   }
@@ -157,6 +181,7 @@ export function __resetInspectionOutboxForTests(): void {
   dbPromise = null;
   memInspections.clear();
   memObservations.clear();
+  memObservationPhotos.clear();
   flushLockHeld = false;
 }
 
@@ -227,8 +252,16 @@ export async function clearOutboxForOtherUsers(
       await tx.done;
     }
     if (staleObs.length) {
-      const tx = handle.transaction(OBSERVATIONS_STORE, 'readwrite');
-      await Promise.all(staleObs.map((o) => tx.store.delete(o.observationId)));
+      const tx = handle.transaction(
+        [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+        'readwrite',
+      );
+      await Promise.all(
+        staleObs.flatMap((o) => [
+          tx.objectStore(OBSERVATIONS_STORE).delete(o.observationId),
+          tx.objectStore(OBSERVATION_PHOTOS_STORE).delete(o.observationId),
+        ]),
+      );
       await tx.done;
     }
     removed = stale.length + staleObs.length;
@@ -243,6 +276,7 @@ export async function clearOutboxForOtherUsers(
   for (const [k, v] of memObservations.entries()) {
     if (typeof v.ownerUid === 'string' && v.ownerUid !== currentUid) {
       memObservations.delete(k);
+      memObservationPhotos.delete(k);
       removed++;
     }
   }
@@ -377,19 +411,52 @@ export async function dropSyncedInspections(): Promise<number> {
 export async function enqueueObservation(
   input: Omit<PendingObservation, 'enqueuedAt' | 'status' | 'attempts'>,
 ): Promise<PendingObservation> {
-  const record: PendingObservation = {
-    ...input,
+  const { photoBlob, ...meta } = input;
+  const contentType =
+    meta.photoContentType ?? (photoBlob?.type ? photoBlob.type : undefined);
+  const size =
+    meta.photoSize ?? (typeof photoBlob?.size === 'number' ? photoBlob.size : undefined);
+
+  const metaRecord: PendingObservation = {
+    ...meta,
+    ...(contentType !== undefined ? { photoContentType: contentType } : {}),
+    ...(size !== undefined ? { photoSize: size } : {}),
     enqueuedAt: Date.now(),
     status: 'pending',
     attempts: 0,
   };
+
   const db = getDb();
   if (db) {
-    await (await db).put(OBSERVATIONS_STORE, record);
+    const handle = await db;
+    const tx = handle.transaction(
+      [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+      'readwrite',
+    );
+    await tx.objectStore(OBSERVATIONS_STORE).put(metaRecord);
+    if (photoBlob) {
+      const photoRow: StoredObservationPhoto = {
+        observationId: metaRecord.observationId,
+        blob: photoBlob,
+        ...(contentType !== undefined ? { contentType } : {}),
+        ...(size !== undefined ? { size } : {}),
+      };
+      await tx.objectStore(OBSERVATION_PHOTOS_STORE).put(photoRow);
+    }
+    await tx.done;
   } else {
-    memObservations.set(record.observationId, record);
+    memObservations.set(metaRecord.observationId, metaRecord);
+    if (photoBlob) {
+      memObservationPhotos.set(metaRecord.observationId, {
+        observationId: metaRecord.observationId,
+        blob: photoBlob,
+        ...(contentType !== undefined ? { contentType } : {}),
+        ...(size !== undefined ? { size } : {}),
+      });
+    }
   }
-  return record;
+
+  return photoBlob ? { ...metaRecord, photoBlob } : metaRecord;
 }
 
 /**
@@ -407,17 +474,37 @@ export async function listPendingObservations(
 ): Promise<PendingObservation[]> {
   const db = getDb();
   let all: PendingObservation[];
+  let photoByObsId: Map<string, StoredObservationPhoto>;
+
   if (db) {
-    all = (await (await db).getAll(OBSERVATIONS_STORE)) as PendingObservation[];
+    const handle = await db;
+    const tx = handle.transaction(
+      [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+      'readonly',
+    );
+    const [obsRows, photoRows] = await Promise.all([
+      tx.objectStore(OBSERVATIONS_STORE).getAll() as Promise<PendingObservation[]>,
+      tx.objectStore(OBSERVATION_PHOTOS_STORE).getAll() as Promise<StoredObservationPhoto[]>,
+    ]);
+    await tx.done;
+    all = obsRows;
+    photoByObsId = new Map(photoRows.map((p) => [p.observationId, p]));
   } else {
     all = Array.from(memObservations.values());
+    photoByObsId = memObservationPhotos;
   }
+
   const matchOwner = (o: PendingObservation): boolean => {
     if (!ownerUid) return true;
     if (typeof o.ownerUid !== 'string') return true; // legacy row
     return o.ownerUid === ownerUid;
   };
-  const pending = all.filter((o) => o.status !== 'synced' && matchOwner(o));
+  const pending = all
+    .filter((o) => o.status !== 'synced' && matchOwner(o))
+    .map((o) => {
+      const photo = photoByObsId.get(o.observationId);
+      return photo ? { ...o, photoBlob: photo.blob } : o;
+    });
   return inspectionId
     ? pending.filter((o) => o.inspectionId === inspectionId)
     : pending;
@@ -429,30 +516,101 @@ export async function countPendingObservations(
   return (await listPendingObservations(inspectionId)).length;
 }
 
-export async function markObservationSynced(
+/**
+ * P42-03: records the real remote Storage path once `uploadInspectionPhoto`
+ * succeeds and drops the local binary blob so subsequent retries of the
+ * observation POST do not re-upload the image.
+ */
+export async function markObservationPhotoUploaded(
   observationId: string,
+  uploaded: { path: string; size: number; contentType: string },
 ): Promise<void> {
   const db = getDb();
   if (db) {
-    const existing = (await (await db).get(OBSERVATIONS_STORE, observationId)) as
+    const handle = await db;
+    const tx = handle.transaction(
+      [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+      'readwrite',
+    );
+    const obsStore = tx.objectStore(OBSERVATIONS_STORE);
+    const existing = (await obsStore.get(observationId)) as
       | PendingObservation
       | undefined;
-    if (!existing) return;
-    await (await db).put(OBSERVATIONS_STORE, {
-      ...existing,
-      status: 'synced',
-      syncedAt: Date.now(),
-    });
+    if (existing) {
+      await obsStore.put({
+        ...existing,
+        photoStoragePath: uploaded.path,
+        photoUploadedPath: uploaded.path,
+        photoSize: uploaded.size,
+        photoContentType: uploaded.contentType,
+      });
+    }
+    await tx.objectStore(OBSERVATION_PHOTOS_STORE).delete(observationId);
+    await tx.done;
     return;
   }
   const existing = memObservations.get(observationId);
   if (existing) {
     memObservations.set(observationId, {
       ...existing,
+      photoStoragePath: uploaded.path,
+      photoUploadedPath: uploaded.path,
+      photoSize: uploaded.size,
+      photoContentType: uploaded.contentType,
+    });
+  }
+  memObservationPhotos.delete(observationId);
+}
+
+export async function markObservationSynced(
+  observationId: string,
+  uploaded?: { path?: string; size?: number; contentType?: string },
+): Promise<void> {
+  const db = getDb();
+  if (db) {
+    const handle = await db;
+    const tx = handle.transaction(
+      [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+      'readwrite',
+    );
+    const obsStore = tx.objectStore(OBSERVATIONS_STORE);
+    const existing = (await obsStore.get(observationId)) as
+      | PendingObservation
+      | undefined;
+    if (existing) {
+      await obsStore.put({
+        ...existing,
+        ...(uploaded?.path
+          ? { photoStoragePath: uploaded.path, photoUploadedPath: uploaded.path }
+          : {}),
+        ...(uploaded?.size !== undefined ? { photoSize: uploaded.size } : {}),
+        ...(uploaded?.contentType !== undefined
+          ? { photoContentType: uploaded.contentType }
+          : {}),
+        status: 'synced',
+        syncedAt: Date.now(),
+      });
+    }
+    await tx.objectStore(OBSERVATION_PHOTOS_STORE).delete(observationId);
+    await tx.done;
+    return;
+  }
+  const existing = memObservations.get(observationId);
+  if (existing) {
+    memObservations.set(observationId, {
+      ...existing,
+      ...(uploaded?.path
+        ? { photoStoragePath: uploaded.path, photoUploadedPath: uploaded.path }
+        : {}),
+      ...(uploaded?.size !== undefined ? { photoSize: uploaded.size } : {}),
+      ...(uploaded?.contentType !== undefined
+        ? { photoContentType: uploaded.contentType }
+        : {}),
       status: 'synced',
       syncedAt: Date.now(),
     });
   }
+  memObservationPhotos.delete(observationId);
 }
 
 export async function markObservationFailed(
@@ -499,12 +657,23 @@ export async function rekeyObservation(
 ): Promise<PendingObservation | null> {
   const db = getDb();
   if (db) {
-    const existing = (await (await db).get(OBSERVATIONS_STORE, oldObservationId)) as
+    const handle = await db;
+    const tx = handle.transaction(
+      [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+      'readwrite',
+    );
+    const obsStore = tx.objectStore(OBSERVATIONS_STORE);
+    const photoStore = tx.objectStore(OBSERVATION_PHOTOS_STORE);
+    const existing = (await obsStore.get(oldObservationId)) as
       | PendingObservation
       | undefined;
-    if (!existing) return null;
-    const handle = await db;
-    const tx = handle.transaction(OBSERVATIONS_STORE, 'readwrite');
+    if (!existing) {
+      await tx.done;
+      return null;
+    }
+    const existingPhoto = (await photoStore.get(oldObservationId)) as
+      | StoredObservationPhoto
+      | undefined;
     const next: PendingObservation = {
       ...existing,
       observationId: newObservationId,
@@ -512,13 +681,21 @@ export async function rekeyObservation(
       attempts: existing.attempts + 1,
       lastError: undefined,
     };
-    await tx.store.delete(oldObservationId);
-    await tx.store.put(next);
+    await obsStore.delete(oldObservationId);
+    await obsStore.put(next);
+    if (existingPhoto) {
+      await photoStore.delete(oldObservationId);
+      await photoStore.put({
+        ...existingPhoto,
+        observationId: newObservationId,
+      });
+    }
     await tx.done;
-    return next;
+    return existingPhoto ? { ...next, photoBlob: existingPhoto.blob } : next;
   }
   const existing = memObservations.get(oldObservationId);
   if (!existing) return null;
+  const existingPhoto = memObservationPhotos.get(oldObservationId);
   const next: PendingObservation = {
     ...existing,
     observationId: newObservationId,
@@ -528,7 +705,14 @@ export async function rekeyObservation(
   };
   memObservations.delete(oldObservationId);
   memObservations.set(newObservationId, next);
-  return next;
+  if (existingPhoto) {
+    memObservationPhotos.delete(oldObservationId);
+    memObservationPhotos.set(newObservationId, {
+      ...existingPhoto,
+      observationId: newObservationId,
+    });
+  }
+  return existingPhoto ? { ...next, photoBlob: existingPhoto.blob } : next;
 }
 
 export async function dropSyncedObservations(): Promise<number> {
@@ -537,8 +721,16 @@ export async function dropSyncedObservations(): Promise<number> {
     const all = (await (await db).getAll(OBSERVATIONS_STORE)) as PendingObservation[];
     const synced = all.filter((o) => o.status === 'synced');
     const handle = await db;
-    const tx = handle.transaction(OBSERVATIONS_STORE, 'readwrite');
-    await Promise.all(synced.map((o) => tx.store.delete(o.observationId)));
+    const tx = handle.transaction(
+      [OBSERVATIONS_STORE, OBSERVATION_PHOTOS_STORE],
+      'readwrite',
+    );
+    await Promise.all(
+      synced.flatMap((o) => [
+        tx.objectStore(OBSERVATIONS_STORE).delete(o.observationId),
+        tx.objectStore(OBSERVATION_PHOTOS_STORE).delete(o.observationId),
+      ]),
+    );
     await tx.done;
     return synced.length;
   }
@@ -546,6 +738,7 @@ export async function dropSyncedObservations(): Promise<number> {
   for (const [k, v] of memObservations.entries()) {
     if (v.status === 'synced') {
       memObservations.delete(k);
+      memObservationPhotos.delete(k);
       count++;
     }
   }

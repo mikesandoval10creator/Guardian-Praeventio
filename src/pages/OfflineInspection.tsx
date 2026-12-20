@@ -58,12 +58,14 @@ import {
   markInspectionFailed,
   markInspectionSynced,
   markObservationFailed,
+  markObservationPhotoUploaded,
   markObservationSynced,
   rekeyObservation,
   releaseFlushLock,
   type PendingInspection,
   type PendingObservation,
 } from '../services/inspections/inspectionOutbox';
+import { uploadInspectionPhoto } from '../services/inspections/inspectionPhotoUpload';
 import { humanErrorMessage } from '../lib/humanError';
 
 
@@ -277,6 +279,7 @@ export function OfflineInspection() {
       }
       const pendingInspectionIdSet = new Set(insps.map((i) => i.id));
       for (const ob of obs) {
+        if (ob.syncedAt) continue;
         // Skip observations whose parent inspection is still pending
         // AND failed to sync in this same pass — posting them now
         // would 404 (inspection_not_found). They stay in pending state
@@ -292,12 +295,26 @@ export function OfflineInspection() {
           continue;
         }
         try {
+          // P42-03: upload captured photo bytes BEFORE posting the observation.
+          // If the photo was already uploaded (photoUploadedPath), do not re-upload.
+          let photoPath = ob.photoUploadedPath ?? ob.photoStoragePath;
+          if (ob.photoBlob && !ob.photoUploadedPath) {
+            const uploaded = await uploadInspectionPhoto({
+              projectId: ob.projectId,
+              inspectionId: ob.inspectionId,
+              observationId: ob.observationId,
+              blob: ob.photoBlob,
+            });
+            photoPath = uploaded.path;
+            await markObservationPhotoUploaded(ob.observationId, uploaded);
+          }
+
           await addObservationAPI(ob.projectId, ob.inspectionId, {
             observationId: ob.observationId,
             ...(ob.itemId !== undefined ? { itemId: ob.itemId } : {}),
             ...(ob.notes !== undefined ? { notes: ob.notes } : {}),
-            ...(ob.photoStoragePath !== undefined
-              ? { photoStoragePath: ob.photoStoragePath }
+            ...(photoPath !== undefined
+              ? { photoStoragePath: photoPath }
               : {}),
             ...(ob.locationLatLng !== undefined
               ? { locationLatLng: ob.locationLatLng }
@@ -555,6 +572,7 @@ export function OfflineInspection() {
             );
           })}
         </div>
+
         <button
           type="button"
           onClick={() => {
@@ -843,6 +861,11 @@ function InspectionDetailModal({
   const { t } = useTranslation();
   const [notes, setNotes] = useState('');
   const [photoName, setPhotoName] = useState<string | null>(null);
+  const [photoBlob, setPhotoBlob] = useState<Blob | null>(null);
+  const [photoUploadState, setPhotoUploadState] = useState<
+    'idle' | 'uploading' | 'uploaded' | 'error'
+  >('idle');
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [completing, setCompleting] = useState(false);
   const [obsError, setObsError] = useState<string | null>(null);
@@ -858,7 +881,8 @@ function InspectionDetailModal({
   const completionBlocked = saving || pendingCount > 0;
 
   const handleAddObservation = async () => {
-    if (!notes.trim() && !photoName) {
+    const trimmedNotes = notes.trim();
+    if (!trimmedNotes && !photoBlob) {
       setObsError(
         t(
           'inspections.detail.obs.emptyError',
@@ -869,40 +893,70 @@ function InspectionDetailModal({
     }
     setSaving(true);
     setObsError(null);
+    setPhotoUploadError(null);
     let observationId = randomId();
     const recordedAt = new Date().toISOString();
-    const payload = {
-      observationId,
-      notes: notes.trim() || undefined,
-      // For Sprint F.6 we only record the photo NAME locally; the
-      // actual upload + storage path resolution is a follow-up
-      // (TODO sprint F.6.1: pipe through `<input capture>` → blob →
-      // storage upload → photoStoragePath). The server schema
-      // accepts the photoStoragePath optional so this is forward-
-      // compatible.
-      photoStoragePath: photoName ?? undefined,
-      recordedAt,
-    };
     try {
-      // Codex PR #322 P1 #3: always enqueue locally first so the
-      // observation survives a sudden offline / app kill. The flush
-      // loop in OfflineInspection re-uses the same payload.
-      //
-      // Codex round 2: tag the row with `ownerUid` so a shared-device
-      // user switch doesn't leak this observation through another
-      // bearer token.
+      // P42-03 + Codex PR #322 P1 #3: persist the observation AND raw photo
+      // Blob in IndexedDB first so offline capture never loses image bytes.
+      // Never send the raw client file name as `photoStoragePath`.
       await enqueueObservation({
         observationId,
         inspectionId: inspection.id,
         projectId,
         ...(callerUid !== undefined ? { ownerUid: callerUid } : {}),
-        ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
-        ...(payload.photoStoragePath !== undefined
-          ? { photoStoragePath: payload.photoStoragePath }
+        ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+        ...(photoBlob
+          ? {
+              photoBlob,
+              photoContentType: photoBlob.type || undefined,
+              photoSize: photoBlob.size,
+            }
           : {}),
         recordedAt,
       });
       await onOutboxChange();
+
+      // P42-03: upload photo bytes to Storage BEFORE posting the observation.
+      // If upload fails (e.g., offline), keep the row pending with its Blob so
+      // flushOutbox retries automatically when connectivity returns.
+      let uploadedPhotoPath: string | undefined;
+      let uploadedPhotoMeta:
+        | { path: string; size: number; contentType: string }
+        | undefined;
+      if (photoBlob) {
+        setPhotoUploadState('uploading');
+        try {
+          const uploaded = await uploadInspectionPhoto({
+            projectId,
+            inspectionId: inspection.id,
+            observationId,
+            blob: photoBlob,
+          });
+          uploadedPhotoPath = uploaded.path;
+          uploadedPhotoMeta = uploaded;
+          await markObservationPhotoUploaded(observationId, uploaded);
+          setPhotoUploadState('uploaded');
+        } catch (uploadErr) {
+          const msg =
+            uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
+          await markObservationFailed(observationId, msg);
+          await onOutboxChange();
+          setPhotoUploadState('error');
+          setPhotoUploadError(msg);
+          logger.warn('offlineInspection.photo.upload_failed', uploadErr);
+          return;
+        }
+      }
+
+      const payload = {
+        observationId,
+        ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+        ...(uploadedPhotoPath !== undefined
+          ? { photoStoragePath: uploadedPhotoPath }
+          : {}),
+        recordedAt,
+      };
 
       // Codex PR #322 P2 #2: 409 observation_id_conflict on the
       // server (id collides with a DIFFERENT observation) is retried
@@ -937,11 +991,16 @@ function InspectionDetailModal({
           : new Error('observation_failed');
       }
 
-      await markObservationSynced(observationId);
+      if (uploadedPhotoMeta) {
+        await markObservationSynced(observationId, uploadedPhotoMeta);
+      } else {
+        await markObservationSynced(observationId);
+      }
       await onOutboxChange();
       onObservationAdded(success);
       setNotes('');
       setPhotoName(null);
+      setPhotoBlob(null);
       onRefetch();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1043,8 +1102,11 @@ function InspectionDetailModal({
                   )}
                   {obs.photoStoragePath && (
                     <div className="flex items-center gap-1.5 text-secondary-token">
-                      <Camera className="w-3 h-3" aria-hidden="true" />
+                      <Camera className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
                       <span className="truncate">{obs.photoStoragePath}</span>
+                      <span className="ml-auto shrink-0 rounded-full bg-emerald-500/10 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                        {t('inspections.detail.photo.uploaded', 'Subida')}
+                      </span>
                     </div>
                   )}
                   {obs.locationLatLng && (
@@ -1089,17 +1151,19 @@ function InspectionDetailModal({
               {t('inspections.detail.obs.photo', 'Foto (opcional)')}
               {/*
                 `capture="environment"` opens the rear camera on mobile —
-                that's the inspector's working camera. We only persist
-                the file name in Sprint F.6 launch (TODO F.6.1: pipe
-                the blob through the storage upload service).
+                P42-03 keeps the actual File/Blob in state and IndexedDB and
+                uploads it to project-scoped Firebase Storage before POSTing.
               */}
               <input
                 type="file"
                 accept="image/*"
                 capture="environment"
                 onChange={(e) => {
-                  const f = e.target.files?.[0];
+                  const f = e.target.files?.[0] ?? null;
                   setPhotoName(f ? f.name : null);
+                  setPhotoBlob(f);
+                  setPhotoUploadState('idle');
+                  setPhotoUploadError(null);
                 }}
                 className="mt-1 block w-full text-xs text-secondary-token"
                 data-testid="offline-inspection-detail-photo"
@@ -1110,6 +1174,37 @@ function InspectionDetailModal({
                 </span>
               )}
             </label>
+            {photoUploadState === 'uploading' && (
+              <div
+                className="rounded-lg border border-blue-500/20 bg-blue-500/10 px-3 py-1.5 text-xs text-blue-700 dark:text-blue-300"
+                role="status"
+                data-testid="offline-inspection-photo-status"
+              >
+                {t('inspections.detail.photo.uploading', 'Subiendo foto…')}
+              </div>
+            )}
+            {photoUploadState === 'uploaded' && (
+              <div
+                className="rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-700 dark:text-emerald-300"
+                role="status"
+                data-testid="offline-inspection-photo-status"
+              >
+                {t('inspections.detail.photo.uploaded', 'Foto subida')}
+              </div>
+            )}
+            {photoUploadState === 'error' && photoUploadError && (
+              <div
+                className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+                role="alert"
+                data-testid="offline-inspection-photo-status"
+              >
+                {t(
+                  'inspections.detail.photo.uploadError',
+                  'Error al subir la foto — se reintentará al reconectar: {{msg}}',
+                  { msg: humanErrorMessage(photoUploadError) },
+                )}
+              </div>
+            )}
             {obsError && (
               <div
                 className="rounded-lg border border-rose-500/20 bg-rose-500/5 px-3 py-2 text-xs text-rose-600 dark:text-rose-400"
