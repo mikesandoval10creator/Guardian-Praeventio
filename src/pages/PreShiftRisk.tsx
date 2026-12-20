@@ -137,7 +137,12 @@ export function PreShiftRisk() {
     return {
       weather: panel.factors.filter((f) => weatherIds.has(f.id)),
       fatigue: panel.factors.filter((f) => f.id === 'fatigue'),
-      newWorkers: panel.factors.filter((f) => f.id === 'new-workers'),
+      newWorkers: panel.factors.filter(
+        (f) =>
+          f.id === 'new-workers' ||
+          f.id === 'fatigue-unknown' ||
+          f.id === 'hire-date-unknown',
+      ),
       criticalTasks: panel.factors.filter((f) => f.id === 'critical-tasks'),
       equipment: panel.factors.filter((f) => f.id === 'equipment-overdue'),
       incidents: panel.factors.filter((f) => f.id === 'recent-incidents'),

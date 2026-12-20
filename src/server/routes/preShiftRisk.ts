@@ -208,6 +208,7 @@ router.get('/:projectId/pre-shift-risk', verifyAuth, async (req, res) => {
             coerceToDate(data.startDate) ??
             coerceToDate(data.hiredAt) ??
             coerceToDate(data.createdAt);
+          // P56-01: missing hire date is unknown (`null`), never fabricated as 999d veteran.
           const daysSinceHire = hireDate
             ? Math.max(
                 0,
@@ -216,23 +217,32 @@ router.get('/:projectId/pre-shift-risk', verifyAuth, async (req, res) => {
                     (1000 * 60 * 60 * 24),
                 ),
               )
-            : 999;
+            : null;
+          const fatigueUpdatedAt = coerceToDate(data.fatigueUpdatedAt)?.toISOString();
+          const fatigueSource =
+            typeof data.fatigueSource === 'string' && data.fatigueSource.trim().length > 0
+              ? data.fatigueSource.trim()
+              : undefined;
+          // P56-01: missing/unrecognized fatigueRisk stays `undefined` (unknown), never fabricated as 'low'.
+          const fatigueRisk =
+            typeof data.fatigueRisk === 'string' &&
+            ['low', 'moderate', 'high', 'critical'].includes(
+              data.fatigueRisk,
+            )
+              ? (data.fatigueRisk as
+                  | 'low'
+                  | 'moderate'
+                  | 'high'
+                  | 'critical')
+              : undefined;
           return {
             uid: d.id,
             fullName: String(
               data.fullName ?? data.name ?? data.displayName ?? d.id,
             ),
-            fatigueRisk:
-              typeof data.fatigueRisk === 'string' &&
-              ['low', 'moderate', 'high', 'critical'].includes(
-                data.fatigueRisk,
-              )
-                ? (data.fatigueRisk as
-                    | 'low'
-                    | 'moderate'
-                    | 'high'
-                    | 'critical')
-                : 'low',
+            fatigueRisk,
+            ...(fatigueUpdatedAt ? { fatigueUpdatedAt } : {}),
+            ...(fatigueSource ? { fatigueSource } : {}),
             daysSinceHire,
             hasNightShiftHistory:
               typeof data.hasNightShiftHistory === 'boolean'
