@@ -301,7 +301,7 @@ export function FirstResponderMap() {
               className="text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2"
               data-testid="first-responder-notice-error"
             >
-              {noticeError}
+              {humanErrorMessage(noticeError)}
             </p>
           )}
 
