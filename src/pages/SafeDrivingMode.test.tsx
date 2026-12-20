@@ -573,7 +573,7 @@ describe('SafeDrivingMode — honest SOS delivery status (P66-01)', () => {
       projectId: 'proj-1',
       status: 'accepted',
       queued: false,
-      ack: { delivered: true },
+      ack: { accepted: true, persisted: true, delivered: true },
     };
     render(<SafeDrivingMode />);
     const statusBox = await waitFor(() => screen.getByTestId('safe-driving-sos-status'));
@@ -592,7 +592,7 @@ describe('SafeDrivingMode — honest SOS delivery status (P66-01)', () => {
       projectId: 'proj-1',
       status: 'accepted',
       queued: false,
-      ack: { delivered: false },
+      ack: { accepted: true, persisted: true, delivered: false },
     };
     render(<SafeDrivingMode />);
     const statusBox = await waitFor(() => screen.getByTestId('safe-driving-sos-status'));
