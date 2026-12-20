@@ -393,7 +393,7 @@ export function LessonsLearned() {
                   data-testid={`lesson-scope-${lesson.id}`}
                 >
                   <Layers className="w-2.5 h-2.5" aria-hidden="true" />
-                  {scopeLabel(lesson.scope, t as TLite)}
+                  {scopeLabel(lesson.scope, t as unknown as TLite)}
                 </span>
               </div>
 
@@ -415,7 +415,7 @@ export function LessonsLearned() {
                 )}
                 <span className="inline-flex items-center gap-1">
                   <Calendar className="w-3 h-3" aria-hidden="true" />
-                  {formatPublishedAt(lesson.publishedAt, t as TLite)}
+                  {formatPublishedAt(lesson.publishedAt, t as unknown as TLite)}
                 </span>
                 {/* Codex P2 round 2 (PR #310): el link al incidente
                     origen quedó suprimido en TODOS los scopes.
