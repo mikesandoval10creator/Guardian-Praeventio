@@ -61,61 +61,67 @@ wait_ready() { # url → espera hasta 120s a que responda 200
 }
 
 probe_graph_layout_wasm() {
-  # El digest queda inlineado en el bundle JS (forceGraphOptIn.ts), no en index.html.
-  # Buscamos en los chunks de entrada y en los chunks lazy de RiskNetwork/forceGraph.
-  fetch "$BASE_URL/"
-  local entry_js
-  entry_js=$(grep -oE '/assets/[^"'\'' ]+\.js' "$BODY" | sort -u || true)
-  local asset=""
-  local lazy_candidates=""
+  # El nombre del asset NO es un literal en el bundle: forceGraphOptIn.ts arma
+  # `/assets/force-graph-layout-${digest}.wasm` con el digest inyectado como
+  # literal de 64-hex en el chunk lazy (RiskNetwork-*.js). Recorremos el grafo
+  # de chunks (entry -> imports, profundidad acotada) buscando el marcador
+  # 'force-graph-layout-' y extrayendo el 64-hex de ese mismo chunk.
+  local depth=0 max_depth=3 visited="" frontier=" "
+  local max_visited=200 visited_count=0 found=""
 
-  for js_path in $entry_js; do
-    fetch "$BASE_URL$js_path"
-    if [ "$CODE" = "200" ]; then
-      asset=$(grep -oE 'force-graph-layout-[a-f0-9]{64}\.wasm' "$BODY" | head -1 || true)
-      if [ -n "$asset" ]; then
-        break
+  fetch "$BASE_URL/"
+  frontier=" $(grep -oE '/assets/[^"'"'"' ]+\.js' "$BODY" | sort -u | tr '\n' ' ') "
+
+  while [ "$depth" -le "$max_depth" ] && [ -n "$(printf '%s' "$frontier" | tr -d ' ')" ] && [ -z "$found" ]; do
+    local next=" "
+    for js_path in $frontier; do
+      [ "$visited_count" -lt "$max_visited" ] || break
+      case "$visited" in *" $js_path "*) continue;; esac
+      visited="$visited$js_path "
+      visited_count=$((visited_count + 1))
+      fetch "$BASE_URL$js_path"
+      [ "$CODE" = "200" ] || continue
+      if grep -q 'force-graph-layout-' "$BODY"; then
+        local hex
+        for hex in $(grep -oE '[a-f0-9]{64}' "$BODY" | sort -u || true); do
+          found="$found $hex"
+        done
+        continue
       fi
-      local more
-      more=$(grep -oE '(assets/)?(RiskNetwork|forceGraph|KnowledgeGraph)[^"'\'' ]*\.js' "$BODY" | sed -E 's|^/?assets/|/assets/|; s|^([^/])|/assets/\1|' | sort -u || true)
-      if [ -n "$more" ]; then
-        lazy_candidates="$lazy_candidates $more"
-      fi
-    fi
+      local ref
+      # Seguir solo chunks que pueden contener el consumidor (AppRoutes es el
+      # que registra el lazy import de RiskNetwork; RiskNetwork/forceGraph son
+      # el consumidor). Un BFS sobre los ~580 chunks desborda el presupuesto.
+      for ref in $(grep -oE '(AppRoutes|RiskNetwork|forceGraph|KnowledgeGraph)[A-Za-z0-9_.-]*\.js' "$BODY" | sort -u || true); do
+        next="$next /assets/$ref "
+      done
+    done
+    frontier="$next"
+    depth=$((depth + 1))
   done
 
-  if [ -z "$asset" ] && [ -n "$lazy_candidates" ]; then
-    for js_path in $(printf '%s\n' $lazy_candidates | sort -u); do
-      fetch "$BASE_URL$js_path"
-      if [ "$CODE" = "200" ]; then
-        asset=$(grep -oE 'force-graph-layout-[a-f0-9]{64}\.wasm' "$BODY" | head -1 || true)
-        if [ -n "$asset" ]; then
-          break
-        fi
-      fi
-    done
-  fi
-
-  if [ -z "$asset" ]; then
-    record "graph-layout-wasm" "SKIP" "sin artefacto force-graph-layout-*.wasm en el bundle (build sin VITE_GRAPH_LAYOUT_WASM_SHA256)"
+  if [ -z "$found" ]; then
+    record "graph-layout-wasm" "SKIP" "sin marca force-graph-layout en los chunks JS (build sin VITE_GRAPH_LAYOUT_WASM_SHA256)"
     return 0
   fi
 
-  local expected_sha
-  expected_sha=$(printf '%s' "$asset" | sed -E 's/^force-graph-layout-([a-f0-9]{64})\.wasm$/\1/')
-  fetch "$BASE_URL/assets/$asset"
-  local actual_bytes actual_sha
-  actual_bytes=$(wc -c < "$BODY" | tr -d ' ')
-  actual_sha=$(sha256sum "$BODY" | awk '{print $1}')
+  local candidate sha
+  for sha in $(printf '%s\n' $found | sort -u | head -5); do
+    fetch "$BASE_URL/assets/force-graph-layout-$sha.wasm"
+    local bytes actual
+    bytes=$(wc -c < "$BODY" | tr -d ' ')
+    actual=$(sha256sum "$BODY" | awk '{print $1}')
+    if [ "$CODE" = "200" ] \
+       && grep -qi '^content-type:.*application/wasm' "$HEAD" \
+       && [ "$bytes" -gt 0 ] \
+       && [ "$actual" = "$sha" ]; then
+      record "graph-layout-wasm" "PASS" "200 application/wasm, ${bytes} bytes, sha256 coincide con /assets/force-graph-layout-${sha}.wasm"
+      return 0
+    fi
+    candidate="code=$CODE bytes=$bytes sha256=$actual expected=$sha type=$(grep -i '^content-type' "$HEAD" | tr -d '\r')"
+  done
 
-  if [ "$CODE" = "200" ] \
-     && grep -qi '^content-type:.*application/wasm' "$HEAD" \
-     && [ "$actual_bytes" -gt 0 ] \
-     && [ "$actual_sha" = "$expected_sha" ]; then
-    record "graph-layout-wasm" "PASS" "200 application/wasm, ${actual_bytes} bytes, sha256=${actual_sha} coincide con /assets/${asset}"
-  else
-    record "graph-layout-wasm" "FAIL" "code=$CODE bytes=$actual_bytes sha256=$actual_sha expected=$expected_sha type=$(grep -i '^content-type' "$HEAD" | tr -d '\r')"
-  fi
+  record "graph-layout-wasm" "FAIL" "$candidate"
 }
 
 echo "=== ops-contract-probe mode=$MODE base=$BASE_URL ==="
