@@ -88,6 +88,18 @@ export function Telemetry() {
   const hrWindowRef = useRef<HeartRateSample[]>([]);
   /** AbortController for active BLE heart-rate engine evaluations (unmount/disconnect). */
   const bleAbortRef = useRef<AbortController | null>(null);
+  /**
+   * Serialized evaluation chain for BLE heart-rate samples.
+   *
+   * The dual client accepts ONE request at a time (`decision_busy` on
+   * overlap). BLE notifications arrive ~1/s and a WASM evaluation is async,
+   * so two readings can overlap. Without this chain the second reading would
+   * hit `decision_busy`, fall back to TS on the STALE window, and then the
+   * first (late) WASM result would overwrite the window — dropping a
+   * clinically relevant reading. Chaining guarantees every sample is
+   * evaluated against the window published by the previous sample, in order.
+   */
+  const hrEvalChainRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     return () => {
@@ -294,43 +306,52 @@ export function Telemetry() {
         if (engineDecision.engine === 'wasm') {
           const client = getDecisionClient('heart-rate');
           if (client) {
-            const snapshotWindow = hrWindowRef.current;
-            void client
-              .evaluate(
-                {
-                  kernel: 'heart-rate',
-                  window: snapshotWindow,
-                  sample,
-                  options: DEFAULT_HR_WINDOW_OPTIONS,
-                },
-                { signal: bleAbort.signal },
-              )
-              .then((outcome) => {
-                if (bleAbort.signal.aborted) return;
-                const hrRes = outcome.result as HeartRateResult;
-                if (isShadowModeEnabled() && outcome.engine === 'wasm') {
-                  const tsShadow = evaluateHeartRateWindow(
-                    snapshotWindow,
-                    sample,
-                    DEFAULT_HR_WINDOW_OPTIONS,
-                  );
-                  reportShadowIfDivergent('heart-rate', hrRes, {
-                    kernel: 'heart-rate',
-                    severity: tsShadow.severity,
-                    window: tsShadow.window,
+            // Serialize: each sample is evaluated against the window the
+            // previous sample published (see hrEvalChainRef).
+            hrEvalChainRef.current = hrEvalChainRef.current
+              .then(() => {
+                if (bleAbort.signal.aborted) return undefined;
+                const snapshotWindow = hrWindowRef.current;
+                return client
+                  .evaluate(
+                    {
+                      kernel: 'heart-rate',
+                      window: snapshotWindow,
+                      sample,
+                      options: DEFAULT_HR_WINDOW_OPTIONS,
+                    },
+                    { signal: bleAbort.signal },
+                  )
+                  .then((outcome) => {
+                    if (bleAbort.signal.aborted) return;
+                    const hrRes = outcome.result as HeartRateResult;
+                    if (isShadowModeEnabled() && outcome.engine === 'wasm') {
+                      const tsShadow = evaluateHeartRateWindow(
+                        snapshotWindow,
+                        sample,
+                        DEFAULT_HR_WINDOW_OPTIONS,
+                      );
+                      reportShadowIfDivergent('heart-rate', hrRes, {
+                        kernel: 'heart-rate',
+                        severity: tsShadow.severity,
+                        window: tsShadow.window,
+                      });
+                    }
+                    publishVerdict(
+                      { severity: hrRes.severity, window: hrRes.window },
+                      outcome.engine,
+                      outcome.fallbackReason ?? engineDecision.reason,
+                      outcome.engineVersion,
+                    );
+                  })
+                  .catch(() => {
+                    if (bleAbort.signal.aborted) return;
+                    const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
+                    publishVerdict(verdict, 'typescript', 'wasm_eval_failed');
                   });
-                }
-                publishVerdict(
-                  { severity: hrRes.severity, window: hrRes.window },
-                  outcome.engine,
-                  outcome.fallbackReason ?? engineDecision.reason,
-                  outcome.engineVersion,
-                );
               })
               .catch(() => {
-                if (bleAbort.signal.aborted) return;
-                const verdict = evaluateHeartRateWindow(hrWindowRef.current, sample);
-                publishVerdict(verdict, 'typescript', 'wasm_eval_failed');
+                // Never let a rejection break the chain for later samples.
               });
             return;
           }

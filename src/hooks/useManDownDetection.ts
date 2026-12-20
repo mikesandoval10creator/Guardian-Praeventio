@@ -89,6 +89,15 @@ export function useManDownDetection(options: ManDownOptions = {}) {
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownRef = useRef<NodeJS.Timeout | null>(null);
   const evidenceAbortRef = useRef<AbortController | null>(null);
+  /**
+   * Guard while an async (WASM) evidence evaluation is in flight.
+   * Kept SEPARATE from `isAlertingRef` on purpose: if the evaluation is
+   * aborted (cancelCountdown / stop / project change) `isAlertingRef` must
+   * never stay stuck true, or the 1s tick would stop detecting man-down
+   * altogether. This flag only prevents the next tick from stacking a second
+   * evaluation while one is still pending.
+   */
+  const evidenceInFlightRef = useRef<boolean>(false);
   // Stores the Firestore mandown_events doc so acknowledgeAlert() can update it
   const mandownEventRef = useRef<{ projectId: string; docId: string } | null>(null);
 
@@ -290,6 +299,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     stopListening();
     evidenceAbortRef.current?.abort();
     evidenceAbortRef.current = null;
+    evidenceInFlightRef.current = false;
     if (timerRef.current) clearInterval(timerRef.current);
     if (countdownRef.current) clearInterval(countdownRef.current);
     stopAlarmLoop();
@@ -306,6 +316,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     stopListening();
     evidenceAbortRef.current?.abort();
     evidenceAbortRef.current = null;
+    evidenceInFlightRef.current = false;
     if (timerRef.current) clearInterval(timerRef.current);
     if (countdownRef.current) clearInterval(countdownRef.current);
     if (alarmIntervalRef.current) clearInterval(alarmIntervalRef.current);
@@ -327,6 +338,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
     setCountdown(MANDOWN_COUNTDOWN_DEFAULT_S);
     evidenceAbortRef.current?.abort();
     evidenceAbortRef.current = null;
+    evidenceInFlightRef.current = false;
     if (countdownRef.current) clearInterval(countdownRef.current);
     // If the countdown was cancelled before reaching 0, no alarm has started yet,
     // but defensively stop any loop just in case.
@@ -558,7 +570,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
         lastBatteryPublishRef.current = now;
         void publishBatteryEvidenceRef.current();
       }
-      if (now - lastMovementTime.current > INACTIVITY_THRESHOLD && !isAlertingRef.current) {
+      if (now - lastMovementTime.current > INACTIVITY_THRESHOLD && !isAlertingRef.current && !evidenceInFlightRef.current) {
         // §16.2.1: publish sustained immobility FIRST so both the bus's own
         // fall+inactivity+ble-off rule and the evaluation below can see it.
         publishSensorEvent({
@@ -624,7 +636,10 @@ export function useManDownDetection(options: ManDownOptions = {}) {
         const engineDecision = decideEngine('man-down');
         const client = engineDecision.engine === 'wasm' ? getDecisionClient('man-down') : undefined;
         if (engineDecision.engine === 'wasm' && client) {
-          isAlertingRef.current = true;
+          // Do NOT mark isAlertingRef here: the countdown has not started yet.
+          // The 1s tick is gated by evidenceInFlightRef while this evaluation
+          // is pending; beginCountdown marks alerting once it actually fires.
+          evidenceInFlightRef.current = true;
           evidenceAbortRef.current?.abort();
           const ac = new AbortController();
           evidenceAbortRef.current = ac;
@@ -643,6 +658,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
               { signal: ac.signal },
             )
             .then((outcome) => {
+              evidenceInFlightRef.current = false;
               if (ac.signal.aborted) return;
               const mdRes = outcome.result as ManDownResult;
               if (isShadowModeEnabled() && outcome.engine === 'wasm') {
@@ -665,6 +681,7 @@ export function useManDownDetection(options: ManDownOptions = {}) {
               );
             })
             .catch((err) => {
+              evidenceInFlightRef.current = false;
               if (ac.signal.aborted) return;
               logger.error('useManDownDetection: wasm evidence evaluation failed, falling back to TS', { err });
               let fallbackEvidence: ManDownEvidence | null = null;
