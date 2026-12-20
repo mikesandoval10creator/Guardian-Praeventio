@@ -1,12 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { ShieldCheck, Award, Star, Clock, FileText, Briefcase, AlertTriangle, FolderOpen, Target, Plus, BadgeCheck } from 'lucide-react';
+import { ShieldCheck, Award, Star, Clock, FileText, Briefcase, AlertTriangle, FolderOpen, Target, Plus, BadgeCheck, WifiOff } from 'lucide-react';
 import { Card, Button } from '../components/shared/Card';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { ClaimForm } from '../components/curriculum/ClaimForm';
 import { ClaimStatus } from '../components/curriculum/ClaimStatus';
-import { auth, db } from '../services/firebase';
+import { db } from '../services/firebase';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import type { CurriculumClaim } from '../services/curriculum/claims';
 import {
@@ -18,6 +18,7 @@ import {
 import { logger } from '../utils/logger';
 import { apiAuthHeader } from '../lib/apiAuth';
 import { humanErrorMessage } from '../lib/humanError';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 
 // ── Round 17 (R5) — wires the Firestore reads documented in Round 16 (R1).
@@ -131,12 +132,14 @@ const SKILL_ICONS: Record<string, typeof ShieldCheck> = {
 export function PortableCurriculum() {
   const { t } = useTranslation();
   const { user } = useFirebase();
+  const isOnline = useOnlineStatus();
 
   // ── Round 14 (R5): worker's verifiable claims (anti-fraud experience). ──
   const [claims, setClaims] = useState<CurriculumClaim[]>([]);
   const [claimsLoading, setClaimsLoading] = useState(false);
   const [claimsError, setClaimsError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const claimsAbortRef = useRef<AbortController | null>(null);
 
   // ── Round 17 (R5): real Firestore reads (cancelled-flag pattern, mirrors
   // UserProfileModal.tsx Round 16). Each source degrades independently:
@@ -259,29 +262,63 @@ export function PortableCurriculum() {
     };
   }, [user?.uid]);
 
-  async function fetchClaims() {
-    if (!auth.currentUser) return;
-    setClaimsLoading(true);
-    setClaimsError(null);
-    try {
-      const authHeader = await auth.currentUser.getIdToken();
-      const res = await fetch('/api/curriculum/claims', {
-        headers: { ...(authHeader ? { 'Authorization': authHeader } : {}) },
-      });
-      if (!res.ok) throw new Error('No se pudieron cargar los claims.');
-      const data = await res.json();
-      setClaims(Array.isArray(data?.claims) ? data.claims : []);
-    } catch (err: any) {
-      setClaimsError(humanErrorMessage(err?.message || 'Error al cargar los claims.'));
-    } finally {
-      setClaimsLoading(false);
-    }
-  }
+  // Audit-P46 (ticket 43aaa66d-73fe-81c1-afb7-c8c2f73b70f6):
+  // Always authenticate via `apiAuthHeader()` (returns `Bearer <token>` or E2E
+  // fixture header — never raw `getIdToken()`, which caused systematic 401s),
+  // skip auto-fetch when offline, and cancel in-flight requests on unmount/uid change.
+  const fetchClaims = useCallback(
+    async (externalSignal?: AbortSignal) => {
+      if (!user?.uid || !isOnline) return;
+      let controller: AbortController | null = null;
+      let signal = externalSignal;
+      if (!signal) {
+        claimsAbortRef.current?.abort();
+        controller = new AbortController();
+        claimsAbortRef.current = controller;
+        signal = controller.signal;
+      }
+      setClaimsLoading(true);
+      setClaimsError(null);
+      try {
+        const authHeader = await apiAuthHeader();
+        if (signal.aborted) return;
+        const res = await fetch('/api/curriculum/claims', {
+          headers: { ...(authHeader ? { Authorization: authHeader } : {}) },
+          signal,
+        });
+        if (signal.aborted) return;
+        if (!res.ok) throw new Error('No se pudieron cargar los claims.');
+        const data = await res.json();
+        if (signal.aborted) return;
+        setClaims(Array.isArray(data?.claims) ? data.claims : []);
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || signal.aborted) return;
+        setClaimsError(humanErrorMessage(err?.message || 'Error al cargar los claims.'));
+      } finally {
+        if (!signal.aborted) {
+          setClaimsLoading(false);
+        }
+        if (controller && claimsAbortRef.current === controller) {
+          claimsAbortRef.current = null;
+        }
+      }
+    },
+    [user?.uid, isOnline],
+  );
 
   useEffect(() => {
-    if (user) fetchClaims();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.uid]);
+    if (!user?.uid || !isOnline) return undefined;
+    claimsAbortRef.current?.abort();
+    const controller = new AbortController();
+    claimsAbortRef.current = controller;
+    void fetchClaims(controller.signal);
+    return () => {
+      controller.abort();
+      if (claimsAbortRef.current === controller) {
+        claimsAbortRef.current = null;
+      }
+    };
+  }, [user?.uid, isOnline, fetchClaims]);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8">
@@ -528,32 +565,46 @@ export function PortableCurriculum() {
             </h2>
           </div>
           {!showForm && (
-            <Button onClick={() => setShowForm(true)} className="gap-2">
+            <Button onClick={() => setShowForm(true)} disabled={!isOnline} className="gap-2">
               <Plus className="w-4 h-4" />
               Crear nuevo claim
             </Button>
           )}
         </div>
 
+        {!isOnline && (
+          <Card
+            data-testid="curriculum-offline-notice"
+            className="p-4 text-xs text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/30 flex items-center gap-2"
+          >
+            <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>
+              {t('common.offline', 'Sin conexión')}: los claims verificados se cargarán al recuperar señal.
+            </span>
+          </Card>
+        )}
+
         {showForm && (
           <ClaimForm
             onCreated={() => {
               setShowForm(false);
-              fetchClaims();
+              void fetchClaims();
             }}
             onCancel={() => setShowForm(false)}
           />
         )}
 
         {claimsLoading && (
-          <Card className="p-6 text-center text-xs text-zinc-500">Cargando claims...</Card>
+          <Card className="p-6 text-center text-xs text-zinc-500">
+            {t('common.loading', 'Cargando…')}
+          </Card>
         )}
         {claimsError && (
           <Card className="p-4 text-xs text-rose-500 bg-rose-500/5 border-rose-500/20">
             {humanErrorMessage(claimsError)}
           </Card>
         )}
-        {!claimsLoading && claims.length === 0 && !claimsError && !showForm && (
+        {!claimsLoading && isOnline && claims.length === 0 && !claimsError && !showForm && (
           <Card className="p-6 text-center text-xs text-zinc-500 space-y-2">
             <p>Todavía no creaste ningún claim verificable.</p>
             <p className="text-[10px] text-zinc-400">
