@@ -6,6 +6,21 @@
 # the SPA from Express; this image lets us deploy the frontend independently
 # behind a CDN if desired.
 
+# ── Stage 0: reproducible Rust/WASM build (force-graph-layout) ────────────────
+FROM rust:1.99.1-alpine AS wasm-builder
+WORKDIR /app
+
+RUN apk add --no-cache nodejs \
+ && rustup target add wasm32-unknown-unknown --toolchain 1.99.1
+
+COPY wasm/force-graph-layout ./wasm/force-graph-layout
+COPY scripts/build-force-graph-wasm.mjs ./scripts/build-force-graph-wasm.mjs
+
+RUN cargo fetch --locked --manifest-path wasm/force-graph-layout/Cargo.toml \
+ && node scripts/build-force-graph-wasm.mjs \
+ && sha256sum wasm/force-graph-layout/dist/force-graph-layout-*.wasm | sed -E 's/^([a-f0-9]{64}).*/\1/' | tr -d ' \n' > /tmp/layout.sha256 \
+ && test -f "wasm/force-graph-layout/dist/force-graph-layout-$(cat /tmp/layout.sha256).wasm"
+
 # ── Stage 1: build the Vite bundle ───────────────────────────────────────────
 FROM node:24.22.1-alpine AS build
 WORKDIR /app
@@ -18,13 +33,17 @@ COPY scripts/patch-artillery.mjs scripts/patch-stryker-vitest5.cjs ./scripts/
 RUN npm ci --legacy-peer-deps
 
 COPY . .
+COPY --from=wasm-builder /app/wasm/force-graph-layout/dist ./wasm/force-graph-layout/dist
+COPY --from=wasm-builder /tmp/layout.sha256 /tmp/layout.sha256
 
 ARG ANDROID_CERT_SHA256
 ARG REQUIRE_ANDROID_CERT=1
 ENV ANDROID_CERT_SHA256=${ANDROID_CERT_SHA256} \
     REQUIRE_ANDROID_CERT=${REQUIRE_ANDROID_CERT}
 
+RUN printf 'VITE_GRAPH_LAYOUT_WASM_SHA256=%s\n' "$(tr -d ' \n' < /tmp/layout.sha256)" > .env.production.local
 RUN npm run build
+RUN rm -f .env.production.local /tmp/layout.sha256
 
 # ── Stage 2: nginx runtime ───────────────────────────────────────────────────
 FROM nginx:alpine AS runtime
