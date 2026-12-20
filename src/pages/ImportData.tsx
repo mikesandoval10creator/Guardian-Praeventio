@@ -9,10 +9,9 @@
 // SafetyCoach.tsx). El archivo viaja como base64 dentro del JSON body
 // para mantener `Idempotency-Key` y el body-parser ya configurado.
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useProject } from '../contexts/ProjectContext';
-import { auth } from '../services/firebase';
 import { humanErrorMessage } from '../lib/humanError';
 
 
@@ -57,6 +56,13 @@ const KIND_OPTIONS: ImportKind[] = [
   'risks',
 ];
 
+function createBatchIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `import-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 async function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -85,14 +91,27 @@ export function ImportData() {
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [commitResult, setCommitResult] = useState<CommitResult | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Stable per-batch Idempotency-Key reused across retries of the same commit.
+  const commitIdempotencyKeyRef = useRef<string | null>(null);
+  const prevProjectIdRef = useRef<string | undefined>(selectedProject?.id);
 
-  const reset = () => {
+  const reset = useCallback(() => {
     setStep('upload');
     setFile(null);
     setSummary(null);
     setCommitResult(null);
     setError(null);
-  };
+    commitIdempotencyKeyRef.current = null;
+  }, []);
+
+  // Audit-P31: reset wizard state whenever selectedProject changes so a summary
+  // validated against project A can never be committed into project B.
+  useEffect(() => {
+    if (prevProjectIdRef.current !== selectedProject?.id) {
+      prevProjectIdRef.current = selectedProject?.id;
+      reset();
+    }
+  }, [selectedProject?.id, reset]);
 
   const onPickFile = (f: File | null) => {
     setError(null);
@@ -127,10 +146,12 @@ export function ImportData() {
       // §2.20 (2026-05-23) — apiAuthHeader unified.
       const { apiAuthHeader } = await import('../lib/apiAuth');
       const authHeader = await apiAuthHeader();
+      const validateKey = createBatchIdempotencyKey();
       const res = await fetch('/api/import/excel', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': validateKey,
           ...(authHeader ? { Authorization: authHeader } : {}),
         },
         body: JSON.stringify({
@@ -147,6 +168,8 @@ export function ImportData() {
         throw new Error(data.message ?? data.error ?? `HTTP ${res.status}`);
       }
       const data = (await res.json()) as ImportSummary;
+      // Mint a fresh per-batch Idempotency-Key for this validated batch.
+      commitIdempotencyKeyRef.current = createBatchIdempotencyKey();
       setSummary(data);
       setStep('review');
     } catch (err) {
@@ -171,10 +194,14 @@ export function ImportData() {
       // §2.20 (2026-05-23) — apiAuthHeader unified.
       const { apiAuthHeader } = await import('../lib/apiAuth');
       const authHeader = await apiAuthHeader();
+      if (!commitIdempotencyKeyRef.current) {
+        commitIdempotencyKeyRef.current = createBatchIdempotencyKey();
+      }
       const res = await fetch('/api/import/commit', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': commitIdempotencyKeyRef.current,
           ...(authHeader ? { Authorization: authHeader } : {}),
         },
         body: JSON.stringify({
@@ -188,6 +215,7 @@ export function ImportData() {
         throw new Error(data.message ?? data.error ?? `HTTP ${res.status}`);
       }
       const data = (await res.json()) as CommitResult;
+      commitIdempotencyKeyRef.current = null;
       setCommitResult(data);
       setStep('done');
     } catch (err) {
@@ -289,6 +317,7 @@ export function ImportData() {
             <input
               ref={inputRef}
               type="file"
+              data-testid="import-file-input"
               accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               className="hidden"
               onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
