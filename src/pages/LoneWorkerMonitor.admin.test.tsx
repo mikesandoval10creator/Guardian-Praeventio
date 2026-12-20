@@ -48,6 +48,7 @@ const mockUser: { uid: string } = { uid: 'worker-1' };
 const mockProject: { id: string; name: string } = { id: 'proj-1', name: 'Faena Norte' };
 vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: mockUser }) }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mockProject }) }));
+vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => true }));
 
 // Keep the per-session card a stub — this test is about the admin panel, which
 // is rendered for real (NOT mocked).
@@ -82,9 +83,11 @@ vi.mock('../services/loneWorker/loneWorkerStore', () => ({
 }));
 
 const startLoneWorkerSessionApi = vi.fn(async (..._a: unknown[]) => ({ session: liveSessions[0] }));
+const endLoneWorkerSession = vi.fn(async (..._a: unknown[]) => ({ session: { ...liveSessions[0], status: 'ended' as const } }));
 const fetchLoneWorkerAdminOverview = vi.fn((..._a: unknown[]) => Promise.resolve({ overview: [] as AdminOverviewEntry[] }));
 vi.mock('../hooks/useLoneWorker', () => ({
   startLoneWorkerSessionApi: (...a: unknown[]) => startLoneWorkerSessionApi(...a),
+  endLoneWorkerSession: (...a: unknown[]) => endLoneWorkerSession(...a),
   fetchLoneWorkerAdminOverview: (...a: unknown[]) => fetchLoneWorkerAdminOverview(...a),
 }));
 

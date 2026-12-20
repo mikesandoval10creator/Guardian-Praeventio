@@ -1,14 +1,7 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — LoneWorkerMonitor START-session audit test (block #4).
-//
-// The supervisor monitor page (routed at /lone-worker) is the SECOND reachable
-// lone-worker start path. Like the worker page, starting a session must go
-// through the AUDITED server route (which stamps workerUid from the token +
-// mints the id server-side + writes audit_logs) — not a client-side build with
-// a Math.random() id and a direct Firestore write. This pins that: the start
-// goes through startLoneWorkerSessionApi FIRST, then persists the returned
-// canonical session; a route failure blocks before any persist.
+// Praeventio Guard — LoneWorkerMonitor START-session & END-session (ADR 0026)
+// audit tests (block #4 + Audit-P37 ticket 439aa66d-73fe-8170-9cb2-f9d2a4fee4cd).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
@@ -41,8 +34,10 @@ vi.mock('react-i18next', () => ({
 
 let mockUser: { uid: string } | null = { uid: 'worker-1' };
 let mockProject: { id: string; name: string } | null = { id: 'proj-1', name: 'Faena Norte' };
+let mockOnline = true;
 vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: mockUser }) }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mockProject }) }));
+vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => mockOnline }));
 
 vi.mock('../components/loneWorker/LoneWorkerCard', () => ({
   LoneWorkerCard: () => <div data-testid="lwCard" />,
@@ -71,9 +66,11 @@ vi.mock('../services/loneWorker/loneWorkerStore', () => ({
 }));
 
 const startLoneWorkerSessionApi = vi.fn();
+const endLoneWorkerSession = vi.fn();
 const fetchLoneWorkerAdminOverview = vi.fn(async (..._a: unknown[]) => ({ overview: [] }));
 vi.mock('../hooks/useLoneWorker', () => ({
   startLoneWorkerSessionApi: (...a: unknown[]) => startLoneWorkerSessionApi(...a),
+  endLoneWorkerSession: (...a: unknown[]) => endLoneWorkerSession(...a),
   fetchLoneWorkerAdminOverview: (...a: unknown[]) => fetchLoneWorkerAdminOverview(...a),
 }));
 
@@ -97,7 +94,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockUser = { uid: 'worker-1' };
   mockProject = { id: 'proj-1', name: 'Faena Norte' };
+  mockOnline = true;
   startLoneWorkerSessionApi.mockResolvedValue({ session: session() });
+  endLoneWorkerSession.mockResolvedValue({
+    session: session({ id: 'lws_ended_999999', status: 'ended', endedAt: '2026-06-14T12:00:00Z' }),
+  });
   fetchLoneWorkerAdminOverview.mockResolvedValue({ overview: [] });
   saveLoneWorkerSession.mockResolvedValue(undefined);
   initialSessions = [];
@@ -169,5 +170,75 @@ describe('<LoneWorkerMonitor /> start-session audit', () => {
     await waitFor(() => expect(startLoneWorkerSessionApi).toHaveBeenCalled());
     // The audited gate failed → nothing is written to Firestore.
     expect(saveLoneWorkerSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('<LoneWorkerMonitor /> — Audit-P37 server end-session (ADR 0026) & offline guard', () => {
+  it('calls endLoneWorkerSession(projectId, { sessionId }, idempotencyKey) instead of patchLoneWorkerSession and shows returned short id', async () => {
+    initialSessions = [
+      session({ id: 'lws_active_123456', workerUid: 'worker-1', startedAt: new Date().toISOString() }),
+    ];
+    endLoneWorkerSession.mockResolvedValueOnce({
+      session: session({
+        id: 'lws_ended_abcdef99',
+        workerUid: 'worker-1',
+        status: 'ended',
+        endedAt: new Date().toISOString(),
+      }),
+    });
+
+    render(<LoneWorkerMonitor />);
+
+    const endBtn = await screen.findByRole('button', { name: /Finalizar/i });
+    fireEvent.click(endBtn);
+
+    await waitFor(() => expect(endLoneWorkerSession).toHaveBeenCalledTimes(1));
+    const [pid, payload, idk] = endLoneWorkerSession.mock.calls[0];
+    expect(pid).toBe('proj-1');
+    expect(payload).toEqual({ sessionId: 'lws_active_123456' });
+    expect(typeof idk).toBe('string');
+    expect((idk as string).startsWith('lw-end-lws_active_123456-')).toBe(true);
+
+    // Client-side Firestore patch MUST NOT be called for ending a session.
+    expect(patchLoneWorkerSession).not.toHaveBeenCalled();
+
+    // Feedback shows the short id returned by the server (`ended.id.slice(0, 12)`).
+    expect(await screen.findByTestId('lone-worker-feedback')).toHaveTextContent('lws_ended_ab');
+  });
+
+  it('shows humanized feedback (without raw forbidden_role) and keeps the session list visible on server rejection', async () => {
+    initialSessions = [
+      session({ id: 'lws_active_777', workerUid: 'worker-1', startedAt: new Date().toISOString() }),
+    ];
+    endLoneWorkerSession.mockRejectedValueOnce(new Error('forbidden_role'));
+
+    render(<LoneWorkerMonitor />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Finalizar/i }));
+
+    const fb = await screen.findByTestId('lone-worker-feedback');
+    expect(fb.textContent).not.toContain('forbidden_role');
+    expect(fb.textContent?.trim().length).toBeGreaterThan(0);
+    expect(screen.getByTestId('lwCard')).toBeInTheDocument();
+  });
+
+  it('renders offline notice, disables action buttons, and makes 0 endLoneWorkerSession calls when offline', async () => {
+    mockOnline = false;
+    initialSessions = [
+      session({ id: 'lws_offline_1', workerUid: 'worker-1', startedAt: new Date().toISOString() }),
+    ];
+
+    render(<LoneWorkerMonitor />);
+
+    expect(screen.getByTestId('lone-worker-offline-notice')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Iniciar sesión$/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Check-in OK/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Pedir ayuda/i })).toBeDisabled();
+    const endBtn = screen.getByRole('button', { name: /Finalizar/i });
+    expect(endBtn).toBeDisabled();
+
+    fireEvent.click(endBtn);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(endLoneWorkerSession).not.toHaveBeenCalled();
   });
 });
