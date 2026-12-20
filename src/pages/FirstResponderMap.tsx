@@ -7,12 +7,13 @@
 //   • fetches the REAL responder feed (brigade roster + last-known position
 //     pings, audited server-side) → live coverage gaps, always.
 //   • lets a supervisor pick an incident kind and builds a dispatch plan from
-//     the REAL responders at the site location (preparedness + live response).
-//   • dispatch actions are REAL: notifying/promoting a responder posts an
-//     audited note to the project emergency channel (emergency_chat, ruled
-//     member-writable in #807); "call mutual" dials SAMU (131). No stubs.
+//     the REAL responders at the site location (requires real project coords;
+//     never fabricates Santiago coordinates).
+//   • dispatch actions persist an audited note to the project emergency channel
+//     (`emergency_chat`), surface errors in rose with `role="alert"`, and dial
+//     country-aware medical emergency numbers (never hardcoded `tel:131`).
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HeartPulse, Loader2, RefreshCw, Radio } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
@@ -30,6 +31,11 @@ import type {
   DispatchCandidate,
   IncidentKind,
 } from '../services/firstResponderMap/firstResponderMap';
+import {
+  getEmergencyNumbersByCoords,
+  getEmergencyNumbersByRegion,
+  toTelUri,
+} from '../services/emergency/emergencyNumbers';
 import { humanErrorMessage } from '../lib/humanError';
 
 
@@ -45,6 +51,24 @@ const INCIDENT_KINDS: { value: IncidentKind; label: string }[] = [
   { value: 'mass_casualty', label: 'Múltiples víctimas' },
 ];
 
+/**
+ * Resolve the medical emergency `tel:` URI from project coordinates or country
+ * code, falling back to the international universal number (`112`) when neither
+ * is configured — never hardcoding Chilean `tel:131`.
+ */
+export function resolveMedicalEmergencyTelUri(opts: {
+  coords: { lat: number; lng: number } | null;
+  regionCode?: string;
+}): string {
+  if (opts.coords) {
+    return toTelUri(getEmergencyNumbersByCoords(opts.coords).medical);
+  }
+  if (typeof opts.regionCode === 'string' && opts.regionCode.trim().length > 0) {
+    return toTelUri(getEmergencyNumbersByRegion(opts.regionCode).medical);
+  }
+  return toTelUri('112');
+}
+
 export function FirstResponderMap() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
@@ -59,31 +83,56 @@ export function FirstResponderMap() {
   const [plan, setPlan] = useState<DispatchPlan | null>(null);
   const [building, setBuilding] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [noticeError, setNoticeError] = useState<string | null>(null);
 
   const projectId = selectedProject?.id ?? null;
-  const lat = selectedProject?.coordinates?.lat ?? -33.4489;
-  const lng = selectedProject?.coordinates?.lng ?? -70.6693;
+  const activeProjectIdRef = useRef<string | null>(projectId);
+
+  const hasCoords =
+    typeof selectedProject?.coordinates?.lat === 'number' &&
+    Number.isFinite(selectedProject.coordinates.lat) &&
+    typeof selectedProject?.coordinates?.lng === 'number' &&
+    Number.isFinite(selectedProject.coordinates.lng);
+  const lat = hasCoords ? selectedProject!.coordinates!.lat : null;
+  const lng = hasCoords ? selectedProject!.coordinates!.lng : null;
 
   const loadFeed = useCallback(async () => {
     if (!projectId) return;
+    const requestedPid = projectId;
     setLoadingFeed(true);
     setFeedError(null);
     try {
-      const res = await fetchFirstResponderFeed(projectId);
+      const res = await fetchFirstResponderFeed(requestedPid);
+      if (activeProjectIdRef.current !== requestedPid) return;
       setResponders(res.responders);
       setCoverageGaps(res.coverageGaps);
     } catch (err) {
+      if (activeProjectIdRef.current !== requestedPid) return;
       setFeedError(humanErrorMessage((err as Error).message || 'feed_error'));
       setResponders([]);
       setCoverageGaps([]);
     } finally {
-      setLoadingFeed(false);
+      if (activeProjectIdRef.current === requestedPid) {
+        setLoadingFeed(false);
+      }
     }
   }, [projectId]);
 
+  // Audit-P26: clear project-scoped dispatch plan, notices, feed errors, and
+  // responders whenever selectedProject changes so state from faena A never
+  // leaks into faena B.
   useEffect(() => {
-    void loadFeed();
-  }, [loadFeed]);
+    activeProjectIdRef.current = projectId;
+    setPlan(null);
+    setNotice(null);
+    setNoticeError(null);
+    setFeedError(null);
+    setResponders([]);
+    setCoverageGaps([]);
+    if (projectId) {
+      void loadFeed();
+    }
+  }, [projectId, loadFeed]);
 
   const responderNameByUid = useMemo(
     () => Object.fromEntries(responders.map((r) => [r.uid, r.name])),
@@ -91,19 +140,26 @@ export function FirstResponderMap() {
   );
 
   const buildPlan = useCallback(async () => {
-    if (!projectId) return;
+    if (!projectId || lat === null || lng === null) return;
     setBuilding(true);
     setNotice(null);
+    setNoticeError(null);
     try {
       const res = await buildFirstResponderDispatchPlan(projectId, {
         responders,
         incident: { kind: incidentKind, location: { lat, lng } },
       });
+      if (activeProjectIdRef.current !== projectId) return;
       setPlan(res.plan);
     } catch (err) {
-      setNotice(humanErrorMessage(`No se pudo construir el plan de despacho: ${(err as Error).message}`));
+      if (activeProjectIdRef.current !== projectId) return;
+      setNoticeError(
+        humanErrorMessage(`No se pudo construir el plan de despacho: ${(err as Error).message}`),
+      );
     } finally {
-      setBuilding(false);
+      if (activeProjectIdRef.current === projectId) {
+        setBuilding(false);
+      }
     }
   }, [projectId, responders, incidentKind, lat, lng]);
 
@@ -113,6 +169,8 @@ export function FirstResponderMap() {
   const postDispatch = useCallback(
     async (text: string) => {
       if (!projectId) return;
+      setNotice(null);
+      setNoticeError(null);
       try {
         await addDoc(collection(db, `projects/${projectId}/emergency_chat`), {
           text,
@@ -123,7 +181,9 @@ export function FirstResponderMap() {
         });
         setNotice(text);
       } catch (err) {
-        setNotice(humanErrorMessage(`No se pudo registrar el despacho: ${(err as Error).message}`));
+        setNoticeError(
+          humanErrorMessage(`No se pudo registrar el despacho: ${(err as Error).message}`),
+        );
       }
     },
     [projectId, user],
@@ -141,9 +201,15 @@ export function FirstResponderMap() {
   );
 
   const callMutual = useCallback(() => {
-    // Real external action: dial SAMU (131) when no eligible on-site responder.
-    if (typeof window !== 'undefined') window.location.href = 'tel:131';
-  }, []);
+    // Geo/region-aware emergency medical dial (never hardcoded tel:131).
+    const telUri = resolveMedicalEmergencyTelUri({
+      coords: lat !== null && lng !== null ? { lat, lng } : null,
+      regionCode: selectedProject?.country,
+    });
+    if (typeof window !== 'undefined') {
+      window.location.href = telUri;
+    }
+  }, [lat, lng, selectedProject?.country]);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-5xl mx-auto space-y-6">
@@ -185,7 +251,8 @@ export function FirstResponderMap() {
             <button
               type="button"
               onClick={() => void buildPlan()}
-              disabled={building || loadingFeed}
+              disabled={building || loadingFeed || !hasCoords}
+              title={!hasCoords ? 'Configura las coordenadas del proyecto para calcular el plan de despacho' : undefined}
               data-testid="build-dispatch-plan"
               className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase rounded-xl flex items-center justify-center gap-2 disabled:opacity-40 transition-colors min-h-[40px]"
             >
@@ -203,6 +270,16 @@ export function FirstResponderMap() {
             </button>
           </div>
 
+          {!hasCoords && (
+            <p
+              role="status"
+              data-testid="first-responder-no-coords"
+              className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2"
+            >
+              Este proyecto no tiene coordenadas configuradas. Configura la ubicación de la faena para construir un plan de despacho real.
+            </p>
+          )}
+
           {feedError && (
             <p className="text-xs text-rose-600 dark:text-rose-400" data-testid="first-responder-feed-error">
               {t('firstResponder.feedError', 'No se pudo cargar la cobertura')}: {humanErrorMessage(feedError)}
@@ -215,6 +292,16 @@ export function FirstResponderMap() {
               data-testid="first-responder-notice"
             >
               {notice}
+            </p>
+          )}
+
+          {noticeError && (
+            <p
+              role="alert"
+              className="text-xs text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2"
+              data-testid="first-responder-notice-error"
+            >
+              {noticeError}
             </p>
           )}
 
