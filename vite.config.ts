@@ -85,23 +85,50 @@ function fcmSwConfigInjector(env: Record<string, string>): Plugin {
   };
 }
 
-function forceGraphAsset(digest: string | undefined): Plugin {
+function wasmAssetPlugin(config: {
+  name: string;
+  digest: string | undefined;
+  distDir: string;
+  prefix: string;
+  envName: string;
+}): Plugin {
   return {
-    name: 'force-graph-wasm-asset',
+    name: config.name,
     apply: 'build',
     buildStart() {
+      const digest = config.digest;
       if (!digest) return;
       if (digest.length !== 64 || !/^[a-f0-9]+$/.test(digest)) {
-        throw new Error('VITE_GRAPH_LAYOUT_WASM_SHA256 must be a lowercase SHA-256');
+        throw new Error(`${config.envName} must be a lowercase SHA-256`);
       }
-      const name = `force-graph-layout-${digest}.wasm`;
-      const bytes = readFileSync(path.resolve('wasm/force-graph-layout/dist', name));
+      const name = `${config.prefix}-${digest}.wasm`;
+      const bytes = readFileSync(path.resolve(config.distDir, name));
       if (createHash('sha256').update(bytes).digest('hex') !== digest) {
-        throw new Error('Force graph WASM does not match its configured SHA-256');
+        throw new Error(`${config.prefix} WASM does not match its configured SHA-256`);
       }
       this.emitFile({ type: 'asset', fileName: `assets/${name}`, source: bytes });
     },
   };
+}
+
+function forceGraphAsset(digest: string | undefined): Plugin {
+  return wasmAssetPlugin({
+    name: 'force-graph-wasm-asset',
+    digest,
+    distDir: 'wasm/force-graph-layout/dist',
+    prefix: 'force-graph-layout',
+    envName: 'VITE_GRAPH_LAYOUT_WASM_SHA256',
+  });
+}
+
+function decisionCoreAsset(digest: string | undefined): Plugin {
+  return wasmAssetPlugin({
+    name: 'decision-core-wasm-asset',
+    digest,
+    distDir: 'wasm/decision-core/dist',
+    prefix: 'decision-core',
+    envName: 'VITE_DECISION_WASM_SHA256',
+  });
 }
 
 export default defineConfig(({mode}) => {
@@ -112,6 +139,7 @@ export default defineConfig(({mode}) => {
       tailwindcss(),
       cspNoncePlaceholder(),
       forceGraphAsset(env.VITE_GRAPH_LAYOUT_WASM_SHA256),
+      decisionCoreAsset(env.VITE_DECISION_WASM_SHA256),
       fcmSwConfigInjector(env),
       viteCompression({
         algorithm: 'brotliCompress',
