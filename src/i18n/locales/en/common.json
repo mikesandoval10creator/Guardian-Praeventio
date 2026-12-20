@@ -3138,6 +3138,7 @@
     "title": "Lone worker",
     "subtitle": "Control of workers operating in remote or isolated zones. Mandatory periodic check-in; without response, escalation is automatic (supervisor → brigade → emergency services).",
     "cta_start": "Start session",
+    "offline_notice": "Offline. Session actions require a connection to the server.",
     "empty": {
       "select_project": "Select a project to start lone-worker sessions."
     },

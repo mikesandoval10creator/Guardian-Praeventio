@@ -23,17 +23,18 @@ import {
   Siren,
   CheckCircle2,
   Square,
+  WifiOff,
 } from 'lucide-react';
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { LoneWorkerCard } from '../components/loneWorker/LoneWorkerCard';
 import { LoneWorkerAdminPanel } from '../components/loneWorker/LoneWorkerAdminPanel';
 import {
   deriveLoneWorkerStatus,
   decideEscalation,
   recordCheckIn,
-  endSession,
   type LoneWorkerSession,
 } from '../services/loneWorker/loneWorkerService';
 import {
@@ -41,7 +42,11 @@ import {
   patchLoneWorkerSession,
   subscribeActiveLoneWorkerSessions,
 } from '../services/loneWorker/loneWorkerStore';
-import { startLoneWorkerSessionApi } from '../hooks/useLoneWorker';
+import {
+  startLoneWorkerSessionApi,
+  endLoneWorkerSession,
+} from '../hooks/useLoneWorker';
+import { humanErrorMessage } from '../lib/humanError';
 import { logger } from '../utils/logger';
 
 const INTERVAL_PRESETS = [15, 30, 60, 120];
@@ -51,6 +56,7 @@ export function LoneWorkerMonitor() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const isOnline = useOnlineStatus();
 
   const projectId = selectedProject?.id ?? null;
   const [snapshot, setSnapshot] = useState<{
@@ -143,6 +149,7 @@ export function LoneWorkerMonitor() {
   }, []);
 
   const handleStartSession = useCallback(async () => {
+    if (!isOnline) return;
     if (!user || !selectedProject) {
       setFeedback('Necesitás un proyecto activo y estar autenticado.');
       return;
@@ -173,11 +180,11 @@ export function LoneWorkerMonitor() {
     } finally {
       setSubmitting(false);
     }
-  }, [user, selectedProject, intervalMin, requestLocation]);
+  }, [isOnline, user, selectedProject, intervalMin, requestLocation]);
 
   const handleCheckIn = useCallback(
     async (session: LoneWorkerSession, status: 'ok' | 'help' = 'ok') => {
-      if (!selectedProject) return;
+      if (!selectedProject || !isOnline) return;
       try {
         const loc = await requestLocation();
         const updated = recordCheckIn(session, {
@@ -201,31 +208,41 @@ export function LoneWorkerMonitor() {
         setFeedback(msg);
       }
     },
-    [selectedProject, requestLocation, t],
+    [selectedProject, isOnline, requestLocation, t],
   );
 
+  // Audit-P37 (ADR 0026): close lone-worker sessions through the authoritative
+  // server endpoint (`POST /api/sprint-k/:pid/lone-worker/end-session`) so the
+  // server atomically stamps `endedAt`/`endedBy`, revokes ManDown/LoneWorker
+  // native capabilities, and writes `audit_logs`. Local state is NOT mutated
+  // manually — `subscribeActiveLoneWorkerSessions` reflects the server write.
   const handleEndSession = useCallback(
     async (session: LoneWorkerSession) => {
-      if (!selectedProject) return;
+      if (!selectedProject || !isOnline) return;
       try {
-        const ended = endSession(session);
-        await patchLoneWorkerSession(selectedProject.id, session.id, {
-          endedAt: ended.endedAt,
-          status: ended.status,
-        });
+        const suffix =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : String(Date.now());
+        const idk = `lw-end-${session.id}-${suffix}`;
+        const { session: ended } = await endLoneWorkerSession(
+          selectedProject.id,
+          { sessionId: session.id },
+          idk,
+        );
         setFeedback(
           t('lone_worker_page.feedback.session_ended', {
             defaultValue: 'Sesión {{id}} finalizada.',
-            id: session.id.slice(0, 12),
+            id: ended.id.slice(0, 12),
           }),
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.warn('endSession failed', { err: msg });
-        setFeedback(msg);
+        setFeedback(humanErrorMessage(err));
       }
     },
-    [selectedProject, t],
+    [selectedProject, isOnline, t],
   );
 
   return (
@@ -246,13 +263,29 @@ export function LoneWorkerMonitor() {
           <button
             type="button"
             onClick={() => setShowForm((v) => !v)}
-            disabled={!selectedProject || !user || loading || subscriptionFailed}
+            disabled={!selectedProject || !user || loading || subscriptionFailed || !isOnline}
             className="rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white px-3 py-2 text-xs font-black uppercase tracking-widest flex items-center gap-2"
           >
             <Plus className="w-4 h-4" />
             {t('lone_worker_page.cta_start', 'Iniciar sesión')}
           </button>
         </header>
+
+        {!isOnline && (
+          <div
+            role="status"
+            data-testid="lone-worker-offline-notice"
+            className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2"
+          >
+            <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>
+              {t(
+                'lone_worker_page.offline_notice',
+                'Sin conexión. Las acciones de sesión requieren conexión con el servidor.',
+              )}
+            </span>
+          </div>
+        )}
 
         {!selectedProject ? (
           <div className="rounded-2xl border border-default-token bg-white dark:bg-zinc-900/60 p-6 text-center text-sm text-muted-token">
@@ -272,7 +305,10 @@ export function LoneWorkerMonitor() {
         ) : (
           <>
             {feedback && (
-              <div className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <div
+                data-testid="lone-worker-feedback"
+                className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2"
+              >
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{feedback}</span>
               </div>
@@ -321,7 +357,7 @@ export function LoneWorkerMonitor() {
                   <button
                     type="button"
                     onClick={handleStartSession}
-                    disabled={submitting}
+                    disabled={submitting || !isOnline}
                     className="px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-widest bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white flex items-center gap-2"
                   >
                     {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserCheck className="w-3.5 h-3.5" />}
@@ -381,24 +417,27 @@ export function LoneWorkerMonitor() {
                           <>
                             <button
                               type="button"
+                              disabled={!isOnline}
                               onClick={() => handleCheckIn(session, 'ok')}
-                              className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5"
+                              className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white flex items-center gap-1.5"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               {t('lone_worker_page.action.checkin_ok', 'Check-in OK')}
                             </button>
                             <button
                               type="button"
+                              disabled={!isOnline}
                               onClick={() => handleCheckIn(session, 'help')}
-                              className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest bg-rose-600 hover:bg-rose-500 text-white flex items-center gap-1.5"
+                              className="px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white flex items-center gap-1.5"
                             >
                               <Siren className="w-3.5 h-3.5" />
                               {t('lone_worker_page.action.help', 'Pedir ayuda')}
                             </button>
                             <button
                               type="button"
+                              disabled={!isOnline}
                               onClick={() => handleEndSession(session)}
-                              className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-400 dark:hover:bg-zinc-600 flex items-center gap-1.5"
+                              className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-400 dark:hover:bg-zinc-600 disabled:opacity-50 flex items-center gap-1.5"
                             >
                               <Square className="w-3.5 h-3.5" />
                               {t('lone_worker_page.action.end', 'Finalizar')}
@@ -409,8 +448,9 @@ export function LoneWorkerMonitor() {
                         {user?.uid !== session.workerUid && status !== 'ended' && (
                           <button
                             type="button"
+                            disabled={!isOnline}
                             onClick={() => handleEndSession(session)}
-                            className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-400 dark:hover:bg-zinc-600"
+                            className="px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-widest bg-zinc-300 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-400 dark:hover:bg-zinc-600 disabled:opacity-50"
                           >
                             {t('lone_worker_page.action.close_supervisor', 'Cerrar (supervisor)')}
                           </button>

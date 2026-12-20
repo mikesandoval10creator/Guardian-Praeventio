@@ -3138,6 +3138,7 @@
     "title": "Trabajo solitario",
     "subtitle": "Control de trabajadores operando en zonas remotas o aisladas. Check-in periódico obligatorio; sin respuesta se escala automáticamente (supervisor → brigada → servicios de emergencia).",
     "cta_start": "Iniciar sesión",
+    "offline_notice": "Sin conexión. Las acciones de sesión requieren conexión con el servidor.",
     "empty": {
       "select_project": "Selecciona un proyecto para iniciar sesiones de trabajo solitario."
     },
