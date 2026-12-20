@@ -19,7 +19,7 @@
 // Rx-tórax due-date calendar requires generating a LegalObligation from the
 // assessment (a write flow, not a small read). Left out of this PR by design.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Wind,
@@ -30,8 +30,11 @@ import {
   AlertTriangle,
   Stethoscope,
   CalendarClock,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { PlanesiInput, PlanesiResult, SilicaType } from '../services/protocols/planesi';
 import {
   evaluatePlanesiRemote,
@@ -67,12 +70,14 @@ function formatNumber(n: number, decimals = 1): string {
 export function PlanesiEvaluation() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const isOnline = useOnlineStatus();
 
   const [taskName, setTaskName] = useState('');
   const [workerId, setWorkerId] = useState('');
   const [concentration, setConcentration] = useState('0,05');
   const [hoursPerDay, setHoursPerDay] = useState('8');
   const [weeklyHours, setWeeklyHours] = useState('');
+  const [pressureMmHg, setPressureMmHg] = useState('');
   const [silicaType, setSilicaType] = useState<SilicaType>('cuarzo');
   const [criticalTask, setCriticalTask] = useState(false);
 
@@ -84,25 +89,58 @@ export function PlanesiEvaluation() {
 
   const [history, setHistory] = useState<ProtocolAssessment[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const projectId = selectedProject?.id ?? null;
+  const activeProjectIdRef = useRef<string | null>(projectId);
+  const prevProjectIdRef = useRef<string | null>(projectId);
 
   const refreshHistory = useCallback(async () => {
-    if (!projectId) return;
+    if (!projectId || !isOnline) return;
+    const requestedPid = projectId;
     setHistoryLoading(true);
+    setHistoryError(null);
     try {
-      const { assessments } = await listProtocolAssessments(projectId, 'PLANESI');
+      const { assessments } = await listProtocolAssessments(requestedPid, 'PLANESI');
+      if (activeProjectIdRef.current !== requestedPid) return;
       setHistory(assessments);
-    } catch {
-      setHistory([]);
+    } catch (err) {
+      if (activeProjectIdRef.current !== requestedPid) return;
+      // Do NOT clear existing history into a misleading empty state on error.
+      setHistoryError(humanErrorMessage(err));
     } finally {
-      setHistoryLoading(false);
+      if (activeProjectIdRef.current === requestedPid) {
+        setHistoryLoading(false);
+      }
     }
-  }, [projectId]);
+  }, [projectId, isOnline]);
 
+  // Audit-P45: reset form inputs, errors, results, and history whenever the
+  // selected project changes so data from a previous faena cannot leak across.
   useEffect(() => {
+    activeProjectIdRef.current = projectId;
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      setTaskName('');
+      setWorkerId('');
+      setConcentration('0,05');
+      setHoursPerDay('8');
+      setWeeklyHours('');
+      setPressureMmHg('');
+      setSilicaType('cuarzo');
+      setCriticalTask(false);
+      setResult(null);
+      setStatus(null);
+      setError(null);
+      setHistory([]);
+      setHistoryError(null);
+    }
+    if (!projectId || !isOnline) {
+      setHistoryLoading(false);
+      return;
+    }
     void refreshHistory();
-  }, [refreshHistory]);
+  }, [projectId, isOnline, refreshHistory]);
 
   if (!selectedProject) {
     return (
@@ -114,11 +152,25 @@ export function PlanesiEvaluation() {
     );
   }
 
-  // Chilean decimal comma is accepted in the concentration field.
-  const parseInput = (): PlanesiInput | null => {
+  // Chilean decimal comma is accepted in numeric fields.
+  const parseInput = (): { input: PlanesiInput | null; validationError?: string } => {
     const conc = Number(concentration.replace(',', '.'));
     const hours = Number(hoursPerDay.replace(',', '.'));
     const weekly = weeklyHours.trim() === '' ? undefined : Number(weeklyHours.replace(',', '.'));
+    const pressure =
+      pressureMmHg.trim() === '' ? undefined : Number(pressureMmHg.replace(',', '.'));
+
+    if (
+      pressure !== undefined &&
+      (!Number.isFinite(pressure) || pressure < 400 || pressure > 800)
+    ) {
+      return {
+        input: null,
+        validationError:
+          'La presión atmosférica debe estar entre 400 y 800 mmHg (Art. 63 DS 594).',
+      };
+    }
+
     if (
       !Number.isFinite(conc) ||
       conc < 0 ||
@@ -127,14 +179,24 @@ export function PlanesiEvaluation() {
       hours > 24 ||
       (weekly !== undefined && (!Number.isFinite(weekly) || weekly <= 0 || weekly > 168))
     ) {
-      return null;
+      return {
+        input: null,
+        validationError: t(
+          'planesi.input_required',
+          'Revisa la concentración y las horas de exposición.',
+        ),
+      };
     }
+
     return {
-      concentrationMgM3: conc,
-      exposureHoursPerDay: hours,
-      ...(weekly !== undefined ? { weeklyHours: weekly } : {}),
-      silicaType,
-      ...(criticalTask ? { criticalSilicaTask: true } : {}),
+      input: {
+        concentrationMgM3: conc,
+        exposureHoursPerDay: hours,
+        ...(weekly !== undefined ? { weeklyHours: weekly } : {}),
+        ...(pressure !== undefined ? { atmosphericPressureMmHg: pressure } : {}),
+        silicaType,
+        ...(criticalTask ? { criticalSilicaTask: true } : {}),
+      },
     };
   };
 
@@ -145,11 +207,15 @@ export function PlanesiEvaluation() {
   };
 
   const handleCalculate = async () => {
+    if (!isOnline) return;
     setError(null);
     setStatus(null);
-    const input = parseInput();
+    const { input, validationError } = parseInput();
     if (!input) {
-      setError(t('planesi.input_required', 'Revisa la concentración y las horas de exposición.'));
+      setError(
+        validationError ??
+          t('planesi.input_required', 'Revisa la concentración y las horas de exposición.'),
+      );
       return;
     }
     setCalculating(true);
@@ -164,15 +230,19 @@ export function PlanesiEvaluation() {
   };
 
   const handleSave = async () => {
+    if (!isOnline) return;
     setError(null);
     setStatus(null);
     if (!taskName.trim()) {
       setError(t('protocols_minsal.task_required', 'Ingresa el puesto de trabajo o tarea evaluada.'));
       return;
     }
-    const input = parseInput();
+    const { input, validationError } = parseInput();
     if (!input) {
-      setError(t('planesi.input_required', 'Revisa la concentración y las horas de exposición.'));
+      setError(
+        validationError ??
+          t('planesi.input_required', 'Revisa la concentración y las horas de exposición.'),
+      );
       return;
     }
     setSaving(true);
@@ -202,6 +272,19 @@ export function PlanesiEvaluation() {
           {t('planesi.subtitle', 'Sílice cristalina respirable — D.S. 594 Art. 66 + protocolo MINSAL')}
         </p>
       </div>
+
+      {!isOnline && (
+        <div
+          role="status"
+          data-testid="planesi-offline-notice"
+          className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex items-center gap-2 text-xs text-amber-300"
+        >
+          <WifiOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>
+            {t('common.offline', 'Sin conexión')}: el cálculo remoto y el historial PLANESI requieren conexión a internet.
+          </span>
+        </div>
+      )}
 
       {/* ADR 0012 — exposure evaluation, never a diagnosis. */}
       <div
@@ -323,6 +406,25 @@ export function PlanesiEvaluation() {
                   className="mt-1 w-full bg-surface border border-default-token rounded-xl py-2 px-3 text-sm text-primary-token placeholder:text-muted-token focus:outline-none focus:ring-2 focus:ring-orange-500/50"
                 />
               </label>
+              <label className="block sm:col-span-2">
+                <span className="text-[10px] font-bold text-muted-token uppercase tracking-widest">
+                  Presión atmosférica local en mmHg (opcional, 400–800)
+                </span>
+                <input
+                  type="number"
+                  min={400}
+                  max={800}
+                  step={1}
+                  data-testid="planesi-pressure-input"
+                  value={pressureMmHg}
+                  onChange={(e) => onFieldChange(setPressureMmHg)(e.target.value)}
+                  placeholder="Ej: 600 — solo faenas sobre 1.000 msnm"
+                  className="mt-1 w-full bg-surface border border-default-token rounded-xl py-2 px-3 text-sm text-primary-token placeholder:text-muted-token focus:outline-none focus:ring-2 focus:ring-orange-500/50"
+                />
+                <span className="mt-1 block text-[10px] text-muted-token">
+                  Solo faenas sobre 1.000 msnm (Art. 63 DS 594: Fa = P/760).
+                </span>
+              </label>
             </div>
 
             <label className="flex items-start gap-2 cursor-pointer">
@@ -343,7 +445,7 @@ export function PlanesiEvaluation() {
                 type="button"
                 data-testid="planesi-calculate-btn"
                 onClick={handleCalculate}
-                disabled={calculating}
+                disabled={calculating || !isOnline}
                 className="flex items-center justify-center gap-2 bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-zinc-950 px-6 py-3 rounded-xl font-black uppercase tracking-widest text-xs transition-all active:scale-95"
               >
                 {calculating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Scale className="w-4 h-4" />}
@@ -353,7 +455,7 @@ export function PlanesiEvaluation() {
                 type="button"
                 data-testid="planesi-save-btn"
                 onClick={handleSave}
-                disabled={saving || !result}
+                disabled={saving || !result || !isOnline}
                 className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-3 rounded-xl font-black uppercase tracking-widest text-xs transition-all active:scale-95"
               >
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
@@ -367,7 +469,9 @@ export function PlanesiEvaluation() {
               <p data-testid="planesi-status" className="text-xs text-emerald-400">{status}</p>
             )}
             {error && (
-              <p data-testid="planesi-error" className="text-xs text-rose-400">{humanErrorMessage(error)}</p>
+              <p role="alert" data-testid="planesi-error" className="text-xs text-rose-400">
+                {humanErrorMessage(error)}
+              </p>
             )}
           </div>
 
@@ -395,6 +499,11 @@ export function PlanesiEvaluation() {
                 {result.jornadaFactor !== 1 && (
                   <span className="text-xs text-muted-token">
                     Fj = {formatNumber(result.jornadaFactor, 2)}
+                  </span>
+                )}
+                {result.altitudeFactor !== 1 && (
+                  <span className="text-xs text-muted-token" data-testid="planesi-altitude-factor">
+                    Fa = {formatNumber(result.altitudeFactor, 2)}
                   </span>
                 )}
               </div>
@@ -451,6 +560,27 @@ export function PlanesiEvaluation() {
           {historyLoading ? (
             <div className="flex justify-center py-8">
               <Loader2 className="w-5 h-5 text-orange-400 animate-spin" />
+            </div>
+          ) : historyError ? (
+            <div
+              role="alert"
+              data-testid="planesi-history-error"
+              className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 space-y-2 text-xs text-rose-300"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{humanErrorMessage(historyError)}</span>
+              </div>
+              <button
+                type="button"
+                data-testid="planesi-history-retry"
+                onClick={() => void refreshHistory()}
+                disabled={!isOnline || historyLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 disabled:opacity-50 px-3 py-1.5 text-[11px] font-bold text-rose-200 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                Reintentar
+              </button>
             </div>
           ) : history.length === 0 ? (
             <p data-testid="planesi-history-empty" className="text-xs text-muted-token">
