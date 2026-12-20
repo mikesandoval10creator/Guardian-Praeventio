@@ -1,0 +1,6 @@
+# Hard module memory bound: 2 MiB ceiling enforced at the VM level
+# (WebAssembly.Memory maximum; memory.grow fails and allocations abort with a
+# catchable trap instead of growing unbounded). The kernel is a pure decision
+# function — fixed buffers only, no per-frame heap growth.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--max-memory=2097152"]

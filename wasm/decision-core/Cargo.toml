@@ -1,0 +1,20 @@
+[package]
+name = "decision_core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Deterministic safety decision kernels (heart-rate window, man-down evidence) for Guardian Praeventio — reference implementation, TypeScript is the verified fallback."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Zero external dependencies on purpose: the ABI is binary (no serde/JSON) and
+# the hot path allocates nothing. Keeping the crate dependency-free keeps
+# Cargo.lock trivial and the supply-chain surface empty.
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
