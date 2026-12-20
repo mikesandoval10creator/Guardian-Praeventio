@@ -1,23 +1,13 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — B-protocols page wrapper tests for <PlanesiEvaluation />.
-//
-// Smoke tests:
-//   1. Empty state when no project is selected.
-//   2. Renders form, legal frame (DS 594 Art. 66 + protocolo MINSAL) and the
-//      ADR 0012 disclaimer.
-//   3. Calculate calls the stateless remote and renders % LPP + grade +
-//      surveillance periodicity + legal-limit verdict.
-//   4. The PLANESI-activation banner appears when the engine flags it.
-//   5. Save calls the persistence mutator and refreshes the history.
-//   6. History renders persisted assessments.
-//
-// Remote calls (hooks/useProtocols) and the project context are mocked. The
-// mocked result shapes mirror the REAL PlanesiResult contract from
-// src/services/protocols/planesi.ts.
+// Praeventio Guard — B-protocols page wrapper tests for <PlanesiEvaluation />
+// + Audit-P45 (ticket 43aaa66d-73fe-81d1-87dc-d2325cd88513):
+//   - Atmospheric pressure input (Art. 63 DS 594, 400..800 mmHg)
+//   - Visible historyError with Retry button (never misleading empty state)
+//   - Offline guard (`useOnlineStatus`) + full state reset on project change
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { PlanesiEvaluation } from './PlanesiEvaluation';
 
 vi.mock('react-i18next', () => ({
@@ -28,9 +18,14 @@ vi.mock('react-i18next', () => ({
 }));
 
 let mockSelectedProject: { id: string; name: string } | null = null;
+let mockOnline = true;
 
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
+}));
+
+vi.mock('../hooks/useOnlineStatus', () => ({
+  useOnlineStatus: () => mockOnline,
 }));
 
 const evaluateMock = vi.fn();
@@ -67,9 +62,14 @@ const grade1Result = {
 
 beforeEach(() => {
   mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+  mockOnline = true;
   evaluateMock.mockReset().mockResolvedValue({ result: grade1Result });
   recordMock.mockReset().mockResolvedValue({ id: 'a-1', result: grade1Result });
   listMock.mockReset().mockResolvedValue({ assessments: [] });
+});
+
+afterEach(() => {
+  cleanup();
 });
 
 describe('<PlanesiEvaluation /> page (B-protocols, módulo sílice)', () => {
@@ -87,6 +87,7 @@ describe('<PlanesiEvaluation /> page (B-protocols, módulo sílice)', () => {
     expect(screen.getByTestId('planesi-concentration-input')).toBeInTheDocument();
     expect(screen.getByTestId('planesi-hours-input')).toBeInTheDocument();
     expect(screen.getByTestId('planesi-silica-type-select')).toBeInTheDocument();
+    expect(screen.getByTestId('planesi-pressure-input')).toBeInTheDocument();
     await waitFor(() => expect(listMock).toHaveBeenCalledWith('p-1', 'PLANESI'));
   });
 
@@ -176,5 +177,87 @@ describe('<PlanesiEvaluation /> page (B-protocols, módulo sílice)', () => {
     render(<PlanesiEvaluation />);
     expect(await screen.findByTestId('planesi-history-item-a-3')).toBeInTheDocument();
     expect(screen.getByText('Chancado primario')).toBeInTheDocument();
+  });
+});
+
+describe('<PlanesiEvaluation /> — Audit-P45 presión atmosférica, historyError, offline y reset', () => {
+  it('incluye atmosphericPressureMmHg: 600 en el payload cuando se ingresa 600, lo omite si está vacío y rechaza fuera de rango', async () => {
+    render(<PlanesiEvaluation />);
+
+    // Valid pressure 600 mmHg
+    fireEvent.change(screen.getByTestId('planesi-pressure-input'), {
+      target: { value: '600' },
+    });
+    fireEvent.click(screen.getByTestId('planesi-calculate-btn'));
+    await waitFor(() => expect(evaluateMock).toHaveBeenCalledTimes(1));
+    expect(evaluateMock).toHaveBeenLastCalledWith('p-1', {
+      input: expect.objectContaining({ atmosphericPressureMmHg: 600 }),
+    });
+
+    // Out-of-range pressure 300 mmHg → validation error, no remote call
+    evaluateMock.mockClear();
+    fireEvent.change(screen.getByTestId('planesi-pressure-input'), {
+      target: { value: '300' },
+    });
+    fireEvent.click(screen.getByTestId('planesi-calculate-btn'));
+    expect(screen.getByTestId('planesi-error')).toBeInTheDocument();
+    expect(evaluateMock).not.toHaveBeenCalled();
+
+    // Empty pressure → omitted from payload
+    fireEvent.change(screen.getByTestId('planesi-pressure-input'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByTestId('planesi-calculate-btn'));
+    await waitFor(() => expect(evaluateMock).toHaveBeenCalledTimes(1));
+    const sentInput = evaluateMock.mock.calls[0][1].input as Record<string, unknown>;
+    expect(sentInput.atmosphericPressureMmHg).toBeUndefined();
+  });
+
+  it('muestra historyError con role="alert" y botón Reintentar cuando falla listProtocolAssessments', async () => {
+    listMock
+      .mockRejectedValueOnce(new Error('network_error'))
+      .mockResolvedValueOnce({ assessments: [] });
+
+    render(<PlanesiEvaluation />);
+
+    expect(await screen.findByTestId('planesi-history-error')).toBeInTheDocument();
+    expect(screen.getByTestId('planesi-history-error')).toHaveAttribute('role', 'alert');
+    expect(screen.queryByTestId('planesi-history-empty')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('planesi-history-retry'));
+
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+    expect(await screen.findByTestId('planesi-history-empty')).toBeInTheDocument();
+  });
+
+  it('en modo offline deshabilita calcular, muestra aviso honesto y no llama a refreshHistory', async () => {
+    mockOnline = false;
+    render(<PlanesiEvaluation />);
+
+    expect(screen.getByTestId('planesi-offline-notice')).toBeInTheDocument();
+    expect(screen.getByTestId('planesi-calculate-btn')).toBeDisabled();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listMock).not.toHaveBeenCalled();
+  });
+
+  it('limpia inputs, errores y resultado al cambiar de proyecto', async () => {
+    const { rerender } = render(<PlanesiEvaluation />);
+
+    fireEvent.change(screen.getByTestId('planesi-weekly-input'), {
+      target: { value: '48' },
+    });
+    fireEvent.change(screen.getByTestId('planesi-pressure-input'), {
+      target: { value: '600' },
+    });
+    fireEvent.click(screen.getByTestId('planesi-calculate-btn'));
+    expect(await screen.findByTestId('planesi-result')).toBeInTheDocument();
+
+    mockSelectedProject = { id: 'p-2', name: 'Faena Altura' };
+    rerender(<PlanesiEvaluation />);
+
+    expect((screen.getByTestId('planesi-weekly-input') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('planesi-pressure-input') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByTestId('planesi-result')).toBeNull();
+    await waitFor(() => expect(listMock).toHaveBeenCalledWith('p-2', 'PLANESI'));
   });
 });
