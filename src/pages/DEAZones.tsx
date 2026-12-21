@@ -196,12 +196,12 @@ export function DEAZones() {
     if (!selectedDEA || !selectedProject || !user) return;
     if (submitting) return;
 
-    const mismatchError = guardDeaProjectMatch(
+    const projectMismatchNotice = guardDeaProjectMatch(
       selectedDeaProjectId,
       selectedProject.id,
     );
-    if (mismatchError) {
-      setErrorMessage(mismatchError);
+    if (projectMismatchNotice) {
+      setErrorMessage(projectMismatchNotice);
       return;
     }
 
@@ -257,12 +257,12 @@ export function DEAZones() {
     if (!selectedProject || !user) return;
     if (submitting) return;
 
-    const mismatchError = guardDeaProjectMatch(
+    const projectMismatchNotice = guardDeaProjectMatch(
       registerProjectId,
       selectedProject.id,
     );
-    if (mismatchError) {
-      setErrorMessage(mismatchError);
+    if (projectMismatchNotice) {
+      setErrorMessage(projectMismatchNotice);
       return;
     }
 

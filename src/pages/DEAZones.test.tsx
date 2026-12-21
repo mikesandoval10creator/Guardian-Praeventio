@@ -22,7 +22,7 @@ const H = vi.hoisted(() => ({
     fromCache: false,
     hasPendingWrites: false,
   },
-  setDoc: vi.fn(async () => undefined),
+  setDoc: vi.fn(async (..._args: unknown[]) => undefined),
 }));
 
 vi.mock('react-i18next', () => ({
