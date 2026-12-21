@@ -45,8 +45,12 @@ export function Findings() {
   const { selectedProject } = useProject();
 
   const handleGeneratePlan = async (finding: any) => {
+    // P158-01: anchor the origin project BEFORE any async work so a project
+    // switch during AI generation can never mix tasks or audit logs across sites.
+    const originProjectId = finding.projectId ?? selectedProject?.id;
     setProcessingId(finding.id);
     let created = 0;
+    let linked = 0;
     let total = 0;
     try {
       const plan = await generateActionPlan(finding.title, finding.description, finding.metadata.severity);
@@ -59,7 +63,7 @@ export function Findings() {
             title: tarea.titulo,
             description: tarea.descripcion,
             tags: ['Acción Correctiva', tarea.prioridad, 'IA'],
-            projectId: finding.projectId,
+            projectId: originProjectId,
             connections: [finding.id],
             metadata: {
               priority: tarea.prioridad,
@@ -69,8 +73,11 @@ export function Findings() {
             }
           });
           if (taskNode) {
-            await addConnection(finding.id, taskNode.id);
             created++;
+            const didLink = await addConnection(finding.id, taskNode.id);
+            if (didLink) {
+              linked++;
+            }
           }
         } catch {
           // Continue — partial success is better than total failure
@@ -80,18 +87,31 @@ export function Findings() {
       await logAuditAction(
         'GENERATE_ACTION_PLAN',
         'Findings',
-        { findingId: finding.id, findingTitle: finding.title, tasksGenerated: created },
-        finding.projectId
+        {
+          findingId: finding.id,
+          findingTitle: finding.title,
+          tasksGenerated: linked,
+          tasksCreated: created,
+          tasksLinked: linked,
+        },
+        originProjectId
       );
 
-      if (created === total) {
-        showPlanToast(t('findings.toast_success', { count: created }), true);
+      if (total > 0 && linked === total) {
+        showPlanToast(t('findings.toast_success', { count: linked }), true);
+      } else if (linked > 0) {
+        showPlanToast(t('findings.toast_partial', { created: linked, total }), false);
+      } else if (created > 0) {
+        showPlanToast(
+          `Se crearon ${created} de ${total} tareas, pero ninguna pudo vincularse al hallazgo.`,
+          false,
+        );
       } else {
-        showPlanToast(t('findings.toast_partial', { created, total }), false);
+        showPlanToast(t('findings.toast_partial', { created: 0, total }), false);
       }
     } catch {
-      if (created > 0) {
-        showPlanToast(t('findings.toast_partial_error', { created, total }), false);
+      if (linked > 0) {
+        showPlanToast(t('findings.toast_partial_error', { created: linked, total }), false);
       } else {
         showPlanToast(t('findings.toast_error'), false);
       }
@@ -142,6 +162,7 @@ export function Findings() {
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -16 }}
+            data-testid="findings-plan-toast"
             className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-2xl shadow-xl text-sm font-bold flex items-center gap-3 ${
               planToast.ok
                 ? 'bg-emerald-600 text-white'
