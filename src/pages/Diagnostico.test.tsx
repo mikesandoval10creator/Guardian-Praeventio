@@ -16,7 +16,7 @@ import { NodeType } from '../types';
 const H = vi.hoisted(() => ({
   addNode: vi.fn(),
   analyzeRiskWithAI: vi.fn(),
-  bootstrapProjectKnowledge: vi.fn(async () => undefined),
+  bootstrapProjectKnowledge: vi.fn(async (..._args: unknown[]) => undefined),
 }));
 
 vi.mock('react-i18next', () => ({
