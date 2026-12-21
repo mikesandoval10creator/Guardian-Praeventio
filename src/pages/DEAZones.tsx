@@ -15,7 +15,7 @@ import {
   FileText,
   CloudOff,
 } from 'lucide-react';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -43,7 +43,8 @@ import { humanErrorMessage } from '../lib/humanError';
 //   - DEAs leen reactivamente de Firestore (`projects/{pid}/deas`).
 //   - El status se calcula determinísticamente desde
 //     batteryExpiry/padsExpiry/lastCheck/criticalOverride via `computeDeaStatus`.
-//   - La inspección persiste como subdocumento + actualiza `lastCheck` y `criticalOverride`.
+//   - La inspección persiste atómicamente vía `writeBatch` (historial + master)
+//     con id estable por intento para evitar duplicados al reintentar (P132-03).
 //   - Sin DEAs registrados: empty state con CTA real para crear el primero.
 
 interface ChecklistState {
@@ -120,12 +121,17 @@ export function DEAZones() {
   const [registerForm, setRegisterForm] = useState<RegisterForm>(EMPTY_REGISTER);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // P132-03: keep a stable inspection id across retries for the same open
+  // DEA + checklist session so retrying after a failed commit never duplicates.
+  const pendingInspectionIdRef = useRef<string | null>(null);
+
   // P132-04: reset modal/selection state whenever the active project changes
   // (using prevProjectIdRef so initial mount is untouched).
   const prevProjectIdRef = useRef<string | null>(activeProjectId);
   useEffect(() => {
     if (prevProjectIdRef.current === activeProjectId) return;
     prevProjectIdRef.current = activeProjectId;
+    pendingInspectionIdRef.current = null;
     setSelectedDEA(null);
     setSelectedDeaProjectId(null);
     setIsChecklistOpen(false);
@@ -177,6 +183,7 @@ export function DEAZones() {
   };
 
   const handlePerformCheck = (dea: Dea) => {
+    pendingInspectionIdRef.current = null;
     setSelectedDEA(dea);
     setSelectedDeaProjectId(selectedProject?.id ?? null);
     setChecklist(EMPTY_CHECKLIST);
@@ -208,8 +215,14 @@ export function DEAZones() {
     const targetProjectId = selectedDeaProjectId!;
     const completedOk = isChecklistComplete(checklist);
     const performedAt = new Date().toISOString().split('T')[0];
+
+    // P132-03: mint once per open DEA + checklist attempt (no Date.now()) so
+    // retries after a failed commit write to the exact same doc id.
+    if (!pendingInspectionIdRef.current) {
+      pendingInspectionIdRef.current = `ins-${randomId()}`;
+    }
     const inspection: DeaInspection = {
-      id: `ins-${Date.now()}-${randomId()}`,
+      id: pendingInspectionIdRef.current,
       deaId: selectedDEA.id,
       performedAt,
       performedByUid: user.uid,
@@ -221,13 +234,14 @@ export function DEAZones() {
     setErrorMessage(null);
     try {
       const basePath = `projects/${targetProjectId}/deas`;
-      // 1) Append inspection a subcollection (registro inmutable)
-      await setDoc(
+      // P132-03: atomic batch write — inspection history + master status
+      // commit together or fail together (never partial state).
+      const batch = writeBatch(db);
+      batch.set(
         doc(db, `${basePath}/${selectedDEA.id}/inspections/${inspection.id}`),
         { ...inspection, createdAt: serverTimestamp() },
       );
-      // 2) Update lastCheck del DEA master + flag criticalOverride
-      await setDoc(
+      batch.set(
         doc(db, `${basePath}/${selectedDEA.id}`),
         {
           lastCheck: performedAt,
@@ -235,6 +249,9 @@ export function DEAZones() {
         },
         { merge: true },
       );
+      await batch.commit();
+
+      pendingInspectionIdRef.current = null;
       setIsChecklistOpen(false);
       setSelectedDEA(null);
       setSelectedDeaProjectId(null);
@@ -605,9 +622,10 @@ export function DEAZones() {
                   <input
                     type="checkbox"
                     checked={checklist[item.key]}
-                    onChange={(e) =>
-                      setChecklist((prev) => ({ ...prev, [item.key]: e.target.checked }))
-                    }
+                    onChange={(e) => {
+                      pendingInspectionIdRef.current = null;
+                      setChecklist((prev) => ({ ...prev, [item.key]: e.target.checked }));
+                    }}
                     className="mt-1 w-4 h-4 rounded border-zinc-600 text-emerald-500 focus:ring-emerald-500/50 bg-surface"
                   />
                   <span className="text-sm text-secondary-token">{String(item.label)}</span>
@@ -626,6 +644,7 @@ export function DEAZones() {
                   variant="secondary"
                   className="flex-1"
                   onClick={() => {
+                    pendingInspectionIdRef.current = null;
                     setIsChecklistOpen(false);
                     setSelectedDEA(null);
                     setSelectedDeaProjectId(null);
@@ -678,8 +697,6 @@ export function DEAZones() {
                   className="w-full px-3 py-2 rounded-xl bg-surface border border-default-token text-primary-token focus:outline-none focus:border-emerald-500"
                 />
               </div>
-              {/* #4 — capture the DEA's geographic position so it shows up in the
-                  "nearest DEA to me" finder. Optional; can be set later. */}
               <div>
                 <label className="block text-xs font-bold text-muted-token uppercase tracking-wide mb-1.5">
                   {t('deaZones.fieldCoordinates', 'Ubicación geográfica (para el buscador)')}
