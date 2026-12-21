@@ -29,11 +29,38 @@ import {
 import { useProject } from '../contexts/ProjectContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePreShiftRisk } from '../hooks/usePreShiftRisk';
-import type { ShiftRiskReport } from '../services/shiftRiskPanel/preShiftRiskComposer';
+import type {
+  ShiftPeriod,
+  ShiftRiskReport,
+} from '../services/shiftRiskPanel/preShiftRiskComposer';
 import { PreShiftRiskCard } from '../components/shiftRiskPanel/PreShiftRiskCard';
 import { useUniversalKnowledge } from '../contexts/UniversalKnowledgeContext';
 import { HeatStressCard } from '../components/exposure/HeatStressCard';
 import type { WorkIntensity } from '../services/exposure/thermalStressCalculator';
+
+/**
+ * Derives the active shift from local wall-clock time (P56-03):
+ *   - 06:00–13:59 → 'day'
+ *   - 14:00–21:59 → 'evening'
+ *   - 22:00–05:59 → 'night'
+ */
+export function deriveShift(now: Date = new Date()): ShiftPeriod {
+  const hour = now.getHours();
+  if (hour >= 6 && hour < 14) return 'day';
+  if (hour >= 14 && hour < 22) return 'evening';
+  return 'night';
+}
+
+/**
+ * Formats a Date as local YYYY-MM-DD (never `toISOString().slice(0, 10)`),
+ * so late-evening shifts in UTC-3/UTC-4 stay on the local calendar date (P56-03).
+ */
+export function localIsoDate(d: Date = new Date()): string {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 /**
  * Map composer level to Tailwind palette tokens. Green/amber/red are the
@@ -72,17 +99,31 @@ function levelClasses(level: ShiftRiskReport['level']): {
 }
 
 /**
- * Format today's date (locale-aware) for the header. We don't pass a
- * specific date to the hook; the server defaults to today.
+ * Format the selected YYYY-MM-DD shift date (locale-aware) for the header.
+ * Constructs a local noon Date to avoid UTC midnight day-shift drift.
  */
-function formatToday(t: ReturnType<typeof useTranslation>['t']): string {
+function formatShiftDate(
+  isoDate: string,
+  t: ReturnType<typeof useTranslation>['t'],
+): string {
   try {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+    const target = match
+      ? new Date(
+          Number(match[1]),
+          Number(match[2]) - 1,
+          Number(match[3]),
+          12,
+          0,
+          0,
+        )
+      : new Date();
     return new Intl.DateTimeFormat('es-CL', {
       weekday: 'long',
       day: '2-digit',
       month: 'long',
       year: 'numeric',
-    }).format(new Date());
+    }).format(target);
   } catch {
     return t('common.today', 'hoy');
   }
@@ -94,7 +135,12 @@ export function PreShiftRisk() {
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
 
-  const { data, loading, error } = usePreShiftRisk(projectId);
+  // P56-03: derive initial shift and calendar date from local wall-clock time
+  // instead of relying on the server's UTC day / 'day' shift defaults.
+  const [shift, setShift] = useState<ShiftPeriod>(() => deriveShift(new Date()));
+  const [date, setDate] = useState<string>(() => localIsoDate(new Date()));
+
+  const { data, loading, error } = usePreShiftRisk(projectId, { date, shift });
   const panel = data?.panel ?? null;
   const incompleteSources =
     data?.dataCompleteness && !data.dataCompleteness.complete
@@ -183,7 +229,7 @@ export function PreShiftRisk() {
       className="flex-1 w-full p-4 sm:p-6 max-w-5xl mx-auto space-y-4"
       data-testid="pre-shift-risk-page"
     >
-      <header className="flex items-center gap-3">
+      <header className="flex flex-wrap items-center gap-3">
         <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 flex items-center justify-center border border-amber-500/20">
           <Sun className="w-5 h-5" aria-hidden="true" />
         </div>
@@ -196,21 +242,50 @@ export function PreShiftRisk() {
               'preShiftRisk.page.subtitle',
               '{{date}} · {{count}} factores detectados',
               {
-                date: formatToday(t),
+                date: formatShiftDate(date, t),
                 count: panel?.factors.length ?? 0,
               },
             )}
           </p>
         </div>
-        {!isOnline && (
-          <span
-            className="ml-auto flex items-center gap-1 text-[11px] font-bold uppercase tracking-widest text-amber-600 dark:text-amber-400"
-            data-testid="pre-shift-risk-offline-chip"
-          >
-            <WifiOff className="w-3 h-3" aria-hidden="true" />
-            {t('common.offline', 'Sin conexión')}
-          </span>
-        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-secondary-token">
+            <span>{'Turno'}</span>
+            <select
+              value={shift}
+              onChange={(e) => setShift(e.target.value as ShiftPeriod)}
+              data-testid="pre-shift-risk-shift"
+              aria-label="Turno"
+              className="rounded-lg border border-default-token bg-surface px-2.5 py-1.5 text-xs font-medium text-primary-token"
+            >
+              <option value="day">{'Turno día'}</option>
+              <option value="evening">{'Turno tarde'}</option>
+              <option value="night">{'Turno noche'}</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-secondary-token">
+            <span>{'Fecha'}</span>
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => {
+                if (e.target.value) setDate(e.target.value);
+              }}
+              data-testid="pre-shift-risk-date"
+              aria-label="Fecha del turno"
+              className="rounded-lg border border-default-token bg-surface px-2.5 py-1.5 text-xs font-medium text-primary-token"
+            />
+          </label>
+          {!isOnline && (
+            <span
+              className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-widest text-amber-600 dark:text-amber-400"
+              data-testid="pre-shift-risk-offline-chip"
+            >
+              <WifiOff className="w-3 h-3" aria-hidden="true" />
+              {t('common.offline', 'Sin conexión')}
+            </span>
+          )}
+        </div>
       </header>
 
       {incompleteSources.length > 0 && (
