@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 //
-// P132-04 + P132-02 tests for `<DEAZones />` and `computeDeaStatus`:
+// P132-04 + P132-02 + P132-03 tests for `<DEAZones />` and `computeDeaStatus`:
 //   1. P132-04: project switch with read error hides stale cards and never shows
 //      "Sin DEAs registrados"; real empty state; cache/pending chip; cross-project guard.
 //   2. P132-02: computeDeaStatus respects `criticalOverride` and treats newly
 //      registered DEAs without inspection (`lastCheck: ''`) as 'critical';
 //      registration writes `lastCheck: ''`; failed/passed inspections toggle `criticalOverride`.
+//   3. P132-03: inspection save uses atomic `writeBatch` (history + master in one
+//      commit, no loose `setDoc`), keeps modal open on commit error, and reuses
+//      the same inspection id on retry (rotates on modal reopen/DEA change).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
@@ -22,6 +25,9 @@ const H = vi.hoisted(() => ({
     hasPendingWrites: false,
   },
   setDoc: vi.fn(async (..._args: unknown[]) => undefined),
+  batchSet: vi.fn((..._args: unknown[]) => undefined),
+  batchCommit: vi.fn(async () => undefined),
+  idCounter: 0,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -59,11 +65,19 @@ vi.mock('../hooks/useFirestoreCollection', () => ({
 vi.mock('firebase/firestore', () => ({
   doc: (_db: unknown, path: string) => ({ path }),
   setDoc: (...args: unknown[]) => H.setDoc(...args),
+  writeBatch: () => ({
+    set: (...args: unknown[]) => H.batchSet(...args),
+    commit: () => H.batchCommit(),
+  }),
   serverTimestamp: () => 'SERVER_TS',
 }));
 
 vi.mock('../services/firebase', () => ({
   db: {},
+}));
+
+vi.mock('../utils/randomId', () => ({
+  randomId: () => `rid_${++H.idCounter}`,
 }));
 
 vi.mock('../components/emergency/NearestDeaFinder', () => ({
@@ -88,6 +102,7 @@ const DEA_A: Dea = {
 };
 
 beforeEach(() => {
+  H.idCounter = 0;
   H.selectedProject = { id: 'proj-A', name: 'Faena A' };
   H.collectionState = {
     data: [],
@@ -97,6 +112,8 @@ beforeEach(() => {
     hasPendingWrites: false,
   };
   H.setDoc.mockReset().mockResolvedValue(undefined);
+  H.batchSet.mockReset();
+  H.batchCommit.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -116,7 +133,6 @@ describe('<DEAZones /> — P132-04 project isolation, cache & error states', () 
     const { rerender } = render(<DEAZones />);
     expect(screen.getByText('Portería Faena A')).toBeInTheDocument();
 
-    // Switch to proj-B where the subscription fails while hook still holds stale data from A.
     H.selectedProject = { id: 'proj-B', name: 'Faena B' };
     H.collectionState = {
       data: [DEA_A],
@@ -186,7 +202,6 @@ describe('<DEAZones /> — P132-04 project isolation, cache & error states', () 
     fireEvent.click(screen.getByText('Realizar Inspección'));
     expect(screen.getByText('Inspección Mensual DEA')).toBeInTheDocument();
 
-    // Switching project closes the modal so DEA from A cannot be inspected under B.
     H.selectedProject = { id: 'proj-B', name: 'Faena B' };
     H.collectionState = {
       data: [],
@@ -199,8 +214,8 @@ describe('<DEAZones /> — P132-04 project isolation, cache & error states', () 
 
     expect(screen.queryByText('Inspección Mensual DEA')).toBeNull();
     expect(H.setDoc).not.toHaveBeenCalled();
+    expect(H.batchCommit).not.toHaveBeenCalled();
 
-    // Direct guard check: proj-A vs proj-B returns an error message; matching returns null.
     expect(guardDeaProjectMatch('proj-A', 'proj-B')).toMatch(/proyecto activo cambió/i);
     expect(guardDeaProjectMatch('proj-A', 'proj-A')).toBeNull();
   });
@@ -266,9 +281,6 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     fireEvent.change(screen.getByPlaceholderText('Recepción Principal'), {
       target: { value: 'Bodega Sur' },
     });
-    // Re-query the date inputs after each change: the framer-motion mock
-    // remounts the modal subtree on re-render, so a NodeList captured once
-    // holds detached nodes and later change events never reach React.
     fireEvent.change(container.querySelectorAll('input[type="date"]')[0], {
       target: { value: '2028-06-01' },
     });
@@ -286,7 +298,7 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     expect(computeDeaStatus(savedDoc, '2026-12-21T12:00:00.000Z')).toBe('critical');
   });
 
-  it('failed inspection writes criticalOverride:true and complete inspection writes criticalOverride:false', async () => {
+  it('failed inspection writes criticalOverride:true and complete inspection writes criticalOverride:false atomically', async () => {
     H.collectionState = {
       data: [{ ...DEA_A, criticalOverride: true }],
       loading: false,
@@ -296,30 +308,79 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     };
 
     render(<DEAZones />);
-    // Even with future dates, criticalOverride:true counts as critical, not operational.
     expect(screen.getByTestId('dea-zones-stat-critical').textContent).toContain('1');
     expect(screen.getByTestId('dea-zones-stat-operational').textContent).toContain('0');
 
-    // Submit incomplete checklist (0 items checked) → criticalOverride: true.
+    // Submit incomplete checklist (0 items checked) → criticalOverride: true via batch.
     fireEvent.click(screen.getByText('Realizar Inspección'));
     fireEvent.click(screen.getByText('Guardar Inspección'));
 
-    await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(2));
-    expect(H.setDoc.mock.calls[1][1]).toMatchObject({ criticalOverride: true });
+    await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
+    expect(H.setDoc).not.toHaveBeenCalled();
+    expect(H.batchSet).toHaveBeenCalledTimes(2);
+    expect(H.batchSet.mock.calls[1][1]).toMatchObject({ criticalOverride: true });
 
-    // Now submit complete checklist (all 5 checked) → criticalOverride: false.
-    H.setDoc.mockClear();
+    // Submit complete checklist (all 5 checked) → criticalOverride: false via batch.
+    H.batchSet.mockClear();
+    H.batchCommit.mockClear();
     fireEvent.click(screen.getByText('Realizar Inspección'));
-    // Re-query every checkbox right before clicking it (same remount/stale-node
-    // reason as the date inputs above); clicking a captured NodeList only
-    // toggles the first box.
     for (let i = 0; i < 5; i += 1) {
       const boxes = screen.getAllByRole('checkbox');
       fireEvent.click(boxes[i]);
     }
     fireEvent.click(screen.getByText('Guardar Inspección'));
 
-    await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(2));
-    expect(H.setDoc.mock.calls[1][1]).toMatchObject({ criticalOverride: false });
+    await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
+    expect(H.batchSet).toHaveBeenCalledTimes(2);
+    expect(H.batchSet.mock.calls[1][1]).toMatchObject({ criticalOverride: false });
+  });
+});
+
+describe('<DEAZones /> — P132-03 atomic writeBatch & idempotent retry', () => {
+  it('on batch.commit() failure: shows error, keeps modal open, performs no direct setDoc, and reuses the exact same inspection id on retry', async () => {
+    H.collectionState = {
+      data: [DEA_A],
+      loading: false,
+      error: null,
+      fromCache: false,
+      hasPendingWrites: false,
+    };
+    H.batchCommit
+      .mockRejectedValueOnce(new Error('network_unavailable'))
+      .mockResolvedValueOnce(undefined);
+
+    render(<DEAZones />);
+    fireEvent.click(screen.getByText('Realizar Inspección'));
+    fireEvent.click(screen.getByText('Guardar Inspección'));
+
+    // First attempt fails → modal stays open with alert.
+    await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    expect(screen.getByText('Inspección Mensual DEA')).toBeInTheDocument();
+    expect(H.setDoc).not.toHaveBeenCalled();
+
+    const firstInspectionPath = (H.batchSet.mock.calls[0][0] as { path: string }).path;
+    const firstInspectionDoc = H.batchSet.mock.calls[0][1] as { id: string };
+    expect(firstInspectionDoc.id).toBe('ins-rid_1');
+
+    // Retry same DEA + checklist → MUST reuse the exact same inspection id.
+    fireEvent.click(screen.getByText('Guardar Inspección'));
+    await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(2));
+
+    const retryInspectionPath = (H.batchSet.mock.calls[2][0] as { path: string }).path;
+    const retryInspectionDoc = H.batchSet.mock.calls[2][1] as { id: string };
+    expect(retryInspectionDoc.id).toBe(firstInspectionDoc.id);
+    expect(retryInspectionPath).toBe(firstInspectionPath);
+
+    // After success, modal closes.
+    await waitFor(() => expect(screen.queryByText('Inspección Mensual DEA')).toBeNull());
+
+    // Reopening the modal for a new inspection mints a fresh id.
+    fireEvent.click(screen.getByText('Realizar Inspección'));
+    fireEvent.click(screen.getByText('Guardar Inspección'));
+    await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(3));
+    const nextInspectionDoc = H.batchSet.mock.calls[4][1] as { id: string };
+    expect(nextInspectionDoc.id).toBe('ins-rid_2');
+    expect(nextInspectionDoc.id).not.toBe(firstInspectionDoc.id);
   });
 });
