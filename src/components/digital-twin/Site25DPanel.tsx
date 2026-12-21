@@ -1,8 +1,10 @@
 // Sprint 13 — Digital Twin Phase A
 // "Mapa 2.5D del sitio" — Google Maps tilted 45° (hybrid imagery) with
-// GeoJSON polygons rendered by `SiteGeometryType`. Polygon editor uses the
-// drawing-manager. No new npm packages — relies on the existing
-// `@react-google-maps/api` already installed for SiteMap.tsx.
+// GeoJSON polygons rendered by `SiteGeometryType`.
+//
+// P100: Polygon editor replaced removed `DrawingManager` (Maps JS API 3.65+)
+// with native GoogleMap click listeners (`onClick` → `e.latLng.toJSON()`) and
+// controlled `<Polygon>` + `<Marker>` overlays. No new npm packages.
 //
 // All UI strings are Spanish-CL.
 
@@ -12,10 +14,9 @@ import {
   GoogleMap,
   useJsApiLoader,
   Polygon,
-  DrawingManager,
   Marker,
 } from '@react-google-maps/api';
-import { Map as MapIcon, PencilLine, Loader2 } from 'lucide-react';
+import { Map as MapIcon, PencilLine, Loader2, Save, Undo2, Eraser } from 'lucide-react';
 import { auth, db, doc, getDoc } from '../../services/firebase';
 import { useProject } from '../../contexts/ProjectContext';
 import { useFirebase } from '../../contexts/FirebaseContext';
@@ -197,6 +198,8 @@ function Site25DPanelInner(): React.ReactElement {
 
   const [features, setFeatures] = useState<SiteGeometryFeature[]>([]);
   const [drawingType, setDrawingType] = useState<SiteGeometryType | null>(null);
+  const [draftVertices, setDraftVertices] = useState<Array<{ lat: number; lng: number }>>([]);
+  const [savingPolygon, setSavingPolygon] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const center = useMemo(
@@ -216,43 +219,57 @@ function Site25DPanelInner(): React.ReactElement {
     return unsub;
   }, [tenantId, projectId]);
 
-  const handlePolygonComplete = useCallback(
-    async (poly: google.maps.Polygon) => {
-      if (!projectId || !drawingType) {
-        poly.setMap(null);
-        return;
-      }
-      const path = poly.getPath();
-      const ring: [number, number][] = [];
-      for (let i = 0; i < path.getLength(); i++) {
-        const p = path.getAt(i);
-        ring.push([p.lng(), p.lat()]);
-      }
-      // Drawing manager keeps the editable polygon — we'll let Firestore
-      // re-render the persisted version, so remove the temporary one.
-      poly.setMap(null);
+  const handleSelectDrawingType = useCallback((next: SiteGeometryType) => {
+    setDrawingType((prev) => (prev === next ? null : next));
+    setDraftVertices([]);
+    setSaveError(null);
+  }, []);
 
-      try {
-        await savePolygon(
-          tenantId,
-          projectId,
-          {
-            id: `geom_${Date.now().toString(36)}`,
-            label: TYPE_LABELS_ES[drawingType],
-            type: drawingType,
-            heightM: drawingType === 'building' ? 6 : 0,
-          },
-          ring,
-        );
-        setSaveError(null);
-        setDrawingType(null);
-      } catch (err) {
-        logger.error('savePolygon failed', { err: String(err) });
-        setSaveError(t('site_25d.save_polygon_failed', 'No se pudo guardar el polígono. Reintenta.'));
-      }
+  // P100: collect vertices via native map click (replaces removed DrawingManager).
+  const handleMapClick = useCallback(
+    (e: google.maps.MapMouseEvent) => {
+      if (!drawingType || !e.latLng) return;
+      const pt =
+        typeof e.latLng.toJSON === 'function'
+          ? e.latLng.toJSON()
+          : { lat: e.latLng.lat(), lng: e.latLng.lng() };
+      if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return;
+      setDraftVertices((prev) => [...prev, pt]);
+      setSaveError(null);
     },
-    [projectId, tenantId, drawingType],
+    [drawingType],
   );
+
+  const handleSavePolygon = useCallback(async () => {
+    if (!projectId || !drawingType) return;
+    if (draftVertices.length < 3) {
+      setSaveError('Marca al menos 3 vértices en el mapa antes de guardar.');
+      return;
+    }
+    const ring: [number, number][] = draftVertices.map((p) => [p.lng, p.lat]);
+    setSavingPolygon(true);
+    try {
+      await savePolygon(
+        tenantId,
+        projectId,
+        {
+          id: `geom_${Date.now().toString(36)}`,
+          label: TYPE_LABELS_ES[drawingType],
+          type: drawingType,
+          heightM: drawingType === 'building' ? 6 : 0,
+        },
+        ring,
+      );
+      setSaveError(null);
+      setDraftVertices([]);
+      setDrawingType(null);
+    } catch (err) {
+      logger.error('savePolygon failed', { err: String(err) });
+      setSaveError(t('site_25d.save_polygon_failed', 'No se pudo guardar el polígono. Reintenta.'));
+    } finally {
+      setSavingPolygon(false);
+    }
+  }, [projectId, tenantId, drawingType, draftVertices, t]);
 
   if (!isLoaded) {
     return (
@@ -271,11 +288,13 @@ function Site25DPanelInner(): React.ReactElement {
         zoom={17}
         tilt={45}
         mapTypeId="hybrid"
+        onClick={handleMapClick}
         options={{
           mapTypeControl: true,
           streetViewControl: false,
           fullscreenControl: false,
           tilt: 45,
+          ...(drawingType ? { draggableCursor: 'crosshair' } : {}),
         }}
       >
         {/* Persisted polygons by type */}
@@ -321,25 +340,25 @@ function Site25DPanelInner(): React.ReactElement {
           <RiskNodeMarkers tenantId={tenantId} projectId={projectId} />
         )}
 
-        {/* Drawing manager — only mounted while user picked a type */}
-        {drawingType && (
-          <DrawingManager
-            onPolygonComplete={handlePolygonComplete}
-            options={{
-              drawingMode: google.maps.drawing.OverlayType.POLYGON,
-              drawingControl: false,
-              polygonOptions: {
-                ...polygonOptions(drawingType),
-                editable: true,
-                draggable: false,
-              },
-            }}
+        {/* Draft polygon vertices & preview — replaces removed DrawingManager */}
+        {drawingType &&
+          draftVertices.map((pt, idx) => (
+            <Marker
+              key={`draft-vertex-${idx}-${pt.lat}-${pt.lng}`}
+              position={pt}
+              label={String(idx + 1)}
+            />
+          ))}
+        {drawingType && draftVertices.length >= 3 && (
+          <Polygon
+            paths={draftVertices}
+            options={{ ...polygonOptions(drawingType), clickable: false }}
           />
         )}
       </GoogleMap>
 
       {/* Toolbar: drawing controls */}
-      <div className="absolute top-3 left-3 bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 max-w-[220px]">
+      <div className="absolute top-3 left-3 bg-black/75 backdrop-blur-md rounded-xl p-3 border border-white/10 max-w-[240px]">
         <div className="flex items-center gap-2 mb-2">
           <MapIcon className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
           <p className="text-[10px] font-black text-zinc-200 uppercase tracking-widest">
@@ -357,7 +376,7 @@ function Site25DPanelInner(): React.ReactElement {
                 key={opt.type}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setDrawingType(active ? null : opt.type)}
+                onClick={() => handleSelectDrawingType(opt.type)}
                 className={`flex items-center gap-2 px-2 py-1.5 rounded-md text-[10px] font-bold uppercase tracking-wider transition-colors ${
                   active
                     ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/50'
@@ -376,12 +395,48 @@ function Site25DPanelInner(): React.ReactElement {
           })}
         </div>
         {drawingType && (
-          <p className="mt-2 text-[10px] text-cyan-300/80 leading-snug">
-            {t('site_25d.draw_instructions', 'Click en el mapa para marcar vértices. Doble click para cerrar.')}
-          </p>
+          <div className="mt-2 space-y-2">
+            <p className="text-[10px] text-cyan-300/80 leading-snug">
+              {`Click en el mapa para marcar vértices (${draftVertices.length} marcados, mínimo 3).`}
+            </p>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => void handleSavePolygon()}
+                disabled={savingPolygon}
+                data-testid="site-25d-save-polygon"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-cyan-600 text-white text-[10px] font-bold uppercase disabled:opacity-50"
+              >
+                <Save className="w-3 h-3" aria-hidden="true" />
+                {'Guardar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftVertices((prev) => prev.slice(0, -1))}
+                disabled={draftVertices.length === 0 || savingPolygon}
+                data-testid="site-25d-undo-vertex"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-700 text-zinc-200 text-[10px] font-bold uppercase disabled:opacity-40"
+              >
+                <Undo2 className="w-3 h-3" aria-hidden="true" />
+                {'Deshacer'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftVertices([])}
+                disabled={draftVertices.length === 0 || savingPolygon}
+                data-testid="site-25d-clear-vertices"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-700 text-zinc-200 text-[10px] font-bold uppercase disabled:opacity-40"
+              >
+                <Eraser className="w-3 h-3" aria-hidden="true" />
+                {'Limpiar'}
+              </button>
+            </div>
+          </div>
         )}
         {saveError && (
-          <p className="mt-2 text-[10px] text-rose-400 font-bold">{humanErrorMessage(saveError)}</p>
+          <p className="mt-2 text-[10px] text-rose-400 font-bold" role="alert">
+            {humanErrorMessage(saveError)}
+          </p>
         )}
         {!projectId && (
           <p className="mt-2 text-[10px] text-amber-400 font-bold">
