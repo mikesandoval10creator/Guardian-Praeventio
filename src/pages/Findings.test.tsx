@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 //
-// P158-01 regression tests for `<Findings />` AI action-plan generation:
-//   - Anchors `originProjectId` before the async `generateActionPlan` await so
-//     switching projects mid-flight never writes tasks or audit logs into B.
-//   - Counts only genuinely linked tasks (`addConnection` === true) and never
-//     shows `findings.toast_success` when `linked < total`.
+// P158-01 + P158-03 regression tests for `<Findings />`:
+//   - P158-01: Anchors `originProjectId` before the async `generateActionPlan`
+//     await and counts only genuinely linked tasks (`addConnection` === true).
+//   - P158-03: Normalizes missing/unknown status & severity as neutral
+//     ("Por revisar", never green) and closes metrics (`total === open + resolved + unknown`).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { Findings } from './Findings';
+import {
+  Findings,
+  normalizeFindingStatus,
+  normalizeFindingSeverity,
+} from './Findings';
 import { NodeType } from '../types';
 
 const H = vi.hoisted(() => ({
@@ -170,5 +174,102 @@ describe('<Findings /> — P158-01 AI plan project anchoring & honest link count
     const toast = screen.getByTestId('findings-plan-toast');
     expect(toast.textContent).not.toContain('findings.toast_success');
     expect(toast.textContent).toContain('findings.toast_partial');
+  });
+});
+
+describe('<Findings /> — P158-03 unknown status/severity normalization & closed metrics', () => {
+  it('normalizeFindingStatus & normalizeFindingSeverity classify edge cases accurately', () => {
+    expect(normalizeFindingStatus(undefined)).toBe('unknown');
+    expect(normalizeFindingStatus('')).toBe('unknown');
+    expect(normalizeFindingStatus('approved')).toBe('unknown');
+    expect(normalizeFindingStatus('abierto')).toBe('open');
+    expect(normalizeFindingStatus('Abierto')).toBe('open');
+    expect(normalizeFindingStatus('pendiente')).toBe('open');
+    expect(normalizeFindingStatus('cerrado')).toBe('resolved');
+    expect(normalizeFindingStatus('completed')).toBe('resolved');
+
+    expect(normalizeFindingSeverity(undefined)).toBe('unknown');
+    expect(normalizeFindingSeverity('Crítica')).toBe('critical');
+    expect(normalizeFindingSeverity('Alta')).toBe('high');
+  });
+
+  it('renders missing/approved status as neutral "Por revisar" (never green) and closes total === open + resolved + unknown', () => {
+    H.nodes = [
+      {
+        id: 'f-empty',
+        type: NodeType.FINDING,
+        title: 'Hallazgo Vision sin metadata',
+        description: 'Generado por VisionAnalyzer',
+        projectId: 'proj-A',
+        createdAt: '2026-06-01T10:00:00.000Z',
+        metadata: {},
+      },
+      {
+        id: 'f-approved',
+        type: NodeType.FINDING,
+        title: 'Sismo EvacuationRoutes',
+        description: 'status approved + criticidad Alta',
+        projectId: 'proj-A',
+        createdAt: '2026-06-01T10:05:00.000Z',
+        metadata: { status: 'approved', criticidad: 'Alta' },
+      },
+      {
+        id: 'f-open',
+        type: NodeType.FINDING,
+        title: 'Hallazgo abierto minúscula',
+        description: 'Abierto',
+        projectId: 'proj-A',
+        createdAt: '2026-06-01T10:10:00.000Z',
+        metadata: { status: 'abierto', severity: 'Crítica' },
+      },
+      {
+        id: 'f-closed',
+        type: NodeType.FINDING,
+        title: 'Hallazgo cerrado',
+        description: 'Resuelto',
+        projectId: 'proj-A',
+        createdAt: '2026-06-01T10:15:00.000Z',
+        metadata: { status: 'cerrado', severity: 'Baja' },
+      },
+    ];
+
+    render(<Findings />);
+
+    // All 4 visible under default 'all' filter.
+    expect(screen.getByText('Hallazgo Vision sin metadata')).toBeInTheDocument();
+
+    // Missing metadata → neutral "Por revisar" (NOT emerald), neutral severity (NOT rose/amber).
+    const emptyBadge = screen.getByTestId('finding-status-f-empty');
+    expect(emptyBadge.getAttribute('data-status')).toBe('unknown');
+    expect(emptyBadge.textContent).toBe('Por revisar');
+    expect(emptyBadge.className).not.toContain('emerald');
+    const emptySev = screen.getByTestId('finding-severity-f-empty');
+    expect(emptySev.className).not.toContain('rose');
+    expect(emptySev.className).not.toContain('amber');
+
+    // status: 'approved' → unknown (neutral, NOT emerald); criticidad: 'Alta' → amber.
+    const approvedBadge = screen.getByTestId('finding-status-f-approved');
+    expect(approvedBadge.getAttribute('data-status')).toBe('unknown');
+    expect(approvedBadge.className).not.toContain('emerald');
+    expect(screen.getByTestId('finding-severity-f-approved').className).toContain('amber');
+
+    // 'abierto' → open (amber); 'cerrado' → resolved (emerald).
+    const openBadge = screen.getByTestId('finding-status-f-open');
+    expect(openBadge.getAttribute('data-status')).toBe('open');
+    expect(openBadge.className).toContain('amber');
+    const closedBadge = screen.getByTestId('finding-status-f-closed');
+    expect(closedBadge.getAttribute('data-status')).toBe('resolved');
+    expect(closedBadge.className).toContain('emerald');
+
+    // Closed metrics: total (4) === open (1) + resolved (1) + unknown (2).
+    const total = Number(screen.getByTestId('findings-stat-total').textContent?.match(/\d+/)?.[0]);
+    const open = Number(screen.getByTestId('findings-stat-open').textContent?.match(/\d+/)?.[0]);
+    const resolved = Number(screen.getByTestId('findings-stat-resolved').textContent?.match(/\d+/)?.[0]);
+    const unknown = Number(screen.getByTestId('findings-stat-unknown').textContent?.match(/\d+/)?.[0]);
+    expect(total).toBe(4);
+    expect(open).toBe(1);
+    expect(resolved).toBe(1);
+    expect(unknown).toBe(2);
+    expect(total).toBe(open + resolved + unknown);
   });
 });
