@@ -5221,7 +5221,8 @@
   "safeDriving": {
     "incident": {
       "errorServer": "Não foi possível registrar o relato. Tente novamente — o formulário mantém o que você escreveu.",
-      "errorOffline": "Sem conexão: o relato NÃO foi enviado. Tente novamente quando recuperar o sinal — o formulário mantém o que você escreveu."
+      "errorOffline": "Sem conexão: o relato NÃO foi enviado. Tente novamente quando recuperar o sinal — o formulário mantém o que você escreveu.",
+      "errorUnconfirmed": "Não foi possível confirmar se o relatório chegou ao servidor. Tente novamente: não será duplicado."
     }
   },
   "rubro_benchmarks": {

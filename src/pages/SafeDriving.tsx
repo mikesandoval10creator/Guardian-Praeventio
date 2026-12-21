@@ -314,7 +314,10 @@ export function SafeDriving() {
       logger.error('driving_incident_report_failed', { error: err });
       if (currentProjectIdRef.current !== targetProjectId) return;
       setError(
-        'No se pudo confirmar si el reporte llegó al servidor. Reintenta: no se duplicará.',
+        t(
+          'safeDriving.incident.errorUnconfirmed',
+          'No se pudo confirmar si el reporte llegó al servidor. Reintenta: no se duplicará.',
+        ),
       );
     } finally {
       if (currentProjectIdRef.current === targetProjectId) {

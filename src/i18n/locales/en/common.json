@@ -5221,7 +5221,8 @@
   "safeDriving": {
     "incident": {
       "errorServer": "We could not register the report. Try again — the form keeps what you wrote.",
-      "errorOffline": "No connection: the report was NOT sent. Retry once you regain signal — the form keeps what you wrote."
+      "errorOffline": "No connection: the report was NOT sent. Retry once you regain signal — the form keeps what you wrote.",
+      "errorUnconfirmed": "We could not confirm whether the report reached the server. Try again: it will not be duplicated."
     }
   },
   "rubro_benchmarks": {
