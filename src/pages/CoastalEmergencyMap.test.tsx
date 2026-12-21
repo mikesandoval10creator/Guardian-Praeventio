@@ -208,10 +208,15 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     render(<CoastalEmergencyMap />);
     fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
 
-    const statusBox = await waitFor(() => screen.getByTestId('coastal-tsunami-status'));
+    // Re-query inside waitFor: the framer-motion mock returns a new component
+    // on every property access, so React remounts the banner and a node
+    // captured once goes stale (keeps reading its old attributes).
     await waitFor(() => {
-      expect(statusBox.getAttribute('data-notify-status')).toBe('partial');
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('partial');
     });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.textContent).toContain('3 push entregados');
     expect(statusBox.textContent).toContain('2 fallidos');
     expect(statusBox.textContent).not.toMatch(/Brigada notificada/i);
@@ -228,10 +233,12 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     render(<CoastalEmergencyMap />);
     fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
 
-    const statusBox = await waitFor(() => screen.getByTestId('coastal-tsunami-status'));
     await waitFor(() => {
-      expect(statusBox.getAttribute('data-notify-status')).toBe('sent');
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('sent');
     });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.textContent).toContain('2 dispositivos');
     expect(statusBox.textContent).not.toMatch(/supervisores/i);
     expect(statusBox.textContent).toMatch(/acuse de lectura humano/i);
@@ -246,10 +253,12 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     render(<CoastalEmergencyMap />);
     fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
 
-    const statusBox = await waitFor(() => screen.getByTestId('coastal-tsunami-status'));
     await waitFor(() => {
-      expect(statusBox.getAttribute('data-notify-status')).toBe('error');
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('error');
     });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.getAttribute('role')).toBe('alert');
     expect(statusBox.textContent).toContain('4 envíos fallidos');
     expect(statusBox.textContent).toContain('137');
@@ -264,10 +273,12 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     render(<CoastalEmergencyMap />);
     fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
 
-    const statusBox = await waitFor(() => screen.getByTestId('coastal-tsunami-status'));
     await waitFor(() => {
-      expect(statusBox.getAttribute('data-notify-status')).toBe('sent');
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('sent');
     });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.textContent).toContain('2 dispositivos');
   });
 });
