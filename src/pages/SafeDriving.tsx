@@ -39,11 +39,77 @@ const defaultCenter = {
   lng: -70.6693
 };
 
+type IncidentKind = 'Accidente' | 'Falla Mecánica';
+
+interface StoredDrivingDraft {
+  description: string;
+  incidentType: IncidentKind | null;
+  idempotencyKey: string;
+}
+
+function draftStorageKey(projectId: string): string {
+  return `praeventio:safeDriving:draft:${projectId}`;
+}
+
+function loadProjectDraft(projectId: string | null | undefined): StoredDrivingDraft | null {
+  if (!projectId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(draftStorageKey(projectId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDrivingDraft> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const incidentType =
+      parsed.incidentType === 'Accidente' || parsed.incidentType === 'Falla Mecánica'
+        ? parsed.incidentType
+        : null;
+    const description = typeof parsed.description === 'string' ? parsed.description : '';
+    const idempotencyKey =
+      typeof parsed.idempotencyKey === 'string' && parsed.idempotencyKey.startsWith('drv-')
+        ? parsed.idempotencyKey
+        : `drv-${randomId()}`;
+    return { description, incidentType, idempotencyKey };
+  } catch {
+    return null;
+  }
+}
+
+function saveProjectDraft(projectId: string, draft: StoredDrivingDraft): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!draft.description && !draft.incidentType) {
+      localStorage.removeItem(draftStorageKey(projectId));
+      return;
+    }
+    localStorage.setItem(draftStorageKey(projectId), JSON.stringify(draft));
+  } catch {
+    // Storage quota or private mode — degrade gracefully to in-memory state.
+  }
+}
+
+function clearProjectDraft(projectId: string | null | undefined): void {
+  if (!projectId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(draftStorageKey(projectId));
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
 export function SafeDriving() {
   const { t } = useTranslation();
+  const { selectedProject } = useProject();
+  const activeProjectId = selectedProject?.id ?? null;
+
+  const initialDraft = useRef<StoredDrivingDraft | null | undefined>(undefined);
+  if (initialDraft.current === undefined) {
+    initialDraft.current = loadProjectDraft(activeProjectId);
+  }
+
   const [activeTab, setActiveTab] = useState<'route' | 'rutasCriticas' | 'conductores' | 'ranking' | 'vehiculos' | 'report'>('route');
-  const [description, setDescription] = useState('');
-  const [incidentType, setIncidentType] = useState<'Accidente' | 'Falla Mecánica' | null>(null);
+  const [description, setDescription] = useState(() => initialDraft.current?.description ?? '');
+  const [incidentType, setIncidentType] = useState<IncidentKind | null>(
+    () => initialDraft.current?.incidentType ?? null,
+  );
   const [loading, setLoading] = useState(false);
   const [reported, setReported] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +119,19 @@ export function SafeDriving() {
   const [attachedPhoto, setAttachedPhoto] = useState<{ name: string; previewUrl: string | null } | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+
+  // Idempotency key — persists across retries of the SAME report (same project
+  // + payload) so a flaky-network re-tap replays the server's cached response
+  // instead of duplicating the incident; rotates on project switch, payload
+  // edit after a failed attempt, or after a successful 201 send (P28-03).
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => initialDraft.current?.idempotencyKey ?? `drv-${randomId()}`,
+  );
+
+  const prevProjectIdRef = useRef<string | null>(activeProjectId);
+  const currentProjectIdRef = useRef<string | null>(activeProjectId);
+  const lastSubmittedFingerprintRef = useRef<string | null>(null);
+  currentProjectIdRef.current = activeProjectId;
 
   const preDriverChecklist = [
     'Luces delanteras y traseras funcionando',
@@ -64,8 +143,6 @@ export function SafeDriving() {
     'Botiquín de primeros auxilios',
     'Triángulos de emergencia',
   ];
-
-  const { selectedProject } = useProject();
 
   // Revoke any local object URL when unmounting so browser memory does not leak.
   useEffect(() => {
@@ -88,6 +165,57 @@ export function SafeDriving() {
     }
   }, []);
 
+  // P28-03: reset form state and rotate/restore project-scoped draft when
+  // switching projects so a draft or `reported` flag from A never leaks into B.
+  useEffect(() => {
+    if (prevProjectIdRef.current === activeProjectId) return;
+    prevProjectIdRef.current = activeProjectId;
+    lastSubmittedFingerprintRef.current = null;
+
+    const restored = loadProjectDraft(activeProjectId);
+    setDescription(restored?.description ?? '');
+    setIncidentType(restored?.incidentType ?? null);
+    setIdempotencyKey(restored?.idempotencyKey ?? `drv-${randomId()}`);
+    setReported(false);
+    setError(null);
+    setLoading(false);
+    clearAttachedPhoto();
+  }, [activeProjectId, clearAttachedPhoto]);
+
+  // P28-03: persist per-project draft durably in localStorage.
+  useEffect(() => {
+    if (!activeProjectId) return;
+    saveProjectDraft(activeProjectId, {
+      description,
+      incidentType,
+      idempotencyKey,
+    });
+  }, [activeProjectId, description, incidentType, idempotencyKey]);
+
+  const rotateKeyIfEditedAfterSubmit = useCallback(
+    (nextType: IncidentKind | null, nextDescription: string) => {
+      if (lastSubmittedFingerprintRef.current === null) return;
+      const nextFingerprint = `${activeProjectId ?? ''}|${nextType ?? ''}|${nextDescription}`;
+      if (nextFingerprint !== lastSubmittedFingerprintRef.current) {
+        lastSubmittedFingerprintRef.current = null;
+        setIdempotencyKey(`drv-${randomId()}`);
+      }
+    },
+    [activeProjectId],
+  );
+
+  const handleSelectIncidentType = (nextType: IncidentKind) => {
+    setIncidentType(nextType);
+    setReported(false);
+    rotateKeyIfEditedAfterSubmit(nextType, description);
+  };
+
+  const handleDescriptionChange = (nextDescription: string) => {
+    setDescription(nextDescription);
+    setReported(false);
+    rotateKeyIfEditedAfterSubmit(incidentType, nextDescription);
+  };
+
   const handlePhotoChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -102,12 +230,6 @@ export function SafeDriving() {
     previewUrlRef.current = nextUrl;
     setAttachedPhoto({ name: file.name, previewUrl: nextUrl });
   }, []);
-
-  // Idempotency key — persists across retries of the SAME report so a
-  // flaky-network re-tap replays the server's cached response instead of
-  // duplicating the incident; regenerates after a successful send. Same
-  // Stripe-pattern as IncidentReport.tsx.
-  const [idempotencyKey, setIdempotencyKey] = useState(() => `drv-${randomId()}`);
 
   const { isLoaded } = useJsApiLoader(getMapLoaderConfig());
 
@@ -125,12 +247,17 @@ export function SafeDriving() {
   // from the verified token, writes the audit_logs row and creates the
   // RiskNetwork node (previously client-side addNode).
   //
-  // Offline handling mirrors the closest life-relevant sibling
-  // (IncidentReport.tsx): on network failure we show the es-CL error and
-  // KEEP the form contents — nothing is silently dropped — and the
-  // Idempotency-Key makes the eventual re-tap duplicate-safe.
+  // P28-03: bind targetProjectId before any await; keep Idempotency-Key stable
+  // across unedited retries; never claim "NO fue enviado" when the transport
+  // failed without an HTTP response.
   const handleSendReport = async () => {
     if (!incidentType || !description || !selectedProject) return;
+    const targetProjectId = selectedProject.id;
+    const submittedType = incidentType;
+    const submittedDescription = description;
+    const submittedKey = idempotencyKey;
+    lastSubmittedFingerprintRef.current = `${targetProjectId}|${submittedType}|${submittedDescription}`;
+
     setLoading(true);
     setError(null);
     try {
@@ -147,17 +274,17 @@ export function SafeDriving() {
 
       const authHeader = await apiAuthHeader();
       const res = await fetch(
-        `/api/sprint-k/${selectedProject.id}/driving/incidents`,
+        `/api/sprint-k/${targetProjectId}/driving/incidents`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...(authHeader ? { 'Authorization': authHeader } : {}),
-            'Idempotency-Key': idempotencyKey,
+            'Idempotency-Key': submittedKey,
           },
           body: JSON.stringify({
-            type: incidentType,
-            description,
+            type: submittedType,
+            description: submittedDescription,
             location: locationString,
           }),
         },
@@ -165,6 +292,7 @@ export function SafeDriving() {
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         logger.error('driving_incident_report_failed', { status: res.status, error: body.error });
+        if (currentProjectIdRef.current !== targetProjectId) return;
         setError(t(
           'safeDriving.incident.errorServer',
           'No pudimos registrar el reporte. Inténtalo de nuevo — el formulario conserva lo que escribiste.',
@@ -172,19 +300,29 @@ export function SafeDriving() {
         return;
       }
 
+      clearProjectDraft(targetProjectId);
+      if (currentProjectIdRef.current !== targetProjectId) return;
+      lastSubmittedFingerprintRef.current = null;
       setReported(true);
       setDescription('');
       setIncidentType(null);
       setIdempotencyKey(`drv-${randomId()}`); // next report = fresh key
     } catch (err) {
-      // Network failure (sin señal en ruta) — NUNCA descartar en silencio.
+      // Network failure / dropped response — do NOT claim "NO fue enviado" as
+      // a fact: the server may have processed the POST before the link dropped.
+      // Re-sending with the same Idempotency-Key is duplicate-safe.
       logger.error('driving_incident_report_failed', { error: err });
-      setError(t(
-        'safeDriving.incident.errorOffline',
-        'Sin conexión: el reporte NO fue enviado. Reintenta cuando recuperes señal — el formulario conserva lo que escribiste.',
-      ));
+      if (currentProjectIdRef.current !== targetProjectId) return;
+      setError(
+        t(
+          'safeDriving.incident.errorUnconfirmed',
+          'No se pudo confirmar si el reporte llegó al servidor. Reintenta: no se duplicará.',
+        ),
+      );
     } finally {
-      setLoading(false);
+      if (currentProjectIdRef.current === targetProjectId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -452,7 +590,7 @@ export function SafeDriving() {
             )}
             <div className="grid grid-cols-2 gap-4">
               <button
-                onClick={() => setIncidentType('Accidente')}
+                onClick={() => handleSelectIncidentType('Accidente')}
                 className={`flex flex-col items-center justify-center gap-3 p-6 rounded-2xl border-2 transition-all group ${
                   incidentType === 'Accidente' ? 'border-red-500 bg-red-50 dark:bg-red-500/10' : 'border-default-token hover:border-red-500 hover:bg-red-50 dark:hover:bg-red-500/10'
                 }`}
@@ -461,7 +599,7 @@ export function SafeDriving() {
                 <span className={`text-[10px] font-black uppercase tracking-widest ${incidentType === 'Accidente' ? 'text-red-600 dark:text-red-400' : 'text-secondary-token group-hover:text-red-600 dark:group-hover:text-red-400'}`}>Accidente</span>
               </button>
               <button
-                onClick={() => setIncidentType('Falla Mecánica')}
+                onClick={() => handleSelectIncidentType('Falla Mecánica')}
                 className={`flex flex-col items-center justify-center gap-3 p-6 rounded-2xl border-2 transition-all group ${
                   incidentType === 'Falla Mecánica' ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/10' : 'border-default-token hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10'
                 }`}
@@ -476,7 +614,7 @@ export function SafeDriving() {
               <textarea
                 rows={3}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => handleDescriptionChange(e.target.value)}
                 className="w-full bg-zinc-50 dark:bg-zinc-950 border border-default-token rounded-xl p-4 text-sm text-primary-token focus:ring-2 focus:ring-red-500/50 outline-none resize-none"
                 placeholder="Describa brevemente la situación..."
               />
