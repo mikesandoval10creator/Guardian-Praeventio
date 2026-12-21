@@ -1,28 +1,9 @@
 // Praeventio Guard — F.6 Modo Sin Señal para Inspecciones (offline-first).
 //
 // Endpoints dedicados para `/api/sprint-k/:projectId/inspections*`.
-// Migrado del monolito `sprintK.ts` (2026-05-18) — directiva Sprint K
-// reformulation (docs/SPRINT_K_REFORMULATED.md).
-//
-// Bridges el servicio puro `offlineInspectionService` a una superficie
-// CRUD project-scoped para sync diferida desde IndexedDB.
-//
-// Storage path: `tenants/{tid}/projects/{pid}/inspections/{id}`.
-// One document per inspection session, observations en subarray.
-//
-// 4 endpoints:
-//   GET  /:projectId/inspections[?status=all|in_progress|completed]
-//        → listing top-200 ordenado newest-first (con missing-index
-//          fallback a fetch+sort JS)
-//   POST /:projectId/inspections                              → start
-//   POST /:projectId/inspections/:id/observations             → append
-//   POST /:projectId/inspections/:id/complete                 → close
-//
-// Codex P1+P2 fixes preservados (PR #322):
-//   - No swallow filtered-read failures (FAILED_PRECONDITION-only fallback)
-//   - Observations append vía Firestore transaction (sin race conditions)
-//   - Idempotencia 3-way: same content → 200 dup, completed retry → 200,
-//     content mismatch → 409 id_conflict, completed con nuevo id → 409
+// P42-01: POST /:id/complete now validates required checklist items via
+// `validateSession` for known templates, rejecting incomplete sessions with
+// `400 { error: 'incomplete_checklist', missing }`.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -38,6 +19,11 @@ import {
   assertProjectMember,
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
+import {
+  getInspectionTemplate,
+  validateSession,
+  type InspectionSession,
+} from '../../services/inspections/offlineInspectionService.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
 
@@ -466,6 +452,44 @@ router.post(
           inspection: { id: snap.id, ...existing },
         });
       }
+
+      // P42-01: validate required checklist items via `validateSession` for
+      // known launch templates before marking the inspection completed.
+      const template =
+        typeof existing.templateId === 'string'
+          ? getInspectionTemplate(existing.templateId)
+          : undefined;
+      if (template) {
+        const storedObs = Array.isArray(existing.observations)
+          ? existing.observations
+          : [];
+        const session: InspectionSession = {
+          id: snap.id,
+          templateId: existing.templateId,
+          projectId,
+          workerUid: existing.responsibleUid ?? callerUid,
+          startedAt: Date.parse(existing.startedAt) || 0,
+          syncStatus: 'synced',
+          observations: storedObs
+            .filter(
+              (o): o is StoredInspectionObservation & { itemId: string } =>
+                typeof o.itemId === 'string' && o.itemId.length > 0,
+            )
+            .map((o) => ({
+              itemId: o.itemId,
+              response: { kind: 'yes_no' as const, value: 'yes' as const },
+              ...(o.notes !== undefined ? { notes: o.notes } : {}),
+            })),
+        };
+        const validation = validateSession(session, template);
+        if (!validation.valid) {
+          return res.status(400).json({
+            error: 'incomplete_checklist',
+            missing: validation.missingRequired,
+          });
+        }
+      }
+
       const completedAt = body.completedAt ?? new Date().toISOString();
       await docRef.set(
         { status: 'completed', completedAt },
