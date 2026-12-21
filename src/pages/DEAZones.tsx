@@ -1,5 +1,5 @@
 import { randomId } from '../utils/randomId';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import {
@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Activity,
   FileText,
+  CloudOff,
 } from 'lucide-react';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../services/firebase';
@@ -79,21 +80,67 @@ const EMPTY_REGISTER: RegisterForm = {
   assignedToName: '',
 };
 
+/**
+ * P132-04 guard: ensures a DEA action captured under `originProjectId` cannot
+ * write into a different `activeProjectId` (`Dea` carries no `projectId` field;
+ * membership is determined solely by the subcollection path).
+ */
+export function guardDeaProjectMatch(
+  originProjectId: string | null,
+  activeProjectId: string | null,
+): string | null {
+  if (!originProjectId || !activeProjectId || originProjectId !== activeProjectId) {
+    return 'El proyecto activo cambió. Vuelve a abrir el DEA en el proyecto actual antes de guardar.';
+  }
+  return null;
+}
+
 export function DEAZones() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
+  const activeProjectId = selectedProject?.id ?? null;
 
-  const deasPath = selectedProject ? `projects/${selectedProject.id}/deas` : null;
-  const { data: deas, loading } = useFirestoreCollection<Dea>(deasPath);
+  const deasPath = activeProjectId ? `projects/${activeProjectId}/deas` : null;
+  const {
+    data: deas,
+    loading,
+    error: loadError,
+    fromCache,
+    hasPendingWrites,
+  } = useFirestoreCollection<Dea>(deasPath);
 
   const [selectedDEA, setSelectedDEA] = useState<Dea | null>(null);
+  const [selectedDeaProjectId, setSelectedDeaProjectId] = useState<string | null>(null);
   const [isChecklistOpen, setIsChecklistOpen] = useState(false);
   const [checklist, setChecklist] = useState<ChecklistState>(EMPTY_CHECKLIST);
   const [submitting, setSubmitting] = useState(false);
   const [isRegisterOpen, setIsRegisterOpen] = useState(false);
+  const [registerProjectId, setRegisterProjectId] = useState<string | null>(null);
   const [registerForm, setRegisterForm] = useState<RegisterForm>(EMPTY_REGISTER);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // P132-04: reset modal/selection state whenever the active project changes
+  // (using prevProjectIdRef so initial mount is untouched).
+  const prevProjectIdRef = useRef<string | null>(activeProjectId);
+  useEffect(() => {
+    if (prevProjectIdRef.current === activeProjectId) return;
+    prevProjectIdRef.current = activeProjectId;
+    setSelectedDEA(null);
+    setSelectedDeaProjectId(null);
+    setIsChecklistOpen(false);
+    setChecklist(EMPTY_CHECKLIST);
+    setIsRegisterOpen(false);
+    setRegisterProjectId(null);
+    setRegisterForm(EMPTY_REGISTER);
+    setErrorMessage(null);
+  }, [activeProjectId]);
+
+  // Never expose stale data from a previous project while loading or on read error.
+  const safeDeas = useMemo(() => {
+    if (loading || loadError) return [];
+    return deas ?? [];
+  }, [deas, loading, loadError]);
 
   /**
    * Cada DEA viene crudo de Firestore; le agregamos el status calculado
@@ -101,12 +148,11 @@ export function DEAZones() {
    * recompute si la lista no cambió.
    */
   const enrichedDeas = useMemo(() => {
-    const list = deas ?? [];
-    return list.map((dea) => ({
+    return safeDeas.map((dea) => ({
       ...dea,
       status: computeDeaStatus(dea) as DeaStatus,
     }));
-  }, [deas]);
+  }, [safeDeas]);
 
   const getStatusColor = (status: DeaStatus) => {
     switch (status) {
@@ -132,12 +178,14 @@ export function DEAZones() {
 
   const handlePerformCheck = (dea: Dea) => {
     setSelectedDEA(dea);
+    setSelectedDeaProjectId(selectedProject?.id ?? null);
     setChecklist(EMPTY_CHECKLIST);
     setIsChecklistOpen(true);
     setErrorMessage(null);
   };
 
   const handleRegisterNew = () => {
+    setRegisterProjectId(selectedProject?.id ?? null);
     setRegisterForm(EMPTY_REGISTER);
     setIsRegisterOpen(true);
     setErrorMessage(null);
@@ -148,6 +196,16 @@ export function DEAZones() {
     if (!selectedDEA || !selectedProject || !user) return;
     if (submitting) return;
 
+    const mismatchError = guardDeaProjectMatch(
+      selectedDeaProjectId,
+      selectedProject.id,
+    );
+    if (mismatchError) {
+      setErrorMessage(mismatchError);
+      return;
+    }
+
+    const targetProjectId = selectedDeaProjectId!;
     const completedOk = isChecklistComplete(checklist);
     const performedAt = new Date().toISOString().split('T')[0];
     const inspection: DeaInspection = {
@@ -162,7 +220,7 @@ export function DEAZones() {
     setSubmitting(true);
     setErrorMessage(null);
     try {
-      const basePath = `projects/${selectedProject.id}/deas`;
+      const basePath = `projects/${targetProjectId}/deas`;
       // 1) Append inspection a subcollection (registro inmutable)
       await setDoc(
         doc(db, `${basePath}/${selectedDEA.id}/inspections/${inspection.id}`),
@@ -179,6 +237,7 @@ export function DEAZones() {
       );
       setIsChecklistOpen(false);
       setSelectedDEA(null);
+      setSelectedDeaProjectId(null);
       setChecklist(EMPTY_CHECKLIST);
     } catch (err) {
       logger.error('Error registrando inspección DEA:', err);
@@ -197,6 +256,16 @@ export function DEAZones() {
     e.preventDefault();
     if (!selectedProject || !user) return;
     if (submitting) return;
+
+    const mismatchError = guardDeaProjectMatch(
+      registerProjectId,
+      selectedProject.id,
+    );
+    if (mismatchError) {
+      setErrorMessage(mismatchError);
+      return;
+    }
+
     if (
       !registerForm.location.trim() ||
       !registerForm.batteryExpiry ||
@@ -209,6 +278,7 @@ export function DEAZones() {
       return;
     }
 
+    const targetProjectId = registerProjectId!;
     const id = `dea-${Date.now()}-${randomId()}`;
     const today = new Date().toISOString().split('T')[0];
     const newDea: Dea = {
@@ -229,7 +299,7 @@ export function DEAZones() {
     setErrorMessage(null);
     try {
       await setDoc(
-        doc(db, `projects/${selectedProject.id}/deas/${id}`),
+        doc(db, `projects/${targetProjectId}/deas/${id}`),
         newDea,
       );
       // #4 — mirror to the PUBLIC AED registry (dea_locations) so a bystander in
@@ -242,7 +312,7 @@ export function DEAZones() {
             location: newDea.location,
             coordinates: newDea.coordinates,
             status: computeDeaStatus(newDea),
-            projectId: selectedProject.id,
+            projectId: targetProjectId,
             updatedAt: newDea.createdAt,
           });
         } catch (mirrorErr) {
@@ -250,6 +320,7 @@ export function DEAZones() {
         }
       }
       setIsRegisterOpen(false);
+      setRegisterProjectId(null);
       setRegisterForm(EMPTY_REGISTER);
     } catch (err) {
       logger.error('Error registrando nuevo DEA:', err);
@@ -302,15 +373,29 @@ export function DEAZones() {
             )}
           </p>
         </div>
-        <Button className="shrink-0" onClick={handleRegisterNew}>
-          <Plus className="w-4 h-4 mr-2" />
-          {t('deaZones.registerNew', 'Registrar Nuevo DEA')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          {(fromCache || hasPendingWrites) && !loadError && (
+            <span
+              data-testid="dea-zones-cache-chip"
+              role="status"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+            >
+              <CloudOff className="w-3.5 h-3.5" aria-hidden="true" />
+              {hasPendingWrites
+                ? 'Cambios pendientes de sincronizar'
+                : 'Datos en caché local'}
+            </span>
+          )}
+          <Button className="shrink-0" onClick={handleRegisterNew}>
+            <Plus className="w-4 h-4 mr-2" />
+            {t('deaZones.registerNew', 'Registrar Nuevo DEA')}
+          </Button>
+        </div>
       </div>
 
       {/* #4 — "DEA más cercano a mí": geolocated public-good finder over the
           registered DEAs (those with coordinates). */}
-      <NearestDeaFinder deas={deas} />
+      <NearestDeaFinder deas={safeDeas} />
 
       {/* Stats Overview */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -355,12 +440,27 @@ export function DEAZones() {
         </Card>
       </div>
 
-      {/* Empty state vs grid */}
+      {/* Loading vs read error vs real empty state vs grid (P132-04) */}
       {loading ? (
         <Card className="p-8 text-center">
           <p className="text-muted-token text-sm">
             {t('deaZones.loading', 'Cargando DEAs...')}
           </p>
+        </Card>
+      ) : loadError ? (
+        <Card
+          className="p-6 border-rose-500/30 bg-rose-500/10"
+          data-testid="dea-zones-load-error"
+        >
+          <div className="flex items-start gap-3 text-rose-600 dark:text-rose-300" role="alert">
+            <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="text-sm font-bold">
+                {'No pudimos cargar los DEAs de este proyecto.'}
+              </p>
+              <p className="text-xs opacity-90">{humanErrorMessage(loadError)}</p>
+            </div>
+          </div>
         </Card>
       ) : enrichedDeas.length === 0 ? (
         <Card className="p-12 text-center border-default-token bg-surface">
@@ -524,6 +624,7 @@ export function DEAZones() {
                   onClick={() => {
                     setIsChecklistOpen(false);
                     setSelectedDEA(null);
+                    setSelectedDeaProjectId(null);
                     setChecklist(EMPTY_CHECKLIST);
                   }}
                   disabled={submitting}
@@ -674,6 +775,7 @@ export function DEAZones() {
                   className="flex-1"
                   onClick={() => {
                     setIsRegisterOpen(false);
+                    setRegisterProjectId(null);
                     setRegisterForm(EMPTY_REGISTER);
                   }}
                   disabled={submitting}
