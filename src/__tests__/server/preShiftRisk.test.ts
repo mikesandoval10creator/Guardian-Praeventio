@@ -491,6 +491,99 @@ describe('GET /:projectId/pre-shift-risk — recent incidents', () => {
     expect(args.recentIncidents).toHaveLength(1);
     expect(args.recentIncidents[0].severity).toBe('critical');
   });
+
+  it('P56-05: orders by occurredAt desc so recent incidents beyond the first 200 seeded docs are returned and flags truncation', async () => {
+    seedProject();
+    const shiftDate = '2026-06-15';
+    const shiftStartMs = Date.parse(`${shiftDate}T00:00:00.000Z`);
+    const dayMs = 24 * 60 * 60 * 1000;
+
+    // Seed 205 older incidents FIRST (outside [D-7d, D)) so an unordered limit(200)
+    // would return only old docs and miss all recent ones.
+    for (let i = 0; i < 205; i++) {
+      H.db!._seed(`incidents/old-${String(i).padStart(3, '0')}`, {
+        projectId: PROJECT_ID,
+        severity: 'low',
+        occurredAt: new Date(shiftStartMs - (30 + i) * dayMs).toISOString(),
+      });
+    }
+    // Seed 5 recent incidents AFTER the first 200 docs, inside [D-7d, D).
+    for (let i = 0; i < 5; i++) {
+      H.db!._seed(`incidents/recent-${i}`, {
+        projectId: PROJECT_ID,
+        severity: 'high',
+        occurredAt: new Date(shiftStartMs - (i + 1) * dayMs).toISOString(),
+      });
+    }
+
+    const res = await request(buildApp())
+      .get(`${GET_URL}?date=${shiftDate}`)
+      .set('x-test-uid', CALLER_UID);
+
+    expect(res.status).toBe(200);
+    const args = vi.mocked(composeShiftRiskPanel).mock.calls[0][0];
+    expect(args.recentIncidents.map((i) => i.id).sort()).toEqual([
+      'recent-0',
+      'recent-1',
+      'recent-2',
+      'recent-3',
+      'recent-4',
+    ]);
+    expect(res.body.dataCompleteness).toEqual({
+      complete: false,
+      failedSources: ['incidents_truncated'],
+    });
+  });
+
+  it('P56-05: marks dataCompleteness incomplete when exactly 200 incidents are returned', async () => {
+    seedProject();
+    const shiftDate = '2026-06-15';
+    const shiftStartMs = Date.parse(`${shiftDate}T00:00:00.000Z`);
+    const hourMs = 60 * 60 * 1000;
+
+    for (let i = 0; i < 200; i++) {
+      H.db!._seed(`incidents/exact-${String(i).padStart(3, '0')}`, {
+        projectId: PROJECT_ID,
+        severity: 'low',
+        occurredAt: new Date(shiftStartMs - (i + 1) * hourMs).toISOString(),
+      });
+    }
+
+    const res = await request(buildApp())
+      .get(`${GET_URL}?date=${shiftDate}`)
+      .set('x-test-uid', CALLER_UID);
+
+    expect(res.status).toBe(200);
+    expect(res.body.dataCompleteness).toEqual({
+      complete: false,
+      failedSources: ['incidents_truncated'],
+    });
+  });
+
+  it('P56-05: keeps dataCompleteness complete when 199 incidents are returned', async () => {
+    seedProject();
+    const shiftDate = '2026-06-15';
+    const shiftStartMs = Date.parse(`${shiftDate}T00:00:00.000Z`);
+    const hourMs = 60 * 60 * 1000;
+
+    for (let i = 0; i < 199; i++) {
+      H.db!._seed(`incidents/under-${String(i).padStart(3, '0')}`, {
+        projectId: PROJECT_ID,
+        severity: 'low',
+        occurredAt: new Date(shiftStartMs - (i + 1) * hourMs).toISOString(),
+      });
+    }
+
+    const res = await request(buildApp())
+      .get(`${GET_URL}?date=${shiftDate}`)
+      .set('x-test-uid', CALLER_UID);
+
+    expect(res.status).toBe(200);
+    expect(res.body.dataCompleteness).toEqual({
+      complete: true,
+      failedSources: [],
+    });
+  });
 });
 
 describe('GET /:projectId/pre-shift-risk — selected UTC day incident window', () => {

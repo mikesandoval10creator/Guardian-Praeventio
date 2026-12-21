@@ -15,8 +15,8 @@
 //   - normalizeSeverity para incidentes ES legacy
 //   - coerceToDate unificado (ISO/Timestamp/epoch/YYYY-MM-DD)
 //   - Hire date desde 5 paths (hireDate/joinedAt/startDate/hiredAt/createdAt)
-//   - Incidents window por createdAt fallback (sin requerir índice
-//     occurredAt nuevo)
+//   - Incidents ordered by occurredAt desc (uses existing composite index
+//     projectId ASC + occurredAt DESC) with truncation reporting
 //   - Tasks ±24h alrededor de la fecha del turno, filtrado JS
 //   - Equipment merge legacy assets + canonical tenant store
 //   - Weather nested paths (weather/current/data) + km/h→m/s back-convert
@@ -37,6 +37,7 @@ import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
 
 const router = Router();
+const INCIDENT_PAGE_LIMIT = 200;
 
 // ── Guard helpers ─────────────────────────────────────────────────────
 
@@ -252,7 +253,16 @@ router.get('/:projectId/pre-shift-risk', verifyAuth, async (req, res) => {
         });
       }),
       safeRead('incidents', async () => {
-        const snap = await byProject('incidents').limit(200).get();
+        // P56-05: order by recency using the existing composite index
+        // (incidents: projectId ASC, occurredAt DESC) so projects with >200
+        // incidents do not drop recent events, and flag truncation explicitly.
+        const snap = await byProject('incidents')
+          .orderBy('occurredAt', 'desc')
+          .limit(INCIDENT_PAGE_LIMIT)
+          .get();
+        if (snap.size >= INCIDENT_PAGE_LIMIT) {
+          failedSources.push('incidents_truncated');
+        }
         // Seven complete UTC days before the selected day: [D - 7d, D).
         // Do not include incidents at/after the selected day's start.
         const incidentWindowEndMs = shiftDayStart.getTime();
