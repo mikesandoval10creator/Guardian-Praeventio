@@ -266,9 +266,15 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     fireEvent.change(screen.getByPlaceholderText('Recepción Principal'), {
       target: { value: 'Bodega Sur' },
     });
-    const dateInputs = container.querySelectorAll('input[type="date"]');
-    fireEvent.change(dateInputs[0], { target: { value: '2028-06-01' } });
-    fireEvent.change(dateInputs[1], { target: { value: '2028-06-01' } });
+    // Re-query the date inputs after each change: the framer-motion mock
+    // remounts the modal subtree on re-render, so a NodeList captured once
+    // holds detached nodes and later change events never reach React.
+    fireEvent.change(container.querySelectorAll('input[type="date"]')[0], {
+      target: { value: '2028-06-01' },
+    });
+    fireEvent.change(container.querySelectorAll('input[type="date"]')[1], {
+      target: { value: '2028-06-01' },
+    });
     fireEvent.change(screen.getByPlaceholderText('Nombre del responsable'), {
       target: { value: 'Ana Soto' },
     });
@@ -304,8 +310,13 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     // Now submit complete checklist (all 5 checked) → criticalOverride: false.
     H.setDoc.mockClear();
     fireEvent.click(screen.getByText('Realizar Inspección'));
-    const checkboxes = screen.getAllByRole('checkbox');
-    checkboxes.forEach((cb) => fireEvent.click(cb));
+    // Re-query every checkbox right before clicking it (same remount/stale-node
+    // reason as the date inputs above); clicking a captured NodeList only
+    // toggles the first box.
+    for (let i = 0; i < 5; i += 1) {
+      const boxes = screen.getAllByRole('checkbox');
+      fireEvent.click(boxes[i]);
+    }
     fireEvent.click(screen.getByText('Guardar Inspección'));
 
     await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(2));
