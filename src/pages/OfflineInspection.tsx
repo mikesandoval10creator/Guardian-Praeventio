@@ -49,6 +49,7 @@ import { randomId } from '../utils/randomId';
 import { logger } from '../utils/logger';
 import { auth } from '../services/firebase';
 import {
+  MAX_OBSERVATION_ATTEMPTS,
   acquireFlushLock,
   clearOutboxForOtherUsers,
   enqueueInspectionStart,
@@ -62,11 +63,23 @@ import {
   markObservationSynced,
   rekeyObservation,
   releaseFlushLock,
+  retryObservation,
   type PendingInspection,
   type PendingObservation,
 } from '../services/inspections/inspectionOutbox';
 import { uploadInspectionPhoto } from '../services/inspections/inspectionPhotoUpload';
-import { humanErrorMessage } from '../lib/humanError';
+import { errorCodeOf, humanErrorMessage } from '../lib/humanError';
+
+const ALREADY_COMPLETED_NOTICE =
+  'La inspección ya fue cerrada en el servidor; esta observación no se envió. Revisar con el supervisor.';
+
+function isDeadLetterObservation(ob: PendingObservation): boolean {
+  return (
+    ob.status === 'dead' ||
+    ob.deadLetterAt !== undefined ||
+    ob.attempts >= MAX_OBSERVATION_ATTEMPTS
+  );
+}
 
 
 // ────────────────────────────────────────────────────────────────────────
@@ -278,8 +291,14 @@ export function OfflineInspection() {
         }
       }
       const pendingInspectionIdSet = new Set(insps.map((i) => i.id));
+      const nowMs = Date.now();
       for (const ob of obs) {
         if (ob.syncedAt) continue;
+        // P42-06: skip dead-letter rows and rows still within exponential backoff.
+        if (isDeadLetterObservation(ob)) continue;
+        if (typeof ob.nextAttemptAt === 'number' && ob.nextAttemptAt > nowMs) {
+          continue;
+        }
         // Skip observations whose parent inspection is still pending
         // AND failed to sync in this same pass — posting them now
         // would 404 (inspection_not_found). They stay in pending state
@@ -323,12 +342,18 @@ export function OfflineInspection() {
           });
           await markObservationSynced(ob.observationId);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          // Codex PR #322 P2 #2: 409 observation_id_conflict means the
-          // server already has a DIFFERENT observation under this id.
-          // Re-key with a fresh UUID so the next flush succeeds.
-          if (/observation_id_conflict/i.test(msg)) {
+          const code = errorCodeOf(err);
+          const msg = humanErrorMessage(err);
+          // P42-06: detect 409 conflicts by structured API code (not regex on humanized copy).
+          if (code === 'observation_id_conflict') {
             await rekeyObservation(ob.observationId, randomId());
+          } else if (code === 'inspection_already_completed') {
+            // No server endpoint reopens a completed inspection: dead-letter for supervisor review.
+            await markObservationFailed(
+              ob.observationId,
+              'inspection_already_completed',
+              { deadLetter: true },
+            );
           } else {
             await markObservationFailed(ob.observationId, msg);
           }
@@ -793,6 +818,7 @@ export function OfflineInspection() {
           onClose={() => setDetailId(null)}
           onRefetch={() => resp.refetch?.()}
           onOutboxChange={refreshOutbox}
+          onRetryFlush={() => void flushOutbox()}
           onObservationAdded={(observation) => {
             // Codex PR #322 P2 #1 (detail flavor): optimistically push
             // the newly captured observation into the same in-memory
@@ -844,6 +870,7 @@ interface InspectionDetailModalProps {
   onClose: () => void;
   onRefetch: () => void;
   onOutboxChange: () => void | Promise<void>;
+  onRetryFlush: () => void;
   onObservationAdded: (observation: InspectionObservationRecord) => void;
 }
 
@@ -856,6 +883,7 @@ function InspectionDetailModal({
   onClose,
   onRefetch,
   onOutboxChange,
+  onRetryFlush,
   onObservationAdded,
 }: InspectionDetailModalProps) {
   const { t } = useTranslation();
@@ -878,7 +906,16 @@ function InspectionDetailModal({
   // and subsequent observation POSTs are rejected with
   // inspection_already_completed → silent data loss).
   const pendingCount = pendingObservations.length;
+  const deadLetterObservations = pendingObservations.filter(isDeadLetterObservation);
+  const allPendingAreDeadLetter =
+    pendingCount > 0 && deadLetterObservations.length === pendingCount;
   const completionBlocked = saving || pendingCount > 0;
+
+  const handleRetryDeadLetter = async (observationId: string) => {
+    await retryObservation(observationId);
+    await onOutboxChange();
+    onRetryFlush();
+  };
 
   const handleAddObservation = async () => {
     const trimmedNotes = notes.trim();
@@ -958,10 +995,9 @@ function InspectionDetailModal({
         recordedAt,
       };
 
-      // Codex PR #322 P2 #2: 409 observation_id_conflict on the
-      // server (id collides with a DIFFERENT observation) is retried
-      // with a fresh UUID. We bound the loop to 3 attempts so a
-      // pathological server never spins us forever.
+      // Codex PR #322 P2 #2 + P42-06: 409 observation_id_conflict is detected
+      // by structured `errorCodeOf(err)` (never regex on humanized copy) and
+      // retried with a fresh UUID, bounded to 3 attempts.
       let attempt = 0;
       let lastError: unknown = null;
       let success: InspectionObservationRecord | null = null;
@@ -974,8 +1010,7 @@ function InspectionDetailModal({
           success = result;
         } catch (err) {
           lastError = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/observation_id_conflict/i.test(msg)) {
+          if (errorCodeOf(err) === 'observation_id_conflict') {
             const fresh = randomId();
             await rekeyObservation(observationId, fresh);
             observationId = fresh;
@@ -1003,10 +1038,21 @@ function InspectionDetailModal({
       setPhotoBlob(null);
       onRefetch();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await markObservationFailed(observationId, msg);
-      await onOutboxChange();
-      setObsError(msg);
+      const code = errorCodeOf(err);
+      if (code === 'inspection_already_completed') {
+        await markObservationFailed(
+          observationId,
+          'inspection_already_completed',
+          { deadLetter: true },
+        );
+        await onOutboxChange();
+        setObsError(ALREADY_COMPLETED_NOTICE);
+      } else {
+        const msg = humanErrorMessage(err);
+        await markObservationFailed(observationId, msg);
+        await onOutboxChange();
+        setObsError(msg);
+      }
       logger.error('offlineInspection.observation.failed', err);
     } finally {
       setSaving(false);
@@ -1124,6 +1170,59 @@ function InspectionDetailModal({
           )}
         </div>
 
+        {/* P42-06: Supervisable dead-letter observations requiring manual retry or supervisor review */}
+        {deadLetterObservations.length > 0 && (
+          <div
+            className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 space-y-2"
+            role="alert"
+            data-testid="offline-inspection-dead-letter-list"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {`Observaciones retenidas sin enviar (${deadLetterObservations.length})`}
+              </span>
+            </div>
+            <ul className="space-y-1.5">
+              {deadLetterObservations.map((ob) => {
+                const isAlreadyClosed =
+                  ob.lastError === 'inspection_already_completed';
+                return (
+                  <li
+                    key={ob.observationId}
+                    className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/20 bg-surface p-2.5 text-xs"
+                    data-testid={`offline-inspection-dead-letter-${ob.observationId}`}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      {ob.notes && (
+                        <p className="font-medium text-primary-token truncate">
+                          {ob.notes}
+                        </p>
+                      )}
+                      <p className="text-rose-600 dark:text-rose-400">
+                        {isAlreadyClosed
+                          ? ALREADY_COMPLETED_NOTICE
+                          : humanErrorMessage(
+                              ob.lastError ??
+                                'No se pudo sincronizar esta observación tras varios intentos.',
+                            )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryDeadLetter(ob.observationId)}
+                      className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide bg-rose-500 text-white hover:bg-rose-600"
+                      data-testid={`offline-inspection-retry-${ob.observationId}`}
+                    >
+                      {t('common.retry', 'Reintentar')}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
         {/* Add observation form (only when in_progress) */}
         {!isCompleted && (
           <div
@@ -1234,7 +1333,9 @@ function InspectionDetailModal({
         {!isCompleted && (
           <div className="pt-2 border-t border-default-token flex items-center justify-between gap-2">
             <p className="text-[11px] text-secondary-token">
-              {completionBlocked && pendingCount > 0
+              {allPendingAreDeadLetter
+                ? `Hay ${deadLetterObservations.length} observación(es) retenida(s) con error; reinténtalas o revísalas antes de cerrar.`
+                : completionBlocked && pendingCount > 0
                 ? t(
                     'inspections.detail.complete.syncing',
                     'Sincronizando {{count}} observaciones… espera antes de cerrar.',
