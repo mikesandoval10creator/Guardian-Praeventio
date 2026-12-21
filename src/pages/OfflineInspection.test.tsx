@@ -14,6 +14,8 @@
 //      Storage, sends real Storage path (never file name), and survives failure/remount.
 //   9. P42-06: structured ApiError 409 detection (observation_id_conflict rekey,
 //      inspection_already_completed dead-letter), exponential backoff, and manual retry.
+//  10. P42-02: durable offline completion queue, start-pending guard, ordered
+//      flush on reconnect, and 409 inspection_already_completed → synced.
 //
 // Hermetic: hooks, contexts and online status are mocked so the test
 // has no fetch, no Firestore, no router state. Pattern mirrors
@@ -88,9 +90,6 @@ vi.mock('../hooks/useOfflineInspections', () => ({
   completeInspection: (...args: unknown[]) => completeInspectionSpy(...args),
 }));
 
-// Codex PR #322 P2 #3: the page now reads the signed-in caller's uid
-// from Firebase to populate responsibleUid. Mock the auth surface so
-// the tests don't pull in the Firebase SDK init path.
 vi.mock('../services/firebase', () => ({
   auth: { currentUser: { uid: 'u_inspector' } },
   storage: {},
@@ -104,20 +103,26 @@ vi.mock('../services/inspections/inspectionPhotoUpload', () => ({
     uploadInspectionPhotoSpy(...args),
 }));
 
-// Codex PR #322 P1 #3: the page now enqueues into IndexedDB before
-// calling the network. Mock the outbox module with plain spies so the
-// test stays hermetic (no fake-indexeddb plumbing required) and we can
-// assert the enqueue ordering.
 const enqueueInspectionStartSpy = vi.fn();
 const enqueueObservationSpy = vi.fn();
+const enqueueCompletionSpy = vi.fn();
 const markInspectionSyncedSpy = vi.fn();
 const markInspectionFailedSpy = vi.fn();
 const markObservationPhotoUploadedSpy = vi.fn();
 const markObservationSyncedSpy = vi.fn();
 const markObservationFailedSpy = vi.fn();
+const markCompletionSyncedSpy = vi.fn();
+const markCompletionFailedSpy = vi.fn();
 const rekeyObservationSpy = vi.fn();
 const retryObservationSpy = vi.fn();
-let mockPendingInspections: Array<{ id: string }> = [];
+const retryCompletionSpy = vi.fn();
+let mockPendingInspections: Array<{
+  id: string;
+  projectId?: string;
+  templateId?: string;
+  responsibleUid?: string;
+  startedAt?: string;
+}> = [];
 let mockPendingObservations: Array<{
   observationId: string;
   inspectionId: string;
@@ -133,7 +138,18 @@ let mockPendingObservations: Array<{
   photoUploadedPath?: string;
   photoStoragePath?: string;
 }> = [];
-// Codex round 2 additions: module-level flush lock, cross-user purge.
+let mockPendingCompletions: Array<{
+  id: string;
+  projectId: string;
+  inspectionId: string;
+  completedAt: string;
+  status: 'pending' | 'synced' | 'failed' | 'dead';
+  attempts: number;
+  lastError?: string;
+  nextAttemptAt?: number;
+  deadLetterAt?: number;
+  syncedAt?: number;
+}> = [];
 const acquireFlushLockSpy = vi.fn();
 const releaseFlushLockSpy = vi.fn();
 const clearOutboxForOtherUsersSpy = vi.fn();
@@ -146,11 +162,13 @@ vi.mock('../services/inspections/inspectionOutbox', () => ({
   enqueueInspectionStart: (...args: unknown[]) =>
     enqueueInspectionStartSpy(...args),
   enqueueObservation: (...args: unknown[]) => enqueueObservationSpy(...args),
-  // Accept both (ownerUid?) and (inspectionId?, ownerUid?) call shapes.
+  enqueueCompletion: (...args: unknown[]) => enqueueCompletionSpy(...args),
   listPendingInspections: (..._args: unknown[]) =>
     Promise.resolve(mockPendingInspections),
   listPendingObservations: (..._args: unknown[]) =>
     Promise.resolve(mockPendingObservations),
+  listPendingCompletions: (..._args: unknown[]) =>
+    Promise.resolve(mockPendingCompletions),
   markInspectionSynced: (...args: unknown[]) =>
     markInspectionSyncedSpy(...args),
   markInspectionFailed: (...args: unknown[]) =>
@@ -161,12 +179,15 @@ vi.mock('../services/inspections/inspectionOutbox', () => ({
     markObservationSyncedSpy(...args),
   markObservationFailed: (...args: unknown[]) =>
     markObservationFailedSpy(...args),
+  markCompletionSynced: (...args: unknown[]) =>
+    markCompletionSyncedSpy(...args),
+  markCompletionFailed: (...args: unknown[]) =>
+    markCompletionFailedSpy(...args),
   rekeyObservation: (...args: unknown[]) => rekeyObservationSpy(...args),
   retryObservation: (...args: unknown[]) => retryObservationSpy(...args),
+  retryCompletion: (...args: unknown[]) => retryCompletionSpy(...args),
 }));
 
-// Predictable id so we can assert the start payload without coupling
-// to the runtime random output.
 vi.mock('../utils/randomId', () => ({
   randomId: () => 'rid_fixed',
 }));
@@ -208,11 +229,16 @@ beforeEach(() => {
     recordedBy: 'u_inspector',
   });
   completeInspectionSpy.mockReset();
+  completeInspectionSpy.mockResolvedValue(
+    inspectionRecord({ id: 'insp_1', status: 'completed' }),
+  );
   uploadInspectionPhotoSpy.mockReset();
   enqueueInspectionStartSpy.mockReset();
   enqueueInspectionStartSpy.mockResolvedValue(undefined);
   enqueueObservationSpy.mockReset();
   enqueueObservationSpy.mockResolvedValue(undefined);
+  enqueueCompletionSpy.mockReset();
+  enqueueCompletionSpy.mockResolvedValue(undefined);
   markInspectionSyncedSpy.mockReset();
   markInspectionSyncedSpy.mockResolvedValue(undefined);
   markInspectionFailedSpy.mockReset();
@@ -223,11 +249,16 @@ beforeEach(() => {
   markObservationSyncedSpy.mockResolvedValue(undefined);
   markObservationFailedSpy.mockReset();
   markObservationFailedSpy.mockResolvedValue(undefined);
+  markCompletionSyncedSpy.mockReset();
+  markCompletionSyncedSpy.mockResolvedValue(undefined);
+  markCompletionFailedSpy.mockReset();
+  markCompletionFailedSpy.mockResolvedValue(undefined);
   rekeyObservationSpy.mockReset();
   rekeyObservationSpy.mockResolvedValue(null);
   retryObservationSpy.mockReset();
   retryObservationSpy.mockResolvedValue(null);
-  // Codex round 2 — new helpers.
+  retryCompletionSpy.mockReset();
+  retryCompletionSpy.mockResolvedValue(null);
   acquireFlushLockSpy.mockReset();
   acquireFlushLockSpy.mockReturnValue(true);
   releaseFlushLockSpy.mockReset();
@@ -235,6 +266,7 @@ beforeEach(() => {
   clearOutboxForOtherUsersSpy.mockResolvedValue(0);
   mockPendingInspections = [];
   mockPendingObservations = [];
+  mockPendingCompletions = [];
 });
 
 describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
@@ -315,7 +347,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
     mockResp = emptyState();
     render(<OfflineInspection />);
-    // Initial filter is in_progress (default).
     expect(lastHookOpts).toMatchObject({ status: 'in_progress' });
     fireEvent.click(screen.getByTestId('offline-inspection-filter-completed'));
     expect(lastHookOpts).toMatchObject({ status: 'completed' });
@@ -340,12 +371,9 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
       expect.objectContaining({
         id: 'rid_fixed',
         templateId: 'tpl_altura_v1',
-        // Codex PR #322 P2 #3 — actual caller, not 'self'.
         responsibleUid: 'u_inspector',
       }),
     );
-    // Codex PR #322 P1 #3: the outbox enqueue runs BEFORE the network
-    // call so a sudden offline doesn't lose the session.
     expect(enqueueInspectionStartSpy).toHaveBeenCalledTimes(1);
     expect(enqueueInspectionStartSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -355,8 +383,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
         responsibleUid: 'u_inspector',
       }),
     );
-    // The refetch must run after a successful create so the list
-    // reflects the new session immediately.
     expect(refetchSpy).toHaveBeenCalled();
   });
 
@@ -364,8 +390,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
     mockResp = emptyState();
     render(<OfflineInspection />);
-    // Switch to "Completadas" — without the optimistic + filter-switch
-    // logic the new in_progress session would be invisible.
     fireEvent.click(screen.getByTestId('offline-inspection-filter-completed'));
     fireEvent.click(screen.getByTestId('offline-inspection-new-btn'));
     fireEvent.click(screen.getByTestId('offline-inspection-new-confirm'));
@@ -374,8 +398,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
         screen.getByTestId('offline-inspection-detail-modal'),
       ).toBeInTheDocument();
     });
-    // Filter should have flipped back to in_progress so the new
-    // session is visible in the underlying list too.
     expect(lastHookOpts).toMatchObject({ status: 'in_progress' });
   });
 
@@ -390,9 +412,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     await waitFor(() => {
       expect(enqueueInspectionStartSpy).toHaveBeenCalledTimes(1);
     });
-    // The outbox enqueue still happened, the network attempt failed,
-    // and we marked the outbox entry as failed (it stays in the queue
-    // for next flush).
     await waitFor(() => {
       expect(markInspectionFailedSpy).toHaveBeenCalledWith(
         'rid_fixed',
@@ -403,7 +422,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
   });
 
   it('Codex PR #322 P2 #3: bloquea el inicio si el usuario no está autenticado', async () => {
-    // Re-mock auth.currentUser as null for this scenario.
     const firebaseMod = await import('../services/firebase');
     const originalUser = firebaseMod.auth.currentUser;
     Object.defineProperty(firebaseMod.auth, 'currentUser', {
@@ -417,14 +435,12 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     fireEvent.click(screen.getByTestId('offline-inspection-new-btn'));
     fireEvent.click(screen.getByTestId('offline-inspection-new-confirm'));
     await waitFor(() => {
-      // An inline error should surface inside the modal.
       expect(
         screen.getByText(/iniciar sesión antes de iniciar una inspección/i),
       ).toBeInTheDocument();
     });
     expect(startInspectionSpy).not.toHaveBeenCalled();
     expect(enqueueInspectionStartSpy).not.toHaveBeenCalled();
-    // Restore for other tests.
     Object.defineProperty(firebaseMod.auth, 'currentUser', {
       value: originalUser,
       writable: true,
@@ -449,8 +465,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     expect(
       screen.getByTestId('offline-inspection-detail-modal'),
     ).toBeInTheDocument();
-    // Empty observation guard: clicking save with no input should
-    // surface an inline error and NOT call the API.
     fireEvent.click(screen.getByTestId('offline-inspection-detail-save-obs'));
     await waitFor(() => {
       expect(
@@ -459,7 +473,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     });
     expect(addObservationSpy).not.toHaveBeenCalled();
     expect(enqueueObservationSpy).not.toHaveBeenCalled();
-    // Now fill the notes field and save.
     fireEvent.change(screen.getByTestId('offline-inspection-detail-notes'), {
       target: { value: 'Falta señalética en pasillo norte.' },
     });
@@ -475,7 +488,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
         notes: 'Falta señalética en pasillo norte.',
       }),
     );
-    // Codex PR #322 P1 #3 — outbox enqueue runs BEFORE the network call.
     expect(enqueueObservationSpy).toHaveBeenCalledTimes(1);
     expect(enqueueObservationSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -485,7 +497,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
         notes: 'Falta señalética en pasillo norte.',
       }),
     );
-    // …and we mark it synced on success.
     expect(markObservationSyncedSpy).toHaveBeenCalledWith('rid_fixed');
   });
 
@@ -499,8 +510,6 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
       error: null,
       refetch: refetchSpy,
     };
-    // First call rejects with structured ApiError (humanized message does NOT contain the code),
-    // second succeeds — proving detection is by code, not regex on Error.message.
     addObservationSpy
       .mockRejectedValueOnce(
         new ApiError(
@@ -546,17 +555,14 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     ];
     render(<OfflineInspection />);
     fireEvent.click(screen.getByTestId('offline-inspection-card-insp_busy'));
-    // Wait for the outbox-read effect to populate state.
     await waitFor(() => {
       const btn = screen.getByTestId(
         'offline-inspection-detail-complete',
       ) as HTMLButtonElement;
       expect(btn.disabled).toBe(true);
     });
-    // The complete API is never called — guard worked.
     fireEvent.click(screen.getByTestId('offline-inspection-detail-complete'));
     expect(completeInspectionSpy).not.toHaveBeenCalled();
-    // The "Sincronizando N observaciones…" hint shows the count.
     expect(screen.getByText(/Sincronizando 1 observaciones/i)).toBeInTheDocument();
   });
 });
@@ -600,7 +606,6 @@ describe('<OfflineInspection /> — P42-03 photo Blob persistence and Storage up
       expect(addObservationSpy).toHaveBeenCalledTimes(1);
     });
 
-    // Outbox receives the real Blob, never photoStoragePath: 'foto.jpg'.
     expect(enqueueObservationSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         observationId: 'rid_fixed',
@@ -617,7 +622,6 @@ describe('<OfflineInspection /> — P42-03 photo Blob persistence and Storage up
     >;
     expect(enqueuedArg.photoStoragePath).toBeUndefined();
 
-    // Upload runs with project-scoped identifiers + Blob.
     expect(uploadInspectionPhotoSpy).toHaveBeenCalledWith({
       projectId: 'p1',
       inspectionId: 'i1',
@@ -630,7 +634,6 @@ describe('<OfflineInspection /> — P42-03 photo Blob persistence and Storage up
       contentType: 'image/jpeg',
     });
 
-    // Observation POST receives the real Storage path, never 'foto.jpg'.
     expect(addObservationSpy).toHaveBeenCalledWith(
       'p1',
       'i1',
@@ -841,7 +844,6 @@ describe('<OfflineInspection /> — P42-06 structured 409 rekey, backoff & dead-
 
     render(<OfflineInspection />);
 
-    // Dead-letter row is NOT auto-posted by flushOutbox.
     await waitFor(() => {
       expect(acquireFlushLockSpy).toHaveBeenCalled();
     });
@@ -889,10 +891,8 @@ describe('<OfflineInspection /> — P42-06 structured 409 rekey, backoff & dead-
         observedDelays.push(row.nextAttemptAt! - Date.now());
       }
 
-      // Exponential growth: 2s, 4s, 8s, 16s.
       expect(observedDelays).toEqual([2_000, 4_000, 8_000, 16_000]);
 
-      // 5th failure transitions to dead-letter.
       await actualOutbox.markObservationFailed('o_backoff', 'err-final');
       const [deadRow] = await actualOutbox.listPendingObservations('i1');
       expect(deadRow.status).toBe('dead');
@@ -900,7 +900,6 @@ describe('<OfflineInspection /> — P42-06 structured 409 rekey, backoff & dead-
       expect(deadRow.deadLetterAt).toBe(baseTime);
       expect(deadRow.nextAttemptAt).toBeUndefined();
 
-      // Manual retry resets attempts and clears backoff/dead-letter.
       await actualOutbox.retryObservation('o_backoff');
       const [resetRow] = await actualOutbox.listPendingObservations('i1');
       expect(resetRow.status).toBe('pending');
@@ -911,6 +910,185 @@ describe('<OfflineInspection /> — P42-06 structured 409 rekey, backoff & dead-
       actualOutbox.__resetInspectionOutboxForTests();
     } finally {
       vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('<OfflineInspection /> — P42-02 durable offline completion queue', () => {
+  it('(a) queues completion when offline, keeps modal open with queued banner, and flushes start → obs → complete in order on reconnect', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockIsOnline = false;
+    mockResp = {
+      data: {
+        inspections: [inspectionRecord({ id: 'insp_off', observations: [] })],
+      },
+      loading: false,
+      error: null,
+      refetch: refetchSpy,
+    };
+    completeInspectionSpy.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    const { unmount } = render(<OfflineInspection />);
+    fireEvent.click(screen.getByTestId('offline-inspection-card-insp_off'));
+    fireEvent.click(screen.getByTestId('offline-inspection-detail-complete'));
+
+    await waitFor(() => {
+      expect(enqueueCompletionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'insp_off',
+          projectId: 'p1',
+          inspectionId: 'insp_off',
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(markCompletionFailedSpy).toHaveBeenCalledTimes(1);
+    });
+    // Modal stays open (not closed as success) and shows queued notice.
+    expect(screen.getByTestId('offline-inspection-detail-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('offline-inspection-complete-queued').textContent).toMatch(
+      /Cierre en cola/i,
+    );
+    unmount();
+
+    // Now reconnect with start + observation + completion in the outbox → flush in strict order.
+    const order: string[] = [];
+    startInspectionSpy.mockImplementation(async () => {
+      order.push('start');
+      return inspectionRecord({ id: 'insp_seq' });
+    });
+    addObservationSpy.mockImplementation(async () => {
+      order.push('observe');
+      return { observationId: 'obs_seq', recordedAt: '2026-05-17T10:02:00.000Z', recordedBy: 'u_inspector' };
+    });
+    completeInspectionSpy.mockImplementation(async () => {
+      order.push('complete');
+      return inspectionRecord({ id: 'insp_seq', status: 'completed' });
+    });
+
+    mockIsOnline = true;
+    mockPendingInspections = [
+      {
+        id: 'insp_seq',
+        projectId: 'p1',
+        templateId: 'tpl_altura_v1',
+        responsibleUid: 'u_inspector',
+        startedAt: '2026-05-17T10:00:00.000Z',
+      },
+    ];
+    mockPendingObservations = [
+      {
+        observationId: 'obs_seq',
+        inspectionId: 'insp_seq',
+        projectId: 'p1',
+        notes: 'Hallazgo offline',
+        recordedAt: '2026-05-17T10:01:00.000Z',
+        status: 'pending',
+        attempts: 0,
+      },
+    ];
+    mockPendingCompletions = [
+      {
+        id: 'insp_seq',
+        projectId: 'p1',
+        inspectionId: 'insp_seq',
+        completedAt: '2026-05-17T10:05:00.000Z',
+        status: 'pending',
+        attempts: 0,
+      },
+    ];
+
+    render(<OfflineInspection />);
+    await waitFor(() => {
+      expect(markCompletionSyncedSpy).toHaveBeenCalledWith('insp_seq');
+    });
+    expect(order).toEqual(['start', 'observe', 'complete']);
+  });
+
+  it('(b) blocks closing when the inspection start is still pending in the outbox', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockIsOnline = false;
+    mockResp = {
+      data: {
+        inspections: [inspectionRecord({ id: 'insp_unstarted', observations: [] })],
+      },
+      loading: false,
+      error: null,
+      refetch: refetchSpy,
+    };
+    mockPendingInspections = [{ id: 'insp_unstarted' }];
+
+    render(<OfflineInspection />);
+    fireEvent.click(screen.getByTestId('offline-inspection-card-insp_unstarted'));
+
+    await waitFor(() => {
+      const btn = screen.getByTestId('offline-inspection-detail-complete') as HTMLButtonElement;
+      expect(btn.disabled).toBe(true);
+    });
+    fireEvent.click(screen.getByTestId('offline-inspection-detail-complete'));
+    expect(enqueueCompletionSpy).not.toHaveBeenCalled();
+    expect(completeInspectionSpy).not.toHaveBeenCalled();
+  });
+
+  it('(c) marks completion synced (no infinite retry) when server returns 409 inspection_already_completed', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockIsOnline = true;
+    mockResp = emptyState();
+    mockPendingCompletions = [
+      {
+        id: 'insp_already',
+        projectId: 'p1',
+        inspectionId: 'insp_already',
+        completedAt: '2026-05-17T10:05:00.000Z',
+        status: 'pending',
+        attempts: 0,
+      },
+    ];
+    completeInspectionSpy.mockRejectedValueOnce(
+      new ApiError('inspection_already_completed', 'Ya cerrada', 409),
+    );
+
+    render(<OfflineInspection />);
+    await waitFor(() => {
+      expect(markCompletionSyncedSpy).toHaveBeenCalledWith('insp_already');
+    });
+    expect(markCompletionFailedSpy).not.toHaveBeenCalled();
+  });
+
+  it('(d) real inspectionOutbox persists pending completions with backoff and manual retry', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    try {
+      const actualOutbox = await vi.importActual<
+        typeof import('../services/inspections/inspectionOutbox')
+      >('../services/inspections/inspectionOutbox');
+      actualOutbox.__resetInspectionOutboxForTests();
+
+      await actualOutbox.enqueueCompletion({
+        id: 'insp_c1',
+        projectId: 'p1',
+        inspectionId: 'insp_c1',
+        ownerUid: 'u_inspector',
+        completedAt: '2026-06-15T12:00:00.000Z',
+      });
+      expect(await actualOutbox.listPendingCompletions('u_inspector')).toHaveLength(1);
+
+      await actualOutbox.markCompletionFailed('insp_c1', 'offline');
+      const [failed] = await actualOutbox.listPendingCompletions('u_inspector');
+      expect(failed.status).toBe('failed');
+      expect(failed.attempts).toBe(1);
+      expect(typeof failed.nextAttemptAt).toBe('number');
+
+      await actualOutbox.retryCompletion('insp_c1');
+      const [retried] = await actualOutbox.listPendingCompletions('u_inspector');
+      expect(retried.status).toBe('pending');
+      expect(retried.attempts).toBe(0);
+
+      await actualOutbox.markCompletionSynced('insp_c1');
+      expect(await actualOutbox.listPendingCompletions('u_inspector')).toHaveLength(0);
+
+      actualOutbox.__resetInspectionOutboxForTests();
+    } finally {
       vi.unstubAllGlobals();
     }
   });
