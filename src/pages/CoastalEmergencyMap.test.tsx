@@ -1,14 +1,10 @@
 // @vitest-environment jsdom
 //
-// P130-02 tests for `<CoastalEmergencyMap />`:
-//   1. Sends `Idempotency-Key` (never `X-Idempotency-Key`) with `tsunami-...`
-//      reused across retries of the same alert.
-//   2. Rotates the key when a new alert is triggered after cancelling.
-//   3. Cancelling while in-flight aborts the fetch (`signal.aborted === true`)
-//      and shows an honest notice even if the deferred fetch later resolves.
-//   4. Cancelling after a confirmed send keeps `notifiedCount` and states
-//      "Aviso ya enviado" (never claims cancellation/retraction).
-//   5. Two rapid triggers send only ONE in-flight fetch.
+// P130-02 + P130-04 tests for `<CoastalEmergencyMap />`:
+//   - P130-02: Idempotency-Key (no X-), rotation on cancel, AbortController,
+//     honest status after cancel, double-trigger guard.
+//   - P130-04: shows delivered/failed device push counts separately, never
+//     calls FCM tokens "supervisores", surfaces partial delivery and no-ACK notice.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
@@ -151,34 +147,34 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
 
     const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.textContent).toMatch(/si el envío ya había salido, la brigada igual recibió el aviso/i);
-    expect(statusBox.textContent).not.toMatch(/Brigada notificada/i);
+    expect(statusBox.textContent).not.toMatch(/Notificaciones push entregadas/i);
 
-    // Resolving the aborted fetch late must NOT flip the banner to "Brigada notificada".
+    // Resolving the aborted fetch late must NOT flip the banner to sent.
     await act(async () => {
       resolveFetch({ ok: true, json: async () => ({ notified: 4 }) });
     });
-    expect(screen.getByTestId('coastal-tsunami-status').textContent).not.toMatch(/Brigada notificada/i);
+    expect(screen.getByTestId('coastal-tsunami-status').textContent).not.toMatch(/Notificaciones push entregadas/i);
     expect(screen.getByTestId('coastal-tsunami-status').textContent).toMatch(/Cancelada en esta pantalla/i);
   });
 
   it('preserves notifiedCount and displays "Aviso ya enviado" when cancelled after a confirmed send', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ notified: 5 }),
+      json: async () => ({ delivered: true, notified: 5, failed: 0 }),
     });
 
     render(<CoastalEmergencyMap />);
     fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('coastal-tsunami-status').textContent).toContain('Brigada notificada (5 supervisores)');
+      expect(screen.getByTestId('coastal-tsunami-status').textContent).toContain('5 dispositivos');
     });
 
     fireEvent.click(screen.getByText('Cancelar Alerta'));
 
     const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.textContent).toContain('Aviso ya enviado');
-    expect(statusBox.textContent).toContain('5 supervisores');
+    expect(statusBox.textContent).toContain('5 dispositivos');
     expect(statusBox.textContent).not.toMatch(/Cancelada en esta pantalla/i);
   });
 
@@ -199,5 +195,90 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await new Promise((r) => setTimeout(r, 60));
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial failures & no-ACK honesty', () => {
+  it('{ delivered: true, notified: 3, failed: 2 } renders partial state showing both counts and human fallback (not full success)', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, delivered: true, notified: 3, failed: 2 }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+
+    // Re-query inside waitFor: the framer-motion mock returns a new component
+    // on every property access, so React remounts the banner and a node
+    // captured once goes stale (keeps reading its old attributes).
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('partial');
+    });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
+    expect(statusBox.textContent).toContain('3 push entregados');
+    expect(statusBox.textContent).toContain('2 fallidos');
+    expect(statusBox.textContent).not.toMatch(/Brigada notificada/i);
+    expect(statusBox.textContent).not.toMatch(/supervisores/i);
+    expect(statusBox.textContent).toMatch(/acuse de lectura humano/i);
+  });
+
+  it('{ delivered: true, notified: 2, failed: 0 } renders sent state with device count and no-ACK disclaimer', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, delivered: true, notified: 2, failed: 0 }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('sent');
+    });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
+    expect(statusBox.textContent).toContain('2 dispositivos');
+    expect(statusBox.textContent).not.toMatch(/supervisores/i);
+    expect(statusBox.textContent).toMatch(/acuse de lectura humano/i);
+  });
+
+  it('{ delivered: false, notified: 0, failed: 4 } renders alert error with emergency phone fallback', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, delivered: false, notified: 0, failed: 4 }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('error');
+    });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
+    expect(statusBox.getAttribute('role')).toBe('alert');
+    expect(statusBox.textContent).toContain('4 envíos fallidos');
+    expect(statusBox.textContent).toContain('137');
+  });
+
+  it('handles omitted failed field gracefully (defaults to 0 without crashing)', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ notified: 2 }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('sent');
+    });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
+    expect(statusBox.textContent).toContain('2 dispositivos');
   });
 });
