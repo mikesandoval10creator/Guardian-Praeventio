@@ -4879,6 +4879,11 @@
         "photo": "Foto (opcional)",
         "placeholder": "Descreva o achado…",
         "save": "Salvar observação"
+      },
+      "photo": {
+        "uploading": "Enviando foto…",
+        "uploaded": "Foto enviada",
+        "uploadError": "Não foi possível enviar a foto — será reintentada ao reconectar: {{msg}}"
       }
     },
     "modal": {

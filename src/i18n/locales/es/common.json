@@ -4879,6 +4879,11 @@
         "photo": "Foto (opcional)",
         "placeholder": "Describe el hallazgo…",
         "save": "Guardar observación"
+      },
+      "photo": {
+        "uploading": "Subiendo foto…",
+        "uploaded": "Foto subida",
+        "uploadError": "No se pudo subir la foto — se reintentará al reconectar: {{msg}}"
       }
     },
     "modal": {

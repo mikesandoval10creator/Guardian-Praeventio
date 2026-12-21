@@ -10,6 +10,8 @@
 //   5. Filter switching updates the hook call args (En curso → Completadas → Todas).
 //   6. "Nueva inspección" CTA opens modal + calls startInspection on confirm.
 //   7. Clicking a card opens the detail modal + adding a note calls addObservation.
+//   8. P42-03: photo capture stores the Blob in outbox, uploads to project-scoped
+//      Storage, sends real Storage path (never file name), and survives failure/remount.
 //
 // Hermetic: hooks, contexts and online status are mocked so the test
 // has no fetch, no Firestore, no router state. Pattern mirrors
@@ -84,6 +86,15 @@ vi.mock('../hooks/useOfflineInspections', () => ({
 // the tests don't pull in the Firebase SDK init path.
 vi.mock('../services/firebase', () => ({
   auth: { currentUser: { uid: 'u_inspector' } },
+  storage: {},
+  ref: vi.fn(),
+  uploadBytes: vi.fn(),
+}));
+
+const uploadInspectionPhotoSpy = vi.fn();
+vi.mock('../services/inspections/inspectionPhotoUpload', () => ({
+  uploadInspectionPhoto: (...args: unknown[]) =>
+    uploadInspectionPhotoSpy(...args),
 }));
 
 // Codex PR #322 P1 #3: the page now enqueues into IndexedDB before
@@ -94,6 +105,7 @@ const enqueueInspectionStartSpy = vi.fn();
 const enqueueObservationSpy = vi.fn();
 const markInspectionSyncedSpy = vi.fn();
 const markInspectionFailedSpy = vi.fn();
+const markObservationPhotoUploadedSpy = vi.fn();
 const markObservationSyncedSpy = vi.fn();
 const markObservationFailedSpy = vi.fn();
 const rekeyObservationSpy = vi.fn();
@@ -101,6 +113,11 @@ let mockPendingInspections: Array<{ id: string }> = [];
 let mockPendingObservations: Array<{
   observationId: string;
   inspectionId: string;
+  projectId?: string;
+  recordedAt?: string;
+  photoBlob?: Blob;
+  photoUploadedPath?: string;
+  photoStoragePath?: string;
 }> = [];
 // Codex round 2 additions: module-level flush lock, cross-user purge.
 const acquireFlushLockSpy = vi.fn();
@@ -123,6 +140,8 @@ vi.mock('../services/inspections/inspectionOutbox', () => ({
     markInspectionSyncedSpy(...args),
   markInspectionFailed: (...args: unknown[]) =>
     markInspectionFailedSpy(...args),
+  markObservationPhotoUploaded: (...args: unknown[]) =>
+    markObservationPhotoUploadedSpy(...args),
   markObservationSynced: (...args: unknown[]) =>
     markObservationSyncedSpy(...args),
   markObservationFailed: (...args: unknown[]) =>
@@ -173,6 +192,7 @@ beforeEach(() => {
     recordedBy: 'u_inspector',
   });
   completeInspectionSpy.mockReset();
+  uploadInspectionPhotoSpy.mockReset();
   enqueueInspectionStartSpy.mockReset();
   enqueueInspectionStartSpy.mockResolvedValue(undefined);
   enqueueObservationSpy.mockReset();
@@ -181,6 +201,8 @@ beforeEach(() => {
   markInspectionSyncedSpy.mockResolvedValue(undefined);
   markInspectionFailedSpy.mockReset();
   markInspectionFailedSpy.mockResolvedValue(undefined);
+  markObservationPhotoUploadedSpy.mockReset();
+  markObservationPhotoUploadedSpy.mockResolvedValue(undefined);
   markObservationSyncedSpy.mockReset();
   markObservationSyncedSpy.mockResolvedValue(undefined);
   markObservationFailedSpy.mockReset();
@@ -512,5 +534,166 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     expect(completeInspectionSpy).not.toHaveBeenCalled();
     // The "Sincronizando N observaciones…" hint shows the count.
     expect(screen.getByText(/Sincronizando 1 observaciones/i)).toBeInTheDocument();
+  });
+});
+
+describe('<OfflineInspection /> — P42-03 photo Blob persistence and Storage upload', () => {
+  it('enqueues photoBlob (NOT photoStoragePath: file.name) and posts the real Storage path after upload', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockResp = {
+      data: {
+        inspections: [inspectionRecord({ id: 'i1', observations: [] })],
+      },
+      loading: false,
+      error: null,
+      refetch: refetchSpy,
+    };
+    const expectedPath = 'projects/p1/inspections/i1/observations/rid_fixed.jpg';
+    uploadInspectionPhotoSpy.mockResolvedValueOnce({
+      path: expectedPath,
+      size: 10,
+      contentType: 'image/jpeg',
+    });
+    addObservationSpy.mockResolvedValueOnce({
+      observationId: 'rid_fixed',
+      photoStoragePath: expectedPath,
+      recordedAt: '2026-05-17T10:05:00.000Z',
+      recordedBy: 'u_inspector',
+    });
+
+    render(<OfflineInspection />);
+    fireEvent.click(screen.getByTestId('offline-inspection-card-i1'));
+
+    const photoFile = new File(['fake-jpeg!'], 'foto.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(screen.getByTestId('offline-inspection-detail-photo'), {
+      target: { files: [photoFile] },
+    });
+    fireEvent.click(screen.getByTestId('offline-inspection-detail-save-obs'));
+
+    await waitFor(() => {
+      expect(addObservationSpy).toHaveBeenCalledTimes(1);
+    });
+
+    // Outbox receives the real Blob, never photoStoragePath: 'foto.jpg'.
+    expect(enqueueObservationSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observationId: 'rid_fixed',
+        inspectionId: 'i1',
+        projectId: 'p1',
+        photoBlob: photoFile,
+        photoContentType: 'image/jpeg',
+        photoSize: photoFile.size,
+      }),
+    );
+    const enqueuedArg = enqueueObservationSpy.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >;
+    expect(enqueuedArg.photoStoragePath).toBeUndefined();
+
+    // Upload runs with project-scoped identifiers + Blob.
+    expect(uploadInspectionPhotoSpy).toHaveBeenCalledWith({
+      projectId: 'p1',
+      inspectionId: 'i1',
+      observationId: 'rid_fixed',
+      blob: photoFile,
+    });
+    expect(markObservationPhotoUploadedSpy).toHaveBeenCalledWith('rid_fixed', {
+      path: expectedPath,
+      size: 10,
+      contentType: 'image/jpeg',
+    });
+
+    // Observation POST receives the real Storage path, never 'foto.jpg'.
+    expect(addObservationSpy).toHaveBeenCalledWith(
+      'p1',
+      'i1',
+      expect.objectContaining({
+        observationId: 'rid_fixed',
+        photoStoragePath: expectedPath,
+      }),
+    );
+    expect(markObservationSyncedSpy).toHaveBeenCalledWith('rid_fixed', {
+      path: expectedPath,
+      size: 10,
+      contentType: 'image/jpeg',
+    });
+  });
+
+  it('keeps the observation pending in outbox with humanized alert when photo upload fails', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockResp = {
+      data: {
+        inspections: [inspectionRecord({ id: 'i1', observations: [] })],
+      },
+      loading: false,
+      error: null,
+      refetch: refetchSpy,
+    };
+    uploadInspectionPhotoSpy.mockRejectedValueOnce(
+      new Error('TypeError: Failed to fetch'),
+    );
+
+    render(<OfflineInspection />);
+    fireEvent.click(screen.getByTestId('offline-inspection-card-i1'));
+
+    const photoFile = new File(['fake-jpeg!'], 'foto.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(screen.getByTestId('offline-inspection-detail-photo'), {
+      target: { files: [photoFile] },
+    });
+    fireEvent.click(screen.getByTestId('offline-inspection-detail-save-obs'));
+
+    await waitFor(() => {
+      expect(markObservationFailedSpy).toHaveBeenCalledWith(
+        'rid_fixed',
+        expect.stringContaining('Failed to fetch'),
+      );
+    });
+    expect(addObservationSpy).not.toHaveBeenCalled();
+    expect(markObservationSyncedSpy).not.toHaveBeenCalled();
+
+    const status = screen.getByTestId('offline-inspection-photo-status');
+    expect(status.getAttribute('role')).toBe('alert');
+    expect(status.textContent).toMatch(/reintentará/i);
+    expect(status.textContent).not.toContain('TypeError: Failed to fetch');
+  });
+
+  it('real inspectionOutbox persists photoBlob and returns it via listPendingObservations across remount', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    try {
+      const actualOutbox = await vi.importActual<
+        typeof import('../services/inspections/inspectionOutbox')
+      >('../services/inspections/inspectionOutbox');
+      actualOutbox.__resetInspectionOutboxForTests();
+
+      const blob = new Blob(['jpeg-bytes'], { type: 'image/jpeg' });
+      await actualOutbox.enqueueObservation({
+        observationId: 'o1',
+        inspectionId: 'i1',
+        projectId: 'p1',
+        ownerUid: 'u_inspector',
+        notes: 'Grieta en baranda',
+        photoBlob: blob,
+        recordedAt: '2026-05-17T10:10:00.000Z',
+      });
+
+      const pending = await actualOutbox.listPendingObservations(
+        'i1',
+        'u_inspector',
+      );
+      expect(pending).toHaveLength(1);
+      expect(pending[0].photoBlob).toBe(blob);
+      expect(pending[0].photoContentType).toBe('image/jpeg');
+      expect(pending[0].photoSize).toBe(blob.size);
+      expect(pending[0].photoStoragePath).toBeUndefined();
+
+      actualOutbox.__resetInspectionOutboxForTests();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

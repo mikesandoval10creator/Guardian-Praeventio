@@ -4879,6 +4879,11 @@
         "photo": "Photo (optional)",
         "placeholder": "Describe the finding…",
         "save": "Save observation"
+      },
+      "photo": {
+        "uploading": "Uploading photo…",
+        "uploaded": "Photo uploaded",
+        "uploadError": "The photo could not be uploaded — it will be retried when back online: {{msg}}"
       }
     },
     "modal": {
