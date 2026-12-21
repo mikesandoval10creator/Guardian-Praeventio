@@ -10,7 +10,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { RestrictedZonesEditor } from './RestrictedZonesEditor';
 import { MAP_LIBRARIES } from '../components/maps/mapConfig';
 
@@ -20,8 +20,8 @@ const H = vi.hoisted(() => ({
   isAdmin: false,
   userRole: 'supervisor',
   uid: 'u-sup-1',
-  listRestrictedZonesBySite: vi.fn(async () => ({ zones: [] })),
-  defineRestrictedZone: vi.fn(async () => ({ ok: true })),
+  listRestrictedZonesBySite: vi.fn(async (..._args: unknown[]) => ({ zones: [] })),
+  defineRestrictedZone: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
   lastMapClick: null as ((e: { latLng: { toJSON: () => { lat: number; lng: number } } }) => void) | null,
 }));
 
@@ -94,7 +94,11 @@ vi.mock('../utils/logger', () => ({
 
 function clickMapAt(lat: number, lng: number) {
   expect(H.lastMapClick).not.toBeNull();
-  H.lastMapClick!({ latLng: { toJSON: () => ({ lat, lng }) } });
+  // Wrap in act(): the handler is the component's own onClick closure (not a
+  // RTL event), so React must flush the setDrawnPath update before asserting.
+  act(() => {
+    H.lastMapClick!({ latLng: { toJSON: () => ({ lat, lng }) } });
+  });
 }
 
 beforeEach(() => {
@@ -176,12 +180,14 @@ describe('<RestrictedZonesEditor /> — P100 map click polygon drawer (no Drawin
           id: 'rz_fixed123',
           name: 'Zona Izaje Grúa 1',
           kind: 'hot',
-          responsibleUid: 'u-sup-1',
           perimeter: [
             [-70.66, -33.45],
             [-70.661, -33.451],
             [-70.659, -33.452],
           ],
+          // responsibleUid lives INSIDE `rules`, not at the zone level (that is
+          // the shape the route /api/zones/define consumes — see main's test).
+          rules: expect.objectContaining({ responsibleUid: 'u-sup-1' }),
         }),
       }),
       'rz_fixed123',
