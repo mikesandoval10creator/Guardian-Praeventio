@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { ClipboardList, Building2, MapPin, Users, AlertTriangle, Zap, CheckCircle2, Loader2, ArrowRight } from 'lucide-react';
@@ -10,6 +10,9 @@ import { analyzeRiskWithAI } from '../services/geminiService';
 import { useIndustryIntegration } from '../hooks/useIndustryIntegration';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
+import { humanErrorMessage } from '../lib/humanError';
+
+type SaveStatus = 'idle' | 'complete' | 'partial' | 'failed';
 
 const diagnosticSchema = z.object({
   industry: z.string().min(2, "La industria es requerida"),
@@ -30,8 +33,22 @@ export function Diagnostico() {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
-  const [saved, setSaved] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // P156-03: track already-created diagnosis node id so a retry after a
+  // partial failure only creates the missing RISK node (never duplicates DOCUMENT).
+  const savedDiagnosisIdRef = useRef<string | null>(null);
+  const prevProjectIdRef = useRef<string | undefined>(selectedProject?.id);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current === selectedProject?.id) return;
+    prevProjectIdRef.current = selectedProject?.id;
+    savedDiagnosisIdRef.current = null;
+    setSaveStatus('idle');
+    setSaveNotice(null);
+  }, [selectedProject?.id]);
 
   const [formData, setFormData] = useState({
     industry: selectedProject?.industry || '',
@@ -90,35 +107,12 @@ export function Diagnostico() {
 
     setLoading(true);
     try {
-      const prompt = `Actúa como un experto en prevención de riesgos laborales (Prevencionista de Riesgos en Chile).
-      Basado en el siguiente diagnóstico inicial de una faena/empresa, genera una lista de los 5 riesgos más críticos y comunes para iniciar una matriz IPER.
-
-      Datos de la empresa:
-      - Industria: ${formData.industry}
-      - Ubicación/Entorno: ${formData.location}
-      - Cantidad de Trabajadores: ${formData.workersCount}
-      - Instalaciones: ${formData.facilities.join(', ')}
-      - Actividades Principales: ${formData.mainActivities}
-      - Peligros Conocidos: ${formData.knownHazards}
-
-      Devuelve un JSON con la siguiente estructura:
-      {
-        "riesgosBase": [
-          {
-            "peligro": "Descripción del peligro",
-            "riesgo": "Consecuencia o riesgo asociado",
-            "criticidad": "Alta | Media | Baja",
-            "controlesSugeridos": ["Control 1", "Control 2"]
-          }
-        ]
-      }`;
-
-      // We use a slightly modified analyzeRiskWithAI or a direct call. Since we want JSON, we'll use a generic approach or adapt the existing one.
-      // For simplicity in this prototype, we'll use the existing analyzeRiskWithAI and parse its text, or just use it to generate a general report.
-      // Let's create a custom prompt for the existing service.
       const analysisContext = `Diagnóstico Inicial:\nIndustria: ${formData.industry}\nUbicación: ${formData.location}\nTrabajadores: ${formData.workersCount}\nInstalaciones: ${formData.facilities.join(', ')}\nActividades: ${formData.mainActivities}`;
       const data = await analyzeRiskWithAI(`Generar riesgos base para: ${formData.knownHazards || 'Operaciones generales'}`, analysisContext, formData.industry);
 
+      savedDiagnosisIdRef.current = null;
+      setSaveStatus('idle');
+      setSaveNotice(null);
       setResult(data);
       setStep(3);
       // Fire-and-forget: pre-load normative + EPP + training nodes for the industry
@@ -134,27 +128,40 @@ export function Diagnostico() {
     }
   };
 
+  // P156-03: verify BOTH writes (DOCUMENT + RISK), distinguish complete /
+  // partial / failed, and keep `savedDiagnosisIdRef` so retries only execute
+  // the missing RISK write without duplicating the diagnosis node.
   const handleSaveToZettelkasten = async () => {
-    if (!result) return;
+    if (!result || loading || saveStatus === 'complete') return;
     setLoading(true);
+    setSaveNotice(null);
     try {
-      // Create a central node for the diagnosis
-      const diagnosisNode = await addNode({
-        type: NodeType.DOCUMENT,
-        title: `Diagnóstico Inicial: ${selectedProject?.name || 'Proyecto'}`,
-        description: `Diagnóstico base generado por IA.\nIndustria: ${formData.industry}\nActividades: ${formData.mainActivities}`,
-        tags: ['Diagnóstico', 'IPER Base', formData.industry],
-        metadata: { ...formData, result },
-        connections: []
-      });
-      if (!diagnosisNode) return;
+      let diagnosisId = savedDiagnosisIdRef.current;
+
+      if (!diagnosisId) {
+        const diagnosisNode = await addNode({
+          type: NodeType.DOCUMENT,
+          title: `Diagnóstico Inicial: ${selectedProject?.name || 'Proyecto'}`,
+          description: `Diagnóstico base generado por IA.\nIndustria: ${formData.industry}\nActividades: ${formData.mainActivities}`,
+          tags: ['Diagnóstico', 'IPER Base', formData.industry],
+          metadata: { ...formData, result },
+          connections: []
+        });
+        if (!diagnosisNode) {
+          setSaveStatus('failed');
+          setSaveNotice('No se pudo guardar el diagnóstico en el grafo. Reintenta en unos segundos.');
+          return;
+        }
+        diagnosisId = diagnosisNode.id;
+        savedDiagnosisIdRef.current = diagnosisId;
+      }
 
       // Create risk nodes for the generated base risks. Round 16 (R1):
       // we no longer let the LLM emit `criticidad` (the legal P×S
       // classification belongs to the deterministic IPER engine), so the
       // node is created without a level — the prevencionista classifies
       // it later from the IPER matrix UI.
-      await addNode({
+      const riskNode = await addNode({
         type: NodeType.RISK,
         title: `Riesgos Base: ${formData.industry}`,
         description: `Riesgos identificados en diagnóstico inicial.\n\nNormativa: ${result.normativa}`,
@@ -163,16 +170,36 @@ export function Diagnostico() {
           controles: result.controles,
           recomendaciones: result.recomendaciones,
         },
-        connections: [diagnosisNode.id]
+        connections: [diagnosisId]
       });
 
-      setSaved(true);
-    } catch (error) {
-      logger.error('Error saving diagnosis:', error);
+      if (!riskNode) {
+        setSaveStatus('partial');
+        setSaveNotice(
+          'Se creó el diagnóstico pero no el nodo de riesgos. Reintentá: no se duplicará.',
+        );
+        return;
+      }
+
+      setSaveStatus('complete');
+      setSaveNotice(null);
+    } catch (err) {
+      logger.error('Error saving diagnosis:', err);
+      if (savedDiagnosisIdRef.current) {
+        setSaveStatus('partial');
+        setSaveNotice(
+          'Se creó el diagnóstico pero no el nodo de riesgos. Reintentá: no se duplicará.',
+        );
+      } else {
+        setSaveStatus('failed');
+        setSaveNotice(humanErrorMessage(err));
+      }
     } finally {
       setLoading(false);
     }
   };
+
+  const isSavedComplete = saveStatus === 'complete';
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6 sm:space-y-8">
@@ -347,13 +374,37 @@ export function Diagnostico() {
               </div>
             </div>
 
+            {(saveStatus === 'partial' || saveStatus === 'failed') && saveNotice && (
+              <div
+                role="alert"
+                data-testid="diagnostico-save-feedback"
+                data-status={saveStatus}
+                className={`rounded-xl border p-4 text-sm flex items-start gap-2 ${
+                  saveStatus === 'partial'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                <span>{saveNotice}</span>
+              </div>
+            )}
+
             <div className="flex justify-between pt-4">
               <Button variant="secondary" onClick={() => setStep(2)}>{t('diagnostico.reviewData', 'Revisar Datos')}</Button>
-              <Button onClick={handleSaveToZettelkasten} disabled={loading || saved}>
-                {saved ? (
+              <Button
+                onClick={handleSaveToZettelkasten}
+                disabled={loading || isSavedComplete}
+                data-testid="diagnostico-save-btn"
+              >
+                {isSavedComplete ? (
                   <><CheckCircle2 className="w-4 h-4 mr-2" /> {t('diagnostico.saved', 'Guardado en Zettelkasten')}</>
                 ) : loading ? (
                   <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> {t('diagnostico.saving', 'Guardando...')}</>
+                ) : saveStatus === 'partial' ? (
+                  'Reintentar nodo de riesgos'
+                ) : saveStatus === 'failed' ? (
+                  'Reintentar guardado'
                 ) : (
                   t('diagnostico.confirmCreate', 'Confirmar y Crear Nodos')
                 )}
