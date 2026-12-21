@@ -1,4 +1,4 @@
-// Praeventio Guard — Fase F.6 P1 #3 fix (PR #322 Codex review) + P42-03 photo blobs.
+// Praeventio Guard — Fase F.6 P1 #3 fix (PR #322 Codex review) + P42-03 photo blobs + P42-06 backoff/dead-letter.
 //
 // IndexedDB-backed outbox for offline inspection starts + observations.
 //
@@ -71,7 +71,22 @@ import { openDB, type IDBPDatabase } from 'idb';
 // Types
 // ────────────────────────────────────────────────────────────────────────
 
-export type OutboxSyncStatus = 'pending' | 'synced' | 'failed';
+export type OutboxSyncStatus = 'pending' | 'synced' | 'failed' | 'dead';
+
+/** Maximum automatic retries before an observation enters supervisable dead-letter (P42-06). */
+export const MAX_OBSERVATION_ATTEMPTS = 5;
+
+/** Exponential backoff base (2s) and cap (5 min) for failed observation retries (P42-06). */
+export const OBSERVATION_BACKOFF_BASE_MS = 2_000;
+export const OBSERVATION_BACKOFF_MAX_MS = 5 * 60 * 1000;
+
+export function computeObservationBackoffMs(attempts: number): number {
+  const exponent = Math.max(0, attempts - 1);
+  return Math.min(
+    OBSERVATION_BACKOFF_MAX_MS,
+    OBSERVATION_BACKOFF_BASE_MS * Math.pow(2, exponent),
+  );
+}
 
 export interface PendingInspection {
   /** Same id sent to the server. Stable across retries. */
@@ -124,6 +139,10 @@ export interface PendingObservation {
   status: OutboxSyncStatus;
   lastError?: string;
   attempts: number;
+  /** P42-06: UNIX epoch ms before which automatic flush skips this row. */
+  nextAttemptAt?: number;
+  /** P42-06: UNIX epoch ms when this row entered supervisable dead-letter. */
+  deadLetterAt?: number;
   syncedAt?: number;
 }
 
@@ -588,6 +607,8 @@ export async function markObservationSynced(
           ? { photoContentType: uploaded.contentType }
           : {}),
         status: 'synced',
+        nextAttemptAt: undefined,
+        deadLetterAt: undefined,
         syncedAt: Date.now(),
       });
     }
@@ -607,6 +628,8 @@ export async function markObservationSynced(
         ? { photoContentType: uploaded.contentType }
         : {}),
       status: 'synced',
+      nextAttemptAt: undefined,
+      deadLetterAt: undefined,
       syncedAt: Date.now(),
     });
   }
@@ -616,30 +639,72 @@ export async function markObservationSynced(
 export async function markObservationFailed(
   observationId: string,
   message: string,
+  options: { deadLetter?: boolean } = {},
 ): Promise<void> {
+  const applyFailure = (existing: PendingObservation): PendingObservation => {
+    const now = Date.now();
+    const nextAttempts = existing.attempts + 1;
+    const isDead =
+      Boolean(options.deadLetter) || nextAttempts >= MAX_OBSERVATION_ATTEMPTS;
+    return {
+      ...existing,
+      status: isDead ? 'dead' : 'failed',
+      lastError: message,
+      attempts: nextAttempts,
+      nextAttemptAt: isDead
+        ? undefined
+        : now + computeObservationBackoffMs(nextAttempts),
+      deadLetterAt: isDead ? now : undefined,
+    };
+  };
+
   const db = getDb();
   if (db) {
     const existing = (await (await db).get(OBSERVATIONS_STORE, observationId)) as
       | PendingObservation
       | undefined;
     if (!existing) return;
-    await (await db).put(OBSERVATIONS_STORE, {
-      ...existing,
-      status: 'failed',
-      lastError: message,
-      attempts: existing.attempts + 1,
-    });
+    await (await db).put(OBSERVATIONS_STORE, applyFailure(existing));
     return;
   }
   const existing = memObservations.get(observationId);
   if (existing) {
-    memObservations.set(observationId, {
-      ...existing,
-      status: 'failed',
-      lastError: message,
-      attempts: existing.attempts + 1,
-    });
+    memObservations.set(observationId, applyFailure(existing));
   }
+}
+
+/**
+ * P42-06: resets a dead-letter or failed observation for an explicit manual
+ * retry by the inspector/supervisor (`attempts = 0`, clears backoff & dead-letter).
+ */
+export async function retryObservation(
+  observationId: string,
+): Promise<PendingObservation | null> {
+  const resetRow = (existing: PendingObservation): PendingObservation => ({
+    ...existing,
+    status: 'pending',
+    attempts: 0,
+    lastError: undefined,
+    nextAttemptAt: undefined,
+    deadLetterAt: undefined,
+  });
+
+  const db = getDb();
+  if (db) {
+    const handle = await db;
+    const existing = (await handle.get(OBSERVATIONS_STORE, observationId)) as
+      | PendingObservation
+      | undefined;
+    if (!existing) return null;
+    const next = resetRow(existing);
+    await handle.put(OBSERVATIONS_STORE, next);
+    return next;
+  }
+  const existing = memObservations.get(observationId);
+  if (!existing) return null;
+  const next = resetRow(existing);
+  memObservations.set(observationId, next);
+  return next;
 }
 
 /**
@@ -680,6 +745,8 @@ export async function rekeyObservation(
       status: 'pending',
       attempts: existing.attempts + 1,
       lastError: undefined,
+      nextAttemptAt: undefined,
+      deadLetterAt: undefined,
     };
     await obsStore.delete(oldObservationId);
     await obsStore.put(next);
@@ -702,6 +769,8 @@ export async function rekeyObservation(
     status: 'pending',
     attempts: existing.attempts + 1,
     lastError: undefined,
+    nextAttemptAt: undefined,
+    deadLetterAt: undefined,
   };
   memObservations.delete(oldObservationId);
   memObservations.set(newObservationId, next);

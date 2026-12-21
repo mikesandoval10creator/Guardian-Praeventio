@@ -12,6 +12,8 @@
 //   7. Clicking a card opens the detail modal + adding a note calls addObservation.
 //   8. P42-03: photo capture stores the Blob in outbox, uploads to project-scoped
 //      Storage, sends real Storage path (never file name), and survives failure/remount.
+//   9. P42-06: structured ApiError 409 detection (observation_id_conflict rekey,
+//      inspection_already_completed dead-letter), exponential backoff, and manual retry.
 //
 // Hermetic: hooks, contexts and online status are mocked so the test
 // has no fetch, no Firestore, no router state. Pattern mirrors
@@ -20,6 +22,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { OfflineInspection } from './OfflineInspection';
+import {
+  ApiError,
+  errorCodeOf,
+  readJsonResponse,
+} from '../lib/humanError';
 import type {
   InspectionRecord,
   InspectionsResponse,
@@ -109,12 +116,19 @@ const markObservationPhotoUploadedSpy = vi.fn();
 const markObservationSyncedSpy = vi.fn();
 const markObservationFailedSpy = vi.fn();
 const rekeyObservationSpy = vi.fn();
+const retryObservationSpy = vi.fn();
 let mockPendingInspections: Array<{ id: string }> = [];
 let mockPendingObservations: Array<{
   observationId: string;
   inspectionId: string;
   projectId?: string;
+  notes?: string;
   recordedAt?: string;
+  status?: 'pending' | 'synced' | 'failed' | 'dead';
+  attempts?: number;
+  lastError?: string;
+  nextAttemptAt?: number;
+  deadLetterAt?: number;
   photoBlob?: Blob;
   photoUploadedPath?: string;
   photoStoragePath?: string;
@@ -124,6 +138,7 @@ const acquireFlushLockSpy = vi.fn();
 const releaseFlushLockSpy = vi.fn();
 const clearOutboxForOtherUsersSpy = vi.fn();
 vi.mock('../services/inspections/inspectionOutbox', () => ({
+  MAX_OBSERVATION_ATTEMPTS: 5,
   acquireFlushLock: (...args: unknown[]) => acquireFlushLockSpy(...args),
   releaseFlushLock: (...args: unknown[]) => releaseFlushLockSpy(...args),
   clearOutboxForOtherUsers: (...args: unknown[]) =>
@@ -147,6 +162,7 @@ vi.mock('../services/inspections/inspectionOutbox', () => ({
   markObservationFailed: (...args: unknown[]) =>
     markObservationFailedSpy(...args),
   rekeyObservation: (...args: unknown[]) => rekeyObservationSpy(...args),
+  retryObservation: (...args: unknown[]) => retryObservationSpy(...args),
 }));
 
 // Predictable id so we can assert the start payload without coupling
@@ -209,6 +225,8 @@ beforeEach(() => {
   markObservationFailedSpy.mockResolvedValue(undefined);
   rekeyObservationSpy.mockReset();
   rekeyObservationSpy.mockResolvedValue(null);
+  retryObservationSpy.mockReset();
+  retryObservationSpy.mockResolvedValue(null);
   // Codex round 2 — new helpers.
   acquireFlushLockSpy.mockReset();
   acquireFlushLockSpy.mockReturnValue(true);
@@ -471,7 +489,7 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
     expect(markObservationSyncedSpy).toHaveBeenCalledWith('rid_fixed');
   });
 
-  it('Codex PR #322 P2 #2: re-keys with a fresh id cuando server devuelve 409 observation_id_conflict', async () => {
+  it('Codex PR #322 P2 #2 + P42-06: re-keys with a fresh id cuando server devuelve 409 ApiError observation_id_conflict', async () => {
     mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
     mockResp = {
       data: {
@@ -481,10 +499,16 @@ describe('<OfflineInspection /> page wrapper (Fase F.6)', () => {
       error: null,
       refetch: refetchSpy,
     };
-    // First call rejects with the canonical conflict error, second
-    // succeeds — that's what the retry loop expects.
+    // First call rejects with structured ApiError (humanized message does NOT contain the code),
+    // second succeeds — proving detection is by code, not regex on Error.message.
     addObservationSpy
-      .mockRejectedValueOnce(new Error('observation_id_conflict'))
+      .mockRejectedValueOnce(
+        new ApiError(
+          'observation_id_conflict',
+          'La operación se interrumpió porque otra persona modificó los mismos datos. Actualiza y vuelve a intentarlo.',
+          409,
+        ),
+      )
       .mockResolvedValueOnce({
         observationId: 'rid_fixed',
         recordedAt: '2026-05-17T10:05:00.000Z',
@@ -693,6 +717,200 @@ describe('<OfflineInspection /> — P42-03 photo Blob persistence and Storage up
 
       actualOutbox.__resetInspectionOutboxForTests();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('<OfflineInspection /> — P42-06 structured 409 rekey, backoff & dead-letter', () => {
+  it('readJsonResponse throws ApiError with structured code/status and preserves the exact human 409 message', async () => {
+    const res = new Response(
+      JSON.stringify({ error: 'observation_id_conflict' }),
+      { status: 409, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    let caught: unknown;
+    try {
+      await readJsonResponse(res);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ApiError);
+    expect(caught).toBeInstanceOf(Error);
+    const apiErr = caught as ApiError;
+    expect(apiErr.code).toBe('observation_id_conflict');
+    expect(apiErr.status).toBe(409);
+    expect(errorCodeOf(apiErr)).toBe('observation_id_conflict');
+    expect(apiErr.message).toBe(
+      'La operación se interrumpió porque otra persona modificó los mismos datos. Actualiza y vuelve a intentarlo.',
+    );
+  });
+
+  it('flushOutbox rekeys on 409 ApiError(observation_id_conflict) without calling markObservationFailed', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockIsOnline = true;
+    mockResp = emptyState();
+    mockPendingObservations = [
+      {
+        observationId: 'obs_old',
+        inspectionId: 'i1',
+        projectId: 'p1',
+        notes: 'Nota conflictiva',
+        recordedAt: '2026-05-17T10:00:00.000Z',
+        status: 'pending',
+        attempts: 0,
+      },
+    ];
+    addObservationSpy.mockRejectedValueOnce(
+      new ApiError(
+        'observation_id_conflict',
+        'La operación se interrumpió porque otra persona modificó los mismos datos. Actualiza y vuelve a intentarlo.',
+        409,
+      ),
+    );
+
+    render(<OfflineInspection />);
+
+    await waitFor(() => {
+      expect(rekeyObservationSpy).toHaveBeenCalledWith('obs_old', 'rid_fixed');
+    });
+    expect(markObservationFailedSpy).not.toHaveBeenCalled();
+  });
+
+  it('flushOutbox marks inspection_already_completed as dead-letter without infinite retries', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockIsOnline = true;
+    mockResp = emptyState();
+    mockPendingObservations = [
+      {
+        observationId: 'obs_closed',
+        inspectionId: 'i1',
+        projectId: 'p1',
+        notes: 'Nota tardía',
+        recordedAt: '2026-05-17T10:00:00.000Z',
+        status: 'pending',
+        attempts: 0,
+      },
+    ];
+    addObservationSpy.mockRejectedValueOnce(
+      new ApiError(
+        'inspection_already_completed',
+        'La operación se interrumpió porque otra persona modificó los mismos datos. Actualiza y vuelve a intentarlo.',
+        409,
+      ),
+    );
+
+    render(<OfflineInspection />);
+
+    await waitFor(() => {
+      expect(markObservationFailedSpy).toHaveBeenCalledWith(
+        'obs_closed',
+        'inspection_already_completed',
+        { deadLetter: true },
+      );
+    });
+    expect(rekeyObservationSpy).not.toHaveBeenCalled();
+    expect(markObservationSyncedSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips dead-letter rows (attempts >= MAX) on flush and exposes manual Reintentar in detail modal', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockIsOnline = true;
+    mockResp = {
+      data: {
+        inspections: [inspectionRecord({ id: 'insp_dl', observations: [] })],
+      },
+      loading: false,
+      error: null,
+      refetch: refetchSpy,
+    };
+    mockPendingObservations = [
+      {
+        observationId: 'obs_dead',
+        inspectionId: 'insp_dl',
+        projectId: 'p1',
+        notes: 'Hallazgo retenido',
+        recordedAt: '2026-05-17T10:00:00.000Z',
+        status: 'dead',
+        attempts: 5,
+        deadLetterAt: 1_700_000_000_000,
+        lastError: 'inspection_already_completed',
+      },
+    ];
+
+    render(<OfflineInspection />);
+
+    // Dead-letter row is NOT auto-posted by flushOutbox.
+    await waitFor(() => {
+      expect(acquireFlushLockSpy).toHaveBeenCalled();
+    });
+    expect(addObservationSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('offline-inspection-card-insp_dl'));
+    const dlBox = await waitFor(() =>
+      screen.getByTestId('offline-inspection-dead-letter-list'),
+    );
+    expect(dlBox.textContent).toContain('La inspección ya fue cerrada en el servidor');
+
+    fireEvent.click(screen.getByTestId('offline-inspection-retry-obs_dead'));
+    await waitFor(() => {
+      expect(retryObservationSpy).toHaveBeenCalledWith('obs_dead');
+    });
+  });
+
+  it('real inspectionOutbox applies exponential backoff and transitions to dead-letter at MAX_OBSERVATION_ATTEMPTS', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-06-15T12:00:00.000Z').getTime();
+      vi.setSystemTime(baseTime);
+
+      const actualOutbox = await vi.importActual<
+        typeof import('../services/inspections/inspectionOutbox')
+      >('../services/inspections/inspectionOutbox');
+      actualOutbox.__resetInspectionOutboxForTests();
+
+      await actualOutbox.enqueueObservation({
+        observationId: 'o_backoff',
+        inspectionId: 'i1',
+        projectId: 'p1',
+        recordedAt: '2026-06-15T12:00:00.000Z',
+      });
+
+      const observedDelays: number[] = [];
+      for (let i = 1; i < actualOutbox.MAX_OBSERVATION_ATTEMPTS; i++) {
+        await actualOutbox.markObservationFailed('o_backoff', `err-${i}`);
+        const [row] = await actualOutbox.listPendingObservations('i1');
+        expect(row.status).toBe('failed');
+        expect(row.attempts).toBe(i);
+        expect(row.deadLetterAt).toBeUndefined();
+        expect(typeof row.nextAttemptAt).toBe('number');
+        observedDelays.push(row.nextAttemptAt! - Date.now());
+      }
+
+      // Exponential growth: 2s, 4s, 8s, 16s.
+      expect(observedDelays).toEqual([2_000, 4_000, 8_000, 16_000]);
+
+      // 5th failure transitions to dead-letter.
+      await actualOutbox.markObservationFailed('o_backoff', 'err-final');
+      const [deadRow] = await actualOutbox.listPendingObservations('i1');
+      expect(deadRow.status).toBe('dead');
+      expect(deadRow.attempts).toBe(actualOutbox.MAX_OBSERVATION_ATTEMPTS);
+      expect(deadRow.deadLetterAt).toBe(baseTime);
+      expect(deadRow.nextAttemptAt).toBeUndefined();
+
+      // Manual retry resets attempts and clears backoff/dead-letter.
+      await actualOutbox.retryObservation('o_backoff');
+      const [resetRow] = await actualOutbox.listPendingObservations('i1');
+      expect(resetRow.status).toBe('pending');
+      expect(resetRow.attempts).toBe(0);
+      expect(resetRow.deadLetterAt).toBeUndefined();
+      expect(resetRow.nextAttemptAt).toBeUndefined();
+
+      actualOutbox.__resetInspectionOutboxForTests();
+    } finally {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });

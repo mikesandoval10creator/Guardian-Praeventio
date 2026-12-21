@@ -20,6 +20,23 @@ const GENERIC = 'No pudimos completar la acción. Revisa los datos e inténtalo 
 export const BACKEND_UNAVAILABLE_MESSAGE =
   'No pudimos conectar con el servidor. Revisa tu conexión e inténtalo nuevamente.';
 
+/**
+ * Structured HTTP API error that preserves the server's machine `code` and
+ * HTTP `status` alongside the human-facing `message` (P42-06). Callers can
+ * branch on `errorCodeOf(err)` without parsing translated copy.
+ */
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
 /** Server machine code (or Firebase `code`) → what a person needs to read. */
 const MESSAGE_BY_CODE: Record<string, string> = {
   // ── Authorisation / identity ──────────────────────────────────────────
@@ -124,8 +141,12 @@ export function isMachineText(raw: unknown): boolean {
   return false;
 }
 
-/** Extract a Firebase-style `code` when present (FirebaseError, gRPC status). */
-function codeOf(err: unknown): string {
+/**
+ * Extract a structured machine `code` from `ApiError`, `FirebaseError`, or any
+ * error object carrying a string `code` property. Strips optional namespaces
+ * (`auth/user-not-found` → `user-not-found`). Returns `''` when absent.
+ */
+export function errorCodeOf(err: unknown): string {
   const raw = (err as { code?: unknown } | null)?.code;
   if (typeof raw !== 'string') return '';
   // 'auth/user-not-found' → 'user-not-found'; 'permission-denied' stays.
@@ -153,11 +174,26 @@ export async function humanErrorFromResponse(res: Response): Promise<string> {
 
 /**
  * Read a JSON API response without leaking the SPA HTML fallback or a raw
- * parser exception to the person using the app.
+ * parser exception to the person using the app. When the response is non-ok
+ * and the JSON body includes a string `error` code, throws `ApiError` so
+ * callers can inspect `errorCodeOf(err)` while still displaying the humanized
+ * message.
  */
 export async function readJsonResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    throw new Error(await humanErrorFromResponse(res));
+    let body: unknown = null;
+    try {
+      body = await res.json();
+    } catch {
+      // Empty or non-JSON body — the status alone drives the message.
+    }
+    const message = humanErrorFromBody(body, res.status);
+    const b = body as { error?: unknown } | null;
+    const code = typeof b?.error === 'string' ? b.error.trim() : '';
+    if (code) {
+      throw new ApiError(code, message, res.status);
+    }
+    throw new Error(message);
   }
   try {
     return (await res.json()) as T;
@@ -192,7 +228,7 @@ export function humanErrorFromBody(body: unknown, status: number): string {
  * degrading the messages the app already gets right.
  */
 export function humanErrorMessage(err: unknown): string {
-  const code = codeOf(err);
+  const code = errorCodeOf(err);
   if (code && MESSAGE_BY_CODE[code]) return MESSAGE_BY_CODE[code];
 
   const raw =
