@@ -22,7 +22,7 @@ import { NodeType, type RiskNode } from '../types';
 
 const H = vi.hoisted(() => ({
   selectedProject: { id: 'proj-A', name: 'Faena A' } as { id: string; name: string } | null,
-  nodes: [] as Array<Record<string, unknown>>,
+  nodes: [] as Array<Record<string, unknown> | RiskNode>,
   addNode: vi.fn(),
   addConnection: vi.fn(),
   generateActionPlan: vi.fn(),
