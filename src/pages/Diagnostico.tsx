@@ -35,6 +35,10 @@ export function Diagnostico() {
   const [result, setResult] = useState<any>(null);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [knowledgeFeedback, setKnowledgeFeedback] = useState<{
+    ok: boolean;
+    msg: string;
+  } | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   // P156-03: track already-created diagnosis node id so a retry after a
@@ -48,6 +52,7 @@ export function Diagnostico() {
     savedDiagnosisIdRef.current = null;
     setSaveStatus('idle');
     setSaveNotice(null);
+    setKnowledgeFeedback(null);
   }, [selectedProject?.id]);
 
   const [formData, setFormData] = useState({
@@ -113,14 +118,11 @@ export function Diagnostico() {
       savedDiagnosisIdRef.current = null;
       setSaveStatus('idle');
       setSaveNotice(null);
+      setKnowledgeFeedback(null);
       setResult(data);
       setStep(3);
-      // Fire-and-forget: pre-load normative + EPP + training nodes for the industry
-      if (selectedProject?.id) {
-        bootstrapProjectKnowledge(selectedProject.id, formData.industry).catch(
-          err => logger.error('bootstrapProjectKnowledge error:', err)
-        );
-      }
+      // P156-02 (option A): do NOT fire-and-forget bootstrapProjectKnowledge here.
+      // Knowledge nodes are seeded idempotently only when the user confirms below.
     } catch (error) {
       logger.error('Error generating base matrix:', error);
     } finally {
@@ -128,9 +130,9 @@ export function Diagnostico() {
     }
   };
 
-  // P156-03: verify BOTH writes (DOCUMENT + RISK), distinguish complete /
-  // partial / failed, and keep `savedDiagnosisIdRef` so retries only execute
-  // the missing RISK write without duplicating the diagnosis node.
+  // P156-03 + P156-02: verify BOTH writes (DOCUMENT + RISK), keep
+  // `savedDiagnosisIdRef` for idempotent retry, and run idempotent knowledge
+  // bootstrap only upon explicit confirmation with visible outcome.
   const handleSaveToZettelkasten = async () => {
     if (!result || loading || saveStatus === 'complete') return;
     setLoading(true);
@@ -183,6 +185,38 @@ export function Diagnostico() {
 
       setSaveStatus('complete');
       setSaveNotice(null);
+
+      // P156-02: idempotent knowledge bootstrap after explicit confirmation.
+      if (selectedProject?.id) {
+        try {
+          const outcome = await bootstrapProjectKnowledge(
+            selectedProject.id,
+            formData.industry,
+          );
+          if (outcome && typeof outcome === 'object') {
+            const createdCount = Array.isArray(outcome.created) ? outcome.created.length : 0;
+            const skippedCount = Array.isArray(outcome.skipped) ? outcome.skipped.length : 0;
+            const failedCount = Array.isArray(outcome.failed) ? outcome.failed.length : 0;
+            if (outcome.success) {
+              setKnowledgeFeedback({
+                ok: true,
+                msg: `Conocimiento base: se crearon ${createdCount}, ${skippedCount} ya existían.`,
+              });
+            } else {
+              setKnowledgeFeedback({
+                ok: false,
+                msg: `No se pudo completar el conocimiento base (${createdCount} creados, ${skippedCount} ya existían, ${failedCount} fallidos).`,
+              });
+            }
+          }
+        } catch (knowledgeErr) {
+          logger.error('bootstrapProjectKnowledge error:', knowledgeErr);
+          setKnowledgeFeedback({
+            ok: false,
+            msg: 'No se pudo inyectar el conocimiento base del sector. Los nodos principales sí se guardaron.',
+          });
+        }
+      }
     } catch (err) {
       logger.error('Error saving diagnosis:', err);
       if (savedDiagnosisIdRef.current) {
@@ -355,12 +389,6 @@ export function Diagnostico() {
               </h3>
 
               <div className="space-y-3">
-                {/*
-                  Round 16 (R1) — la "Criticidad General" la calcula la
-                  matriz IPER P×S, no el LLM. Ya no se muestra acá; la
-                  evaluación cuantitativa la hace el prevencionista en
-                  /risks una vez creado el nodo.
-                */}
                 <div>
                   <span className="text-xs text-muted-token uppercase font-bold block mb-1">{t('diagnostico.controlsSuggested', 'Controles Críticos Sugeridos:')}</span>
                   <ul className="list-disc list-inside text-sm text-secondary-token space-y-1">
@@ -387,6 +415,26 @@ export function Diagnostico() {
               >
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
                 <span>{saveNotice}</span>
+              </div>
+            )}
+
+            {knowledgeFeedback && (
+              <div
+                role="status"
+                data-testid="diagnostico-knowledge-feedback"
+                data-ok={String(knowledgeFeedback.ok)}
+                className={`rounded-xl border p-3 text-xs flex items-start gap-2 ${
+                  knowledgeFeedback.ok
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {knowledgeFeedback.ok ? (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{knowledgeFeedback.msg}</span>
               </div>
             )}
 

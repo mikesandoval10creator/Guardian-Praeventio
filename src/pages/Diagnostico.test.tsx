@@ -1,22 +1,22 @@
 // @vitest-environment jsdom
 //
-// P156-03 regression tests for `<Diagnostico />`:
-//   (a) Both writes succeed → 2 addNode calls, 2nd linked via connections:[diagnosisId], complete UI.
-//   (b) 1st write returns null → 2nd never runs, failed alert, no false success.
-//   (c) 2nd write returns null → partial alert, no false success, retry enabled.
-//   (d) Retry after (c) → 1st DOCUMENT node is NOT recreated, only RISK node is created.
-//   (e) 2nd write throws → partial/error alert, no false success.
+// P156-03 + P156-02 regression tests for `<Diagnostico />` and `useIndustryIntegration`:
+//   - P156-03: verifies both writes (DOCUMENT + RISK) and idempotent partial retry.
+//   - P156-02: generation does NOT seed knowledge before confirmation; confirmation
+//     runs idempotent bootstrap with visible outcome; existing nodes are skipped;
+//     addNode -> null yields success:false with failed list.
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, renderHook, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { Diagnostico } from './Diagnostico';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
 
 const H = vi.hoisted(() => ({
+  nodes: [] as RiskNode[],
   addNode: vi.fn(),
   analyzeRiskWithAI: vi.fn(),
-  bootstrapProjectKnowledge: vi.fn(async (..._args: unknown[]) => undefined),
+  bootstrapProjectKnowledge: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -47,6 +47,7 @@ vi.mock('../contexts/ProjectContext', () => ({
 
 vi.mock('../hooks/useRiskEngine', () => ({
   useRiskEngine: () => ({
+    nodes: H.nodes,
     addNode: (...args: unknown[]) => H.addNode(...args),
   }),
 }));
@@ -87,13 +88,20 @@ async function advanceToStep3() {
 }
 
 beforeEach(() => {
+  H.nodes = [];
   H.addNode.mockReset();
   H.analyzeRiskWithAI.mockReset().mockResolvedValue({
     normativa: 'DS 594 / Ley 16.744',
     controles: ['Bloqueo LOTO', 'EPP certificado', 'Charla 5 minutos'],
     recomendaciones: ['Inspección diaria'],
   });
-  H.bootstrapProjectKnowledge.mockReset().mockResolvedValue(undefined);
+  H.bootstrapProjectKnowledge.mockReset().mockResolvedValue({
+    success: true,
+    created: ['D.S. 594/1999 (Condiciones Sanitarias)'],
+    skipped: [],
+    failed: [],
+    message: 'ok',
+  });
 });
 
 afterEach(() => {
@@ -150,7 +158,6 @@ describe('<Diagnostico /> — P156-03 verified two-write save & idempotent retry
     const saveBtn = screen.getByTestId('diagnostico-save-btn') as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(false);
 
-    // Retry: must NOT call DOCUMENT addNode again, only RISK with connections: ['diag-1'].
     fireEvent.click(saveBtn);
 
     await waitFor(() => {
@@ -179,5 +186,109 @@ describe('<Diagnostico /> — P156-03 verified two-write save & idempotent retry
     const feedback = await waitFor(() => screen.getByTestId('diagnostico-save-feedback'));
     expect(feedback.getAttribute('data-status')).toBe('partial');
     expect(screen.queryByText('Guardado en Zettelkasten')).toBeNull();
+  });
+});
+
+describe('<Diagnostico /> & useIndustryIntegration — P156-02 confirmed & idempotent knowledge bootstrap', () => {
+  it('generating the matrix does NOT call bootstrapProjectKnowledge; confirming triggers it and surfaces outcome', async () => {
+    H.addNode
+      .mockResolvedValueOnce({ id: 'diag-10' })
+      .mockResolvedValueOnce({ id: 'risk-10' });
+    H.bootstrapProjectKnowledge.mockResolvedValueOnce({
+      success: true,
+      created: ['Norma A', 'Curso B'],
+      skipped: ['Norma Existente'],
+      failed: [],
+      message: 'ok',
+    });
+
+    await advanceToStep3();
+    // Option A: generation step never seeds knowledge nodes before user confirms.
+    expect(H.bootstrapProjectKnowledge).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('diagnostico-save-btn'));
+    const knowledgeBox = await waitFor(() =>
+      screen.getByTestId('diagnostico-knowledge-feedback'),
+    );
+    expect(H.bootstrapProjectKnowledge).toHaveBeenCalledTimes(1);
+    expect(H.bootstrapProjectKnowledge).toHaveBeenCalledWith('proj-1', 'Minería');
+    expect(knowledgeBox.getAttribute('data-ok')).toBe('true');
+    expect(knowledgeBox.textContent).toContain('se crearon 2');
+    expect(knowledgeBox.textContent).toContain('1 ya existían');
+  });
+
+  it('surfaces non-blocking warning when bootstrapProjectKnowledge reports failure', async () => {
+    H.addNode
+      .mockResolvedValueOnce({ id: 'diag-11' })
+      .mockResolvedValueOnce({ id: 'risk-11' });
+    H.bootstrapProjectKnowledge.mockResolvedValueOnce({
+      success: false,
+      created: [],
+      skipped: [],
+      failed: ['Norma A'],
+      message: 'failed',
+    });
+
+    await advanceToStep3();
+    fireEvent.click(screen.getByTestId('diagnostico-save-btn'));
+
+    const knowledgeBox = await waitFor(() =>
+      screen.getByTestId('diagnostico-knowledge-feedback'),
+    );
+    expect(knowledgeBox.getAttribute('data-ok')).toBe('false');
+    expect(knowledgeBox.textContent).toMatch(/1 fallidos/i);
+  });
+
+  it('real useIndustryIntegration skips already-present nodes by (projectId, type, title) and reports failed when addNode returns null', async () => {
+    const actualMod = await vi.importActual<
+      typeof import('../hooks/useIndustryIntegration')
+    >('../hooks/useIndustryIntegration');
+
+    H.nodes = [
+      {
+        id: 'existing-1',
+        projectId: 'proj-1',
+        type: NodeType.NORMATIVE,
+        title: 'D.S. 594/1999 (Condiciones Sanitarias)',
+        description: '',
+        tags: [],
+        connections: [],
+        metadata: {},
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+      {
+        id: 'existing-2',
+        projectId: 'proj-1',
+        type: NodeType.TRAINING,
+        title: 'Inducción ODI General',
+        description: '',
+        tags: [],
+        connections: [],
+        metadata: {},
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ];
+
+    // First run: existing nodes are skipped, new ones succeed.
+    H.addNode.mockImplementation(async (nodeData: { title: string }) => ({
+      id: `new-${nodeData.title}`,
+    }));
+
+    const { result } = renderHook(() => actualMod.useIndustryIntegration());
+    const outcomeOk = await result.current.bootstrapProjectKnowledge('proj-1', 'Manufactura');
+    expect(outcomeOk.success).toBe(true);
+    expect(outcomeOk.skipped).toContain('D.S. 594/1999 (Condiciones Sanitarias)');
+    expect(outcomeOk.skipped).toContain('Inducción ODI General');
+    const createdTitles = H.addNode.mock.calls.map((c) => (c[0] as { title: string }).title);
+    expect(createdTitles).not.toContain('D.S. 594/1999 (Condiciones Sanitarias)');
+    expect(createdTitles).not.toContain('Inducción ODI General');
+
+    // Second run with addNode returning null → success MUST be false and failed non-empty.
+    H.addNode.mockReset().mockResolvedValue(null);
+    const outcomeFail = await result.current.bootstrapProjectKnowledge('proj-1', 'Manufactura');
+    expect(outcomeFail.success).toBe(false);
+    expect(outcomeFail.failed.length).toBeGreaterThan(0);
   });
 });
