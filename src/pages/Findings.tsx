@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { 
@@ -19,10 +19,11 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
 import { useProject } from '../contexts/ProjectContext';
 import { AddFindingModal } from '../components/findings/AddFindingModal';
 import { CsvImportExportModal } from '../components/etl/CsvImportExportModal';
+import type { FindingCsvRow } from '../services/etl/schemas';
 import { generateActionPlan } from '../services/geminiService';
 import { logAuditAction } from '../services/auditService';
 
@@ -77,6 +78,63 @@ export function normalizeFindingSeverity(raw: unknown): NormalizedFindingSeverit
     return 'low';
   }
   return 'unknown';
+}
+
+/**
+ * P158-02: pure mapper from a parsed `FindingCsvRow` into the canonical
+ * `RiskNode` (`NodeType.FINDING`) payload written via `useRiskEngine().addNode`.
+ */
+export function findingsRowToRiskNode(
+  row: FindingCsvRow,
+  projectId: string | null,
+): Omit<RiskNode, 'id' | 'createdAt' | 'updatedAt'> {
+  return {
+    type: NodeType.FINDING,
+    title: row.title,
+    description: row.description,
+    tags: ['Hallazgo', row.severity, row.category || 'general'].filter(Boolean),
+    projectId: projectId ?? undefined,
+    connections: [],
+    metadata: {
+      severity: row.severity,
+      status: row.status,
+      category: row.category || 'general',
+      location: row.location || '',
+      source: 'csv_import',
+    },
+  };
+}
+
+/**
+ * P158-02: symmetric pure projection from a canonical `NodeType.FINDING`
+ * `RiskNode` to a `FindingCsvRow` for CSV export roundtrip.
+ */
+export function riskNodeToFindingsRow(node: RiskNode): FindingCsvRow {
+  const rawSeverity = node.metadata?.severity ?? node.metadata?.criticidad;
+  const normSev = normalizeFindingSeverity(rawSeverity);
+  const severity: FindingCsvRow['severity'] =
+    normSev === 'critical'
+      ? 'Crítica'
+      : normSev === 'high'
+        ? 'Alta'
+        : normSev === 'low'
+          ? 'Baja'
+          : 'Media';
+
+  const rawStatus = node.metadata?.status ?? node.metadata?.estado;
+  const normStatus = normalizeFindingStatus(rawStatus);
+  const status: FindingCsvRow['status'] =
+    normStatus === 'resolved' ? 'Cerrado' : 'Abierto';
+
+  return {
+    title: node.title ?? '',
+    description: node.description ?? '',
+    severity,
+    status,
+    category: String(node.metadata?.category ?? 'general'),
+    location: String(node.metadata?.location ?? ''),
+    createdAt: node.createdAt ?? '',
+  };
 }
 
 export function Findings() {
@@ -177,9 +235,59 @@ export function Findings() {
     }
   };
 
-  const findings = nodes.filter(n => {
-    if (n.type !== NodeType.FINDING) return false;
-    if (selectedProject && n.projectId !== selectedProject.id) return false;
+  // P158-02: canonical CSV import writes RiskNodes (NodeType.FINDING) via
+  // useRiskEngine().addNode — never writes to `projects/{pid}/findings`.
+  const handleImportFindingRows = useCallback(
+    async (rows: FindingCsvRow[]) => {
+      const targetProjectId = selectedProject?.id ?? null;
+      let written = 0;
+      let failed = 0;
+      const rowErrors: Array<{ row: number; reason: string }> = [];
+
+      for (let i = 0; i < rows.length; i++) {
+        try {
+          const created = await addNode(
+            findingsRowToRiskNode(rows[i], targetProjectId),
+          );
+          if (created) {
+            written += 1;
+          } else {
+            failed += 1;
+            rowErrors.push({
+              row: i + 1,
+              reason: 'No se pudo guardar el hallazgo en el proyecto activo.',
+            });
+          }
+        } catch {
+          failed += 1;
+          rowErrors.push({
+            row: i + 1,
+            reason: 'Error al guardar el hallazgo en el grafo de riesgos.',
+          });
+        }
+      }
+
+      return { written, failed, rowErrors };
+    },
+    [addNode, selectedProject?.id],
+  );
+
+  const projectFindings = useMemo(
+    () =>
+      nodes.filter((n) => {
+        if (n.type !== NodeType.FINDING) return false;
+        if (selectedProject && n.projectId !== selectedProject.id) return false;
+        return true;
+      }),
+    [nodes, selectedProject],
+  );
+
+  const exportFindingRows = useMemo(
+    () => projectFindings.map(riskNodeToFindingsRow),
+    [projectFindings],
+  );
+
+  const findings = projectFindings.filter(n => {
     const term = searchTerm.toLowerCase();
     if (term && !n.title.toLowerCase().includes(term) && !(n.description || '').toLowerCase().includes(term)) return false;
     if (severityFilter !== 'all') {
@@ -490,6 +598,8 @@ export function Findings() {
         onClose={() => setIsCsvModalOpen(false)}
         entityType="findings"
         projectId={selectedProject?.id ?? null}
+        liveExportRows={exportFindingRows}
+        onImportRows={handleImportFindingRows}
       />
     </div>
   );

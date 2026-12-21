@@ -9,6 +9,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { CsvAdapter, parseCsvLine, type CsvSchema } from './csvAdapter';
+import { getAdapter } from './schemas';
 
 interface Pet {
   name: string;
@@ -155,5 +156,21 @@ describe('CsvAdapter.serialize', () => {
   it('returns just the header when given an empty rows array', () => {
     const adapter = new CsvAdapter(petSchema);
     expect(adapter.serialize([])).toBe('name,age,vaccinated,bornAt');
+  });
+});
+
+describe('P158-02 — findings & workers schemas remain intact', () => {
+  it('workers schema parses and serializes without regression', () => {
+    const adapter = getAdapter('workers');
+    const res = adapter.parse('nombre,cargo,correo\nAna,Soldador,ana@faena.cl');
+    expect(res.errors).toEqual([]);
+    expect(res.success[0]).toMatchObject({ name: 'Ana', role: 'Soldador', email: 'ana@faena.cl' });
+  });
+
+  it('findings schema roundtrips Spanish/English headers cleanly', () => {
+    const adapter = getAdapter('findings');
+    const res = adapter.parse('titulo,descripcion,severidad,estado\nBaranda suelta,Nivel 3,Alta,Abierto');
+    expect(res.errors).toEqual([]);
+    expect(res.success[0]).toMatchObject({ title: 'Baranda suelta', severity: 'Alta', status: 'Abierto' });
   });
 });
