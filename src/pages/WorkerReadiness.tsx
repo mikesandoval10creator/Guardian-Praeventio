@@ -2,34 +2,12 @@
 //
 // Score de Preparación del Trabajador. Asistente NO BLOQUEANTE: la
 // página MUESTRA el score + recomendaciones; el supervisor decide.
-// Directiva 2 del usuario explícita — esta vista nunca debe gate-ar
-// ninguna acción operativa.
 //
-// La página:
-//   1. Permite seleccionar un trabajador (autocomplete sobre
-//      `projects/{pid}/workers`) + opcionalmente una tarea.
-//   2. Llama `useWorkerReadiness(projectId, workerUid, { taskId })`.
-//   3. Renderiza:
-//      - Score grande con color semántico (green ≥80, amber 60-79, rose <60)
-//      - 4 sub-scores en barras (training/epp/fatigue/history)
-//      - Blockers (gaps explícitos) en card rose
-//      - Recommendations en card teal
-//      - Banner ámbar si score < 60: "Requiere atención del supervisor
-//        antes de proceder" — informativo, NO bloqueante.
-//
-// El servicio devuelve 6 sub-scores (trainings/epp/medical/documents/
-// experience/fatigue). El plan F.16 pide 4 barras (training/epp/fatigue/
-// history); mapeamos:
-//   - training = trainings
-//   - epp = epp
-//   - fatigue = fatigue
-//   - history = medical + documents + experience (combinados; los tres
-//     reflejan "historial del trabajador" en sentido amplio: aptitud
-//     médica vigente, documentos firmados acumulados, experiencia
-//     histórica en la categoría). Esto preserva el peso original sin
-//     perder señales.
+// P80-01: resets selection/search on project switch, surfaces loading/error
+// states for both workers and tasks collections, marks inactive workers as
+// context (without blocking), and labels unresolved taskId degradedSources.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { humanErrorMessage } from '../lib/humanError';
 import { useTranslation } from 'react-i18next';
 import { UserCheck, WifiOff, AlertTriangle, ListChecks, Lightbulb } from 'lucide-react';
@@ -49,14 +27,6 @@ interface TaskLite {
   category?: string;
 }
 
-/**
- * Pick semantic color tokens by score band. Matches the legend in the
- * page header so the badge color, the progress bar, and the banner all
- * stay in sync.
- *   - green ≥ 80  → ready / minor gaps
- *   - amber 60-79 → attention requested (banner triggers)
- *   - rose  < 60  → major/critical gaps (banner triggers below 60)
- */
 function colorForScore(score: number): {
   text: string;
   bg: string;
@@ -87,12 +57,6 @@ function colorForScore(score: number): {
   };
 }
 
-/**
- * Convert a sub-score (0..max) into a percentage bar width. The service
- * already scales sub-scores to a fixed max per dimension (trainings: 25,
- * epp: 20, fatigue: 15, medical+documents+experience together: 40), so
- * we pass the max in explicitly to avoid lying about progress.
- */
 function pct(value: number, max: number): number {
   if (max <= 0) return 0;
   return Math.max(0, Math.min(100, Math.round((value / max) * 100)));
@@ -140,63 +104,69 @@ export function WorkerReadiness() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [workerQuery, setWorkerQuery] = useState('');
 
-  // Worker autocomplete data — read live from the same collection the
-  // Workers page uses (`projects/{pid}/workers`). When no project is
-  // selected the hook returns [] and the page falls into the empty
-  // state below.
-  const { data: workers } = useFirestoreCollection<Worker>(
+  // P80-01: reset selection & search whenever projectId genuinely changes.
+  const prevProjectIdRef = useRef<string | null>(projectId);
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    setSelectedWorkerUid(null);
+    setSelectedTaskId(null);
+    setWorkerQuery('');
+  }, [projectId]);
+
+  const {
+    data: workers,
+    loading: workersLoading,
+    error: workersError,
+  } = useFirestoreCollection<Worker>(
     projectId ? `projects/${projectId}/workers` : null,
   );
 
-  // Tasks for the optional selector — top-level `tasks` filtered by
-  // projectId via a Firestore `where` clause. Per `firestore.rules` line
-  // 774 (`match /tasks/{taskId}`), reads are gated by
-  // `isProjectMember(resource.data.projectId)`, so an unconstrained
-  // listener on the top-level `tasks` collection would request docs
-  // the caller can't read and return permission-denied — leaving the
-  // task selector silently empty.
-  //
-  // Codex PR #315 P2: scope server-side by projectId so the query only
-  // returns docs the caller is authorized to read. The hook's stable
-  // identity (constraints serialized via JSON.stringify) means we only
-  // need to gate on `projectId` for the path itself.
   const taskConstraints = useMemo(
     () => (projectId ? [where('projectId', '==', projectId)] : []),
     [projectId],
   );
-  const { data: tasks } = useFirestoreCollection<TaskLite>(
+  const {
+    data: tasks,
+    loading: tasksLoading,
+    error: tasksError,
+  } = useFirestoreCollection<TaskLite>(
     projectId ? 'tasks' : null,
     taskConstraints,
   );
 
+  const safeWorkers = useMemo(
+    () => (workersLoading || workersError ? [] : workers),
+    [workers, workersLoading, workersError],
+  );
+
   const filteredWorkers = useMemo(() => {
     const q = workerQuery.trim().toLowerCase();
-    if (!q) return workers.slice(0, 15);
-    return workers
+    if (!q) return safeWorkers.slice(0, 15);
+    return safeWorkers
       .filter((w) =>
         ((w.name ?? '') + ' ' + (w.email ?? '') + ' ' + (w.role ?? ''))
           .toLowerCase()
           .includes(q),
       )
       .slice(0, 15);
-  }, [workers, workerQuery]);
+  }, [safeWorkers, workerQuery]);
 
   const tasksForProject = useMemo(() => {
-    if (!projectId) return [];
-    // Server-side `where` already gates by projectId, but useFirestoreCollection
-    // merges in pendingSync optimistic items that may not yet have projectId
-    // set — defensive client-side filter preserves cross-project safety.
+    if (!projectId || tasksLoading || tasksError) return [];
     return tasks.filter(
       (task) =>
         (task as unknown as { projectId?: string }).projectId === projectId,
     );
-  }, [tasks, projectId]);
+  }, [tasks, projectId, tasksLoading, tasksError]);
 
   const qualityLabels: Record<string, string> = {
     worker: 'ficha del trabajador',
     trainings: 'capacitaciones',
     epp: 'EPP',
     task: 'tarea',
+    task_not_found: 'tarea no encontrada',
+    task_foreign: 'tarea de otro proyecto',
     process: 'proceso',
     processes: 'procesos',
     incidents: 'incidentes',
@@ -287,19 +257,32 @@ export function WorkerReadiness() {
               onChange={(e) =>
                 setSelectedWorkerUid(e.target.value || null)
               }
-              className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+              disabled={workersLoading}
+              className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-teal-500/40 disabled:opacity-60"
               data-testid="worker-readiness-select"
             >
               <option value="">
-                {t('workerReadiness.form.selectWorker', '— Selecciona un trabajador —')}
+                {workersLoading
+                  ? 'Cargando trabajadores…'
+                  : t('workerReadiness.form.selectWorker', '— Selecciona un trabajador —')}
               </option>
               {filteredWorkers.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name || w.email || w.id}
                   {w.role ? ` · ${w.role}` : ''}
+                  {w.status === 'inactive' ? ' · inactivo' : ''}
                 </option>
               ))}
             </select>
+            {workersError && (
+              <p
+                role="alert"
+                data-testid="worker-readiness-workers-error"
+                className="text-xs text-rose-500 mt-1"
+              >
+                {humanErrorMessage(workersError)}
+              </p>
+            )}
           </label>
 
           <label className="flex flex-col gap-1">
@@ -309,24 +292,34 @@ export function WorkerReadiness() {
             <select
               value={selectedTaskId ?? ''}
               onChange={(e) => setSelectedTaskId(e.target.value || null)}
-              className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-teal-500/40 mt-auto"
+              disabled={tasksLoading}
+              className="rounded-lg border border-default-token bg-canvas px-3 py-2 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-teal-500/40 mt-auto disabled:opacity-60"
               data-testid="worker-readiness-task-select"
             >
               <option value="">
-                {t(
-                  'workerReadiness.form.selectTask',
-                  '— Sin tarea específica (baseline) —',
-                )}
+                {tasksLoading
+                  ? 'Cargando tareas…'
+                  : t(
+                      'workerReadiness.form.selectTask',
+                      '— Sin tarea específica (baseline) —',
+                    )}
               </option>
               {tasksForProject.map((task) => (
                 <option key={task.id} value={task.id}>
-                  {task.title ||
-                    task.name ||
-                    task.id}
+                  {task.title || task.name || task.id}
                   {task.category ? ` · ${task.category}` : ''}
                 </option>
               ))}
             </select>
+            {tasksError && (
+              <p
+                role="alert"
+                data-testid="worker-readiness-tasks-error"
+                className="text-xs text-rose-500 mt-1"
+              >
+                {humanErrorMessage(tasksError)}
+              </p>
+            )}
           </label>
         </div>
       </section>
@@ -395,20 +388,11 @@ function ReportView({ report, dataQuality, qualityLabels }: ReportViewProps) {
     .map((source) => qualityLabels[source] ?? 'otras fuentes')
     .join(', ');
 
-  // Map 6 sub-scores → 4 bars per F.16 plan. `history` aggregates
-  // medical + documents + experience (max 15 + 10 + 15 = 40). The other
-  // three pass through 1:1. Combined-bar maxes:
-  //   trainings: 25, epp: 20, fatigue: 15, history: 40 → total 100.
   const historyValue =
     report.subScores.medical +
     report.subScores.documents +
     report.subScores.experience;
 
-  // The service classifies blockers as gaps whose `weight` >= 10
-  // (medical_aptitude expired/missing, fatigue high/critical, missing
-  // training/EPP for tasks with few requirements). Anything below is
-  // a soft recommendation. The page surfaces both lists explicitly so
-  // the supervisor can see the line.
   const blockers = report.gaps.filter((g) => g.weight >= 10);
 
   return (
@@ -473,9 +457,6 @@ function ReportView({ report, dataQuality, qualityLabels }: ReportViewProps) {
 
       <WorkerReadinessCard report={report} />
 
-      {/* Non-blocking attention banner — visible for a low score OR incomplete
-          source data. Uses text-amber-500 per the F.16 brief; NOT a blocker —
-          the page never gates any action on this. */}
       {showAttentionBanner && (
         <div
           className="rounded-2xl border border-amber-500/20 bg-amber-500/5 p-4 flex items-start gap-3"
@@ -540,7 +521,6 @@ function ReportView({ report, dataQuality, qualityLabels }: ReportViewProps) {
         />
       </section>
 
-      {/* Blockers — gaps explícitos. Rose card. */}
       {blockers.length > 0 && (
         <section
           className="rounded-2xl border border-rose-500/20 bg-rose-500/5 p-4 space-y-2"
@@ -564,7 +544,6 @@ function ReportView({ report, dataQuality, qualityLabels }: ReportViewProps) {
         </section>
       )}
 
-      {/* Recommendations — teal card. */}
       {report.recommendations.length > 0 && (
         <section
           className="rounded-2xl border border-teal-500/20 bg-teal-500/5 p-4 space-y-2"

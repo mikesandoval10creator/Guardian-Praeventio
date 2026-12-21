@@ -1,18 +1,6 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — Fase F.16 page wrapper tests.
-//
-// Smoke tests for `<WorkerReadiness />`:
-//   1. Empty state when no project is selected.
-//   2. Empty state when no worker is selected (project ready, awaiting input).
-//   3. Loading state while the hook fetches.
-//   4. Error state surfaces the hook's message.
-//   5. High-score render: shows score, level, sub-score bars, no attention banner.
-//   6. Low-score render: attention banner visible + blockers list rendered.
-//
-// Hermetic — mocks react-i18next, useProject, useOnlineStatus,
-// useFirestoreCollection (worker autocomplete), and useSprintK
-// (useWorkerReadiness). No Firestore, no fetch.
+// Praeventio Guard — Fase F.16 + P80-01 page wrapper tests for `<WorkerReadiness />`.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -56,7 +44,17 @@ let mockWorkers: Array<{
   name?: string;
   email?: string;
   role?: string;
+  status?: 'active' | 'inactive';
 }> = [];
+let mockWorkersLoading = false;
+let mockWorkersError: Error | null = null;
+let mockTasks: Array<{
+  id: string;
+  title?: string;
+  projectId?: string;
+}> = [];
+let mockTasksLoading = false;
+let mockTasksError: Error | null = null;
 let mockReadiness: {
   data: ReadinessDataWithQuality | null;
   loading: boolean;
@@ -71,14 +69,11 @@ vi.mock('../hooks/useOnlineStatus', () => ({
   useOnlineStatus: () => mockIsOnline,
 }));
 vi.mock('../hooks/useFirestoreCollection', () => ({
-  // Page calls useFirestoreCollection twice: once for workers, once for
-  // tasks. We dispatch by path so the worker selector populates and the
-  // task selector stays empty in these smoke tests.
   useFirestoreCollection: (path: string | null) => {
     if (path && path.endsWith('/workers')) {
-      return { data: mockWorkers, loading: false, error: null };
+      return { data: mockWorkers, loading: mockWorkersLoading, error: mockWorkersError };
     }
-    return { data: [], loading: false, error: null };
+    return { data: mockTasks, loading: mockTasksLoading, error: mockTasksError };
   },
 }));
 vi.mock('../hooks/useWorkerReadiness', () => ({
@@ -91,8 +86,6 @@ vi.mock('../hooks/useWorkerReadiness', () => ({
     error: Error | null;
     refetch?: () => void;
   } => {
-    // No worker selected → idle, never fetched. Matches the hook's
-    // internal guard in useEndpoint (path === null → loading=false).
     if (!workerUid) return { data: null, loading: false, error: null };
     return mockReadiness;
   },
@@ -122,6 +115,11 @@ beforeEach(() => {
   mockSelectedProject = null;
   mockIsOnline = true;
   mockWorkers = [];
+  mockWorkersLoading = false;
+  mockWorkersError = null;
+  mockTasks = [];
+  mockTasksLoading = false;
+  mockTasksError = null;
   mockReadiness = { data: null, loading: false, error: null };
 });
 
@@ -149,7 +147,6 @@ describe('<WorkerReadiness /> page wrapper (Fase F.16)', () => {
     mockReadiness = { data: null, loading: true, error: null };
 
     render(<WorkerReadiness />);
-    // Drive the page through worker selection so the hook gate opens.
     fireEvent.change(screen.getByTestId('worker-readiness-select'), {
       target: { value: 'w-1' },
     });
@@ -196,6 +193,7 @@ describe('<WorkerReadiness /> page wrapper (Fase F.16)', () => {
     expect(screen.getByTestId('worker-readiness-level')).toHaveTextContent(/datos incompletos/i);
     expect(screen.getByTestId('worker-readiness-level')).not.toHaveTextContent(/^Preparado$/i);
   });
+
   it('renderiza score alto: muestra valor, nivel y barras, SIN banner de atención', () => {
     mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
     mockWorkers = [{ id: 'w-1', name: 'Juan Pérez' }];
@@ -211,19 +209,13 @@ describe('<WorkerReadiness /> page wrapper (Fase F.16)', () => {
     });
 
     expect(screen.getByTestId('worker-readiness-report')).toBeInTheDocument();
-    expect(screen.getByTestId('worker-readiness-score-value')).toHaveTextContent(
-      '92',
-    );
-    expect(screen.getByTestId('worker-readiness-level')).toHaveTextContent(
-      /Preparado/i,
-    );
+    expect(screen.getByTestId('worker-readiness-score-value')).toHaveTextContent('92');
+    expect(screen.getByTestId('worker-readiness-level')).toHaveTextContent(/Preparado/i);
     expect(screen.getByTestId('worker-readiness-bar-training')).toBeInTheDocument();
     expect(screen.getByTestId('worker-readiness-bar-epp')).toBeInTheDocument();
     expect(screen.getByTestId('worker-readiness-bar-fatigue')).toBeInTheDocument();
     expect(screen.getByTestId('worker-readiness-bar-history')).toBeInTheDocument();
-    expect(
-      screen.queryByTestId('worker-readiness-attention-banner'),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId('worker-readiness-attention-banner')).not.toBeInTheDocument();
   });
 
   it('renderiza score bajo: muestra banner ámbar (no-bloqueante) Y la lista de brechas', () => {
@@ -271,22 +263,103 @@ describe('<WorkerReadiness /> page wrapper (Fase F.16)', () => {
       target: { value: 'w-1' },
     });
 
-    // Banner is visible because score < 60.
     const banner = screen.getByTestId('worker-readiness-attention-banner');
     expect(banner).toBeInTheDocument();
     expect(banner).toHaveTextContent(/Requiere atención del supervisor/i);
-    // Non-blocking subtitle reaffirms the directive.
     expect(banner).toHaveTextContent(/no bloquea/i);
 
-    // Blockers list rendered with the two weight≥10 gaps.
     const blockers = screen.getByTestId('worker-readiness-blockers');
     expect(blockers).toBeInTheDocument();
     expect(blockers).toHaveTextContent(/Aptitud médica EXPIRADA/i);
     expect(blockers).toHaveTextContent(/Fatiga alta/i);
 
-    // Recommendations card too.
     const recs = screen.getByTestId('worker-readiness-recommendations');
     expect(recs).toBeInTheDocument();
     expect(recs).toHaveTextContent(/Agendar examen ocupacional/i);
+  });
+});
+
+describe('<WorkerReadiness /> — P80-01 project switch, loading/error states & inactive context', () => {
+  it('resets selectedWorkerUid, selectedTaskId and search query when switching projects', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockWorkers = [{ id: 'w-1', name: 'Juan Pérez', role: 'Soldador' }];
+    mockTasks = [{ id: 't-1', title: 'Soldadura nivel 2', projectId: 'p-1' }];
+    mockReadiness = {
+      data: { report: makeReport({ score: 88, level: 'ready' }) },
+      loading: false,
+      error: null,
+    };
+
+    const { rerender } = render(<WorkerReadiness />);
+    fireEvent.change(screen.getByTestId('worker-readiness-search'), {
+      target: { value: 'Juan' },
+    });
+    fireEvent.change(screen.getByTestId('worker-readiness-select'), {
+      target: { value: 'w-1' },
+    });
+    fireEvent.change(screen.getByTestId('worker-readiness-task-select'), {
+      target: { value: 't-1' },
+    });
+    expect(screen.getByTestId('worker-readiness-report')).toBeInTheDocument();
+
+    // Switch to project p-2 → selection and search clear cleanly.
+    mockSelectedProject = { id: 'p-2', name: 'Faena Sur' };
+    mockWorkers = [{ id: 'w-2', name: 'María López', role: 'Operadora' }];
+    mockTasks = [];
+    rerender(<WorkerReadiness />);
+
+    expect((screen.getByTestId('worker-readiness-search') as HTMLInputElement).value).toBe('');
+    expect((screen.getByTestId('worker-readiness-select') as HTMLSelectElement).value).toBe('');
+    expect((screen.getByTestId('worker-readiness-task-select') as HTMLSelectElement).value).toBe('');
+    expect(screen.getByTestId('worker-readiness-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('worker-readiness-report')).toBeNull();
+  });
+
+  it('surfaces loading placeholders and role="alert" errors for workers and tasks without stale options', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockWorkers = [{ id: 'w-stale', name: 'Stale Worker' }];
+    mockWorkersLoading = true;
+    mockTasksLoading = true;
+
+    const { rerender } = render(<WorkerReadiness />);
+    expect(screen.getByTestId('worker-readiness-select').textContent).toContain('Cargando trabajadores');
+    expect(screen.getByTestId('worker-readiness-select').textContent).not.toContain('Stale Worker');
+    expect(screen.getByTestId('worker-readiness-task-select').textContent).toContain('Cargando tareas');
+
+    mockWorkersLoading = false;
+    mockTasksLoading = false;
+    mockWorkersError = new Error('Missing or insufficient permissions.');
+    mockTasksError = new Error('Failed to fetch');
+    rerender(<WorkerReadiness />);
+
+    const wErr = screen.getByTestId('worker-readiness-workers-error');
+    const tErr = screen.getByTestId('worker-readiness-tasks-error');
+    expect(wErr.getAttribute('role')).toBe('alert');
+    expect(tErr.getAttribute('role')).toBe('alert');
+    expect(wErr.textContent).not.toContain('Missing or insufficient permissions.');
+    expect(screen.getByTestId('worker-readiness-select').textContent).not.toContain('Stale Worker');
+  });
+
+  it('shows "· inactivo" context on inactive workers without blocking readiness report calculation', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockWorkers = [
+      { id: 'w-inact', name: 'Carlos Ruiz', role: 'Rigger', status: 'inactive' },
+    ];
+    mockReadiness = {
+      data: {
+        report: makeReport({ workerUid: 'w-inact', score: 85, level: 'ready' }),
+        dataQuality: { status: 'degraded', degradedSources: ['task_foreign'] },
+      },
+      loading: false,
+      error: null,
+    };
+
+    render(<WorkerReadiness />);
+    const select = screen.getByTestId('worker-readiness-select');
+    expect(select.textContent).toContain('Carlos Ruiz · Rigger · inactivo');
+
+    fireEvent.change(select, { target: { value: 'w-inact' } });
+    expect(screen.getByTestId('worker-readiness-report')).toBeInTheDocument();
+    expect(screen.getByTestId('worker-readiness-degraded').textContent).toContain('tarea de otro proyecto');
   });
 });
