@@ -132,7 +132,7 @@
     "@capacitor-community/bluetooth-le": "^8.3.0",
     "@capacitor-community/keep-awake": "^8.0.1",
     "@capacitor-community/sqlite": "^8.1.1",
-    "@capacitor/android": "^8.6.2",
+    "@capacitor/android": "^9.2.0",
     "@capacitor/core": "8.5.1",
     "@capacitor/geolocation": "^8.2.4",
     "@capacitor/ios": "^8.6.2",
