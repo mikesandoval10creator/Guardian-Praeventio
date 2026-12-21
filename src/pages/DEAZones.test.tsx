@@ -1,17 +1,16 @@
 // @vitest-environment jsdom
 //
-// P132-04 tests for `<DEAZones />`:
-//   1. Project switch with Firestore read error never shows stale cards from A
-//      nor "Sin DEAs registrados"; shows humanized error alert.
-//   2. Real empty state (`[]` without error) shows "Sin DEAs registrados".
-//   3. `fromCache` / `hasPendingWrites` renders visible status chip.
-//   4. Project switch closes open checklist modal and cross-project guard
-//      prevents `setDoc` when `originProjectId !== activeProjectId`.
+// P132-04 + P132-02 tests for `<DEAZones />` and `computeDeaStatus`:
+//   1. P132-04: project switch with read error hides stale cards and never shows
+//      "Sin DEAs registrados"; real empty state; cache/pending chip; cross-project guard.
+//   2. P132-02: computeDeaStatus respects `criticalOverride` and treats newly
+//      registered DEAs without inspection (`lastCheck: ''`) as 'critical';
+//      registration writes `lastCheck: ''`; failed/passed inspections toggle `criticalOverride`.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { DEAZones, guardDeaProjectMatch } from './DEAZones';
-import type { Dea } from '../services/dea/deaService';
+import { computeDeaStatus, type Dea } from '../services/dea/deaService';
 
 const H = vi.hoisted(() => ({
   selectedProject: { id: 'proj-A', name: 'Faena A' } as { id: string; name: string } | null,
@@ -204,5 +203,112 @@ describe('<DEAZones /> — P132-04 project isolation, cache & error states', () 
     // Direct guard check: proj-A vs proj-B returns an error message; matching returns null.
     expect(guardDeaProjectMatch('proj-A', 'proj-B')).toMatch(/proyecto activo cambió/i);
     expect(guardDeaProjectMatch('proj-A', 'proj-A')).toBeNull();
+  });
+});
+
+describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverride honesty', () => {
+  it('computeDeaStatus returns critical when criticalOverride=true even with valid future dates, and operational when false', () => {
+    const now = '2026-12-21T12:00:00.000Z';
+    expect(
+      computeDeaStatus(
+        {
+          batteryExpiry: '2028-01-01',
+          padsExpiry: '2028-01-01',
+          lastCheck: '2026-12-20',
+          criticalOverride: true,
+        },
+        now,
+      ),
+    ).toBe('critical');
+
+    expect(
+      computeDeaStatus(
+        {
+          batteryExpiry: '2028-01-01',
+          padsExpiry: '2028-01-01',
+          lastCheck: '2026-12-20',
+          criticalOverride: false,
+        },
+        now,
+      ),
+    ).toBe('operational');
+  });
+
+  it('computeDeaStatus treats a newly registered DEA without inspection (lastCheck: "") as critical (never operational)', () => {
+    const now = '2026-12-21T12:00:00.000Z';
+    expect(
+      computeDeaStatus(
+        {
+          batteryExpiry: '2028-01-01',
+          padsExpiry: '2028-01-01',
+          lastCheck: '',
+        },
+        now,
+      ),
+    ).toBe('critical');
+  });
+
+  it('registering a new DEA persists lastCheck="" (no fabricated inspection) and shows uninspected DEA as critical', async () => {
+    H.collectionState = {
+      data: [{ ...DEA_A, lastCheck: '' }],
+      loading: false,
+      error: null,
+      fromCache: false,
+      hasPendingWrites: false,
+    };
+
+    const { container } = render(<DEAZones />);
+    expect(screen.getByText('Sin inspección registrada')).toBeInTheDocument();
+    expect(screen.getByTestId('dea-zones-stat-operational').textContent).toContain('0');
+    expect(screen.getByTestId('dea-zones-stat-critical').textContent).toContain('1');
+
+    fireEvent.click(screen.getByText('Registrar Nuevo DEA'));
+    fireEvent.change(screen.getByPlaceholderText('Recepción Principal'), {
+      target: { value: 'Bodega Sur' },
+    });
+    const dateInputs = container.querySelectorAll('input[type="date"]');
+    fireEvent.change(dateInputs[0], { target: { value: '2028-06-01' } });
+    fireEvent.change(dateInputs[1], { target: { value: '2028-06-01' } });
+    fireEvent.change(screen.getByPlaceholderText('Nombre del responsable'), {
+      target: { value: 'Ana Soto' },
+    });
+    fireEvent.click(screen.getByText('Registrar DEA'));
+
+    await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(1));
+    const savedDoc = H.setDoc.mock.calls[0][1] as Dea;
+    expect(savedDoc.lastCheck).toBe('');
+    expect(computeDeaStatus(savedDoc, '2026-12-21T12:00:00.000Z')).toBe('critical');
+  });
+
+  it('failed inspection writes criticalOverride:true and complete inspection writes criticalOverride:false', async () => {
+    H.collectionState = {
+      data: [{ ...DEA_A, criticalOverride: true }],
+      loading: false,
+      error: null,
+      fromCache: false,
+      hasPendingWrites: false,
+    };
+
+    render(<DEAZones />);
+    // Even with future dates, criticalOverride:true counts as critical, not operational.
+    expect(screen.getByTestId('dea-zones-stat-critical').textContent).toContain('1');
+    expect(screen.getByTestId('dea-zones-stat-operational').textContent).toContain('0');
+
+    // Submit incomplete checklist (0 items checked) → criticalOverride: true.
+    fireEvent.click(screen.getByText('Realizar Inspección'));
+    fireEvent.click(screen.getByText('Guardar Inspección'));
+
+    await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(2));
+    expect(H.setDoc.mock.calls[1][1]).toMatchObject({ criticalOverride: true });
+
+    // Now submit complete checklist (all 5 checked) → criticalOverride: false.
+    H.setDoc.mockClear();
+    fireEvent.click(screen.getByText('Realizar Inspección'));
+    const checkboxes = screen.getAllByRole('checkbox');
+    checkboxes.forEach((cb) => fireEvent.click(cb));
+    fireEvent.click(screen.getByText('Guardar Inspección'));
+
+    await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(2));
+    expect(H.setDoc.mock.calls[1][1]).toMatchObject({ criticalOverride: false });
   });
 });

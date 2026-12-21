@@ -42,8 +42,8 @@ import { humanErrorMessage } from '../lib/humanError';
 // Ahora:
 //   - DEAs leen reactivamente de Firestore (`projects/{pid}/deas`).
 //   - El status se calcula determinísticamente desde
-//     batteryExpiry/padsExpiry/lastCheck via `computeDeaStatus`.
-//   - La inspección persiste como subdocumento + actualiza `lastCheck`.
+//     batteryExpiry/padsExpiry/lastCheck/criticalOverride via `computeDeaStatus`.
+//   - La inspección persiste como subdocumento + actualiza `lastCheck` y `criticalOverride`.
 //   - Sin DEAs registrados: empty state con CTA real para crear el primero.
 
 interface ChecklistState {
@@ -280,14 +280,16 @@ export function DEAZones() {
 
     const targetProjectId = registerProjectId!;
     const id = `dea-${Date.now()}-${randomId()}`;
-    const today = new Date().toISOString().split('T')[0];
+    // P132-02 (option A): a newly registered DEA has no inspection yet, so
+    // `lastCheck` stays '' (never fabricated as today) → computeDeaStatus
+    // treats it as non-operational ('critical') until a real inspection passes.
     const newDea: Dea = {
       id,
       location: registerForm.location.trim(),
       description: registerForm.description.trim(),
       batteryExpiry: registerForm.batteryExpiry,
       padsExpiry: registerForm.padsExpiry,
-      lastCheck: today,
+      lastCheck: '',
       assignedToUid: user.uid, // Por ahora: creador = responsable (mejorable con picker)
       assignedToName: registerForm.assignedToName.trim(),
       createdAt: new Date().toISOString(),
@@ -399,7 +401,7 @@ export function DEAZones() {
 
       {/* Stats Overview */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-4 border-emerald-500/20 bg-emerald-500/5">
+        <Card className="p-4 border-emerald-500/20 bg-emerald-500/5" data-testid="dea-zones-stat-operational">
           <div className="flex items-center gap-3">
             <div className="p-3 bg-emerald-500/20 rounded-xl">
               <CheckCircle2 className="w-6 h-6 text-emerald-500" />
@@ -412,7 +414,7 @@ export function DEAZones() {
             </div>
           </div>
         </Card>
-        <Card className="p-4 border-amber-500/20 bg-amber-500/5">
+        <Card className="p-4 border-amber-500/20 bg-amber-500/5" data-testid="dea-zones-stat-warning">
           <div className="flex items-center gap-3">
             <div className="p-3 bg-amber-500/20 rounded-xl">
               <AlertTriangle className="w-6 h-6 text-amber-500" />
@@ -425,7 +427,7 @@ export function DEAZones() {
             </div>
           </div>
         </Card>
-        <Card className="p-4 border-rose-500/20 bg-rose-500/5">
+        <Card className="p-4 border-rose-500/20 bg-rose-500/5" data-testid="dea-zones-stat-critical">
           <div className="flex items-center gap-3">
             <div className="p-3 bg-rose-500/20 rounded-xl">
               <ShieldAlert className="w-6 h-6 text-rose-500" />
@@ -523,7 +525,9 @@ export function DEAZones() {
                       <Calendar className="w-4 h-4" />{' '}
                       {t('deaZones.lastCheck', 'Última Rev.')}
                     </span>
-                    <span className="text-primary-token font-medium">{dea.lastCheck}</span>
+                    <span className="text-primary-token font-medium">
+                      {dea.lastCheck || 'Sin inspección registrada'}
+                    </span>
                   </div>
                 </div>
 
