@@ -186,11 +186,18 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
     fetchMock.mockImplementationOnce(() => new Promise(() => {}));
 
     render(<CoastalEmergencyMap />);
-    const triggerBtn = screen.getByText('Simular Alerta Tsunami');
-    fireEvent.click(triggerBtn);
-    fireEvent.click(triggerBtn);
+    // Same-tick double dispatch on the SAME node: reusing the old text query
+    // after the first click would target the "Cancelar Alerta" button that
+    // replaced it (which aborts the in-flight fetch — a different scenario,
+    // covered by the cancel test above).
+    const triggerBtn = screen.getByText('Simular Alerta Tsunami').closest('button') as HTMLButtonElement;
+    act(() => {
+      triggerBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      triggerBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 60));
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
