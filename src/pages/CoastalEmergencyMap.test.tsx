@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 //
-// P130-02 + P130-04 tests for `<CoastalEmergencyMap />`:
+// P130-02 + P130-04 + P130-01 tests for `<CoastalEmergencyMap />`:
 //   - P130-02: Idempotency-Key (no X-), rotation on cancel, AbortController,
 //     honest status after cancel, double-trigger guard.
 //   - P130-04: shows delivered/failed device push counts separately, never
 //     calls FCM tokens "supervisores", surfaces partial delivery and no-ACK notice.
+//   - P130-01: two-step confirmation, dry-run simulation toggle (`simulation: true`
+//     with honest banner), and supervisor role gate on real alerts.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
 import { CoastalEmergencyMap } from './CoastalEmergencyMap';
+
+const H = vi.hoisted(() => ({
+  userRole: 'supervisor',
+  isAdmin: false,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -52,7 +59,11 @@ vi.mock('../contexts/ProjectContext', () => ({
 }));
 
 vi.mock('../contexts/FirebaseContext', () => ({
-  useFirebase: () => ({ user: { uid: 'u-coast-1' } }),
+  useFirebase: () => ({
+    user: { uid: 'u-coast-1' },
+    isAdmin: H.isAdmin,
+    userRole: H.userRole,
+  }),
 }));
 
 vi.mock('../lib/apiAuth', () => ({
@@ -65,7 +76,14 @@ vi.mock('../utils/logger', () => ({
 
 const fetchMock = vi.fn();
 
+function triggerAndConfirm() {
+  fireEvent.click(screen.getByTestId('coastal-tsunami-trigger-btn'));
+  fireEvent.click(screen.getByTestId('coastal-tsunami-confirm-btn'));
+}
+
 beforeEach(() => {
+  H.userRole = 'supervisor';
+  H.isAdmin = false;
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -85,7 +103,7 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
       });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByTestId('coastal-tsunami-retry')).toBeInTheDocument());
@@ -111,11 +129,11 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
       });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
     await waitFor(() => expect(screen.getByTestId('coastal-tsunami-retry')).toBeInTheDocument());
 
     fireEvent.click(screen.getByText('Cancelar Alerta'));
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
 
     const firstKey = ((fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
@@ -136,7 +154,7 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
     });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
 
     expect(capturedSignal).toBeDefined();
@@ -149,7 +167,6 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
     expect(statusBox.textContent).toMatch(/si el envío ya había salido, la brigada igual recibió el aviso/i);
     expect(statusBox.textContent).not.toMatch(/Notificaciones push entregadas/i);
 
-    // Resolving the aborted fetch late must NOT flip the banner to sent.
     await act(async () => {
       resolveFetch({ ok: true, json: async () => ({ notified: 4 }) });
     });
@@ -164,7 +181,7 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
     });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
 
     await waitFor(() => {
       expect(screen.getByTestId('coastal-tsunami-status').textContent).toContain('5 dispositivos');
@@ -182,14 +199,11 @@ describe('<CoastalEmergencyMap /> — P130-02 cancel & idempotency', () => {
     fetchMock.mockImplementationOnce(() => new Promise(() => {}));
 
     render(<CoastalEmergencyMap />);
-    // Same-tick double dispatch on the SAME node: reusing the old text query
-    // after the first click would target the "Cancelar Alerta" button that
-    // replaced it (which aborts the in-flight fetch — a different scenario,
-    // covered by the cancel test above).
-    const triggerBtn = screen.getByText('Simular Alerta Tsunami').closest('button') as HTMLButtonElement;
+    fireEvent.click(screen.getByTestId('coastal-tsunami-trigger-btn'));
+    const confirmBtn = screen.getByTestId('coastal-tsunami-confirm-btn') as HTMLButtonElement;
     act(() => {
-      triggerBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      triggerBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      confirmBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      confirmBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
@@ -206,11 +220,8 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
 
-    // Re-query inside waitFor: the framer-motion mock returns a new component
-    // on every property access, so React remounts the banner and a node
-    // captured once goes stale (keeps reading its old attributes).
     await waitFor(() => {
       expect(
         screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
@@ -231,7 +242,7 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
 
     await waitFor(() => {
       expect(
@@ -251,7 +262,7 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
 
     await waitFor(() => {
       expect(
@@ -271,7 +282,7 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     });
 
     render(<CoastalEmergencyMap />);
-    fireEvent.click(screen.getByText('Simular Alerta Tsunami'));
+    triggerAndConfirm();
 
     await waitFor(() => {
       expect(
@@ -280,5 +291,91 @@ describe('<CoastalEmergencyMap /> — P130-04 FCM tokens vs devices, partial fai
     });
     const statusBox = screen.getByTestId('coastal-tsunami-status');
     expect(statusBox.textContent).toContain('2 dispositivos');
+  });
+});
+
+describe('<CoastalEmergencyMap /> — P130-01 two-step confirmation, dry-run simulation & role gate', () => {
+  it('first click opens confirmation panel and does NOT fire fetch until confirmed', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, delivered: true, notified: 2, failed: 0 }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    fireEvent.click(screen.getByTestId('coastal-tsunami-trigger-btn'));
+
+    expect(screen.getByTestId('coastal-tsunami-confirm-panel')).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('coastal-tsunami-confirm-btn'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.emergencyType).toBe('tsunami');
+    expect(body.simulation).toBeUndefined();
+  });
+
+  it('simulation toggle sends simulation:true and renders honest drill banner (no push sent)', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        simulated: true,
+        delivered: false,
+        notified: 0,
+        failed: 0,
+        message: 'simulacro — no se envió ningún push',
+      }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    fireEvent.click(screen.getByTestId('coastal-tsunami-simulation-toggle'));
+    triggerAndConfirm();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('simulated');
+    });
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.simulation).toBe(true);
+
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
+    expect(statusBox.textContent).toMatch(/Simulacro/i);
+    expect(statusBox.textContent).toMatch(/ningún push/i);
+    expect(statusBox.textContent).not.toMatch(/dispositivos/i);
+  });
+
+  it('disables real alert trigger for non-supervisor role while allowing simulation mode', () => {
+    H.userRole = 'worker';
+    H.isAdmin = false;
+
+    render(<CoastalEmergencyMap />);
+    const triggerBtn = screen.getByTestId('coastal-tsunami-trigger-btn') as HTMLButtonElement;
+    expect(triggerBtn.disabled).toBe(true);
+
+    // Enabling simulation mode lets a worker run a dry-run drill without push fan-out.
+    fireEvent.click(screen.getByTestId('coastal-tsunami-simulation-toggle'));
+    expect((screen.getByTestId('coastal-tsunami-trigger-btn') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('surfaces 403 forbidden from server as role="alert" error', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'forbidden' }),
+    });
+
+    render(<CoastalEmergencyMap />);
+    triggerAndConfirm();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('coastal-tsunami-status').getAttribute('data-notify-status'),
+      ).toBe('error');
+    });
+    const statusBox = screen.getByTestId('coastal-tsunami-status');
+    expect(statusBox.getAttribute('role')).toBe('alert');
+    expect(statusBox.textContent).toMatch(/rol de supervisor/i);
   });
 });
