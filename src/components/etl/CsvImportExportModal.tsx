@@ -5,14 +5,9 @@
 // already shipped) but is entity-agnostic: pass `entityType` and the
 // modal looks up the right schema, adapter, and Firestore collection.
 //
-// Flow:
-//   1. Drag-drop OR paste OR pick a .csv file.
-//   2. Click "Validar" — preview shows total / OK / errors with row #.
-//   3. Click "Confirmar Importación" — bulk-write to Firestore.
-//   4. Click "Exportar" — downloads <entityType>-<timestamp>.csv.
-//
-// We do NOT delete `MassImportModal` here — Bucket KK (onboarding) is
-// the right home for that re-wire.
+// P158-02: supports an optional `onImportRows` sink and uses `liveExportRows`
+// whenever provided so `Findings` can import/export against the canonical
+// `nodes` (NodeType.FINDING) RiskEngine model without altering other entities.
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -41,7 +36,7 @@ import { logger } from '../../utils/logger';
 import { humanErrorMessage } from '../../lib/humanError';
 
 
-interface CsvImportExportModalProps {
+export interface CsvImportExportModalProps {
   isOpen: boolean;
   onClose: () => void;
   entityType: EtlEntityType;
@@ -51,15 +46,18 @@ interface CsvImportExportModalProps {
   /** Optional title; defaults to a Spanish label per entity type. */
   title?: string;
   /**
-   * Live rows to serialise on export. REQUIRED for the server-routed
-   * entities (`crews`, `processes`): their data lives in the TOP-LEVEL
-   * Firestore collections that only the server writes, so the modal cannot
-   * read them via the project subcollection path. The parent dashboard, which
-   * already subscribes to that data, passes it in. For the legacy
-   * Firestore-backed entities (workers/findings/training/inspections) this is
-   * unused and export falls back to a direct Firestore read.
+   * Live rows to serialise on export. REQUIRED for server-routed entities
+   * (`crews`, `processes`) and used by RiskEngine-backed entities (`findings`)
+   * so export serialises the same canonical source the UI renders.
    */
   liveExportRows?: any[];
+  /**
+   * P158-02: optional custom import sink (e.g. `Findings` writing RiskNodes
+   * via `useRiskEngine().addNode`). When provided, bypasses `importToFirestore`.
+   */
+  onImportRows?: (
+    rows: any[],
+  ) => Promise<{ written: number; failed: number; rowErrors?: ApiRowError[] }>;
 }
 
 /** Entities whose canonical writer is a server endpoint (not the client). */
@@ -85,6 +83,7 @@ export function CsvImportExportModal({
   collectionName,
   title,
   liveExportRows,
+  onImportRows,
 }: CsvImportExportModalProps) {
   const adapter = useMemo(() => getAdapter(entityType), [entityType]);
   const [csvText, setCsvText] = useState('');
@@ -148,11 +147,15 @@ export function CsvImportExportModal({
     setBusy(true);
     setImportRowErrors([]);
     try {
+      if (onImportRows) {
+        const customRes = await onImportRows(preview.success);
+        setImportStats({ written: customRes.written, failed: customRes.failed });
+        setImportRowErrors(customRes.rowErrors ?? []);
+        setPhase('done');
+        return;
+      }
+
       if (isServerRouted) {
-        // crews/processes are written ONLY by the server (POST /api/crews,
-        // POST /api/processes); the client cannot write the subcollection.
-        // Re-cabled here with per-row error reporting instead of the old
-        // silent addDoc-to-read-only-subcollection path.
         if (!projectId) {
           setImportStats({ written: 0, failed: preview.success.length });
           setImportRowErrors(
@@ -187,22 +190,20 @@ export function CsvImportExportModal({
     } finally {
       setBusy(false);
     }
-  }, [adapter, preview, projectId, collectionPath, isServerRouted, entityType]);
+  }, [adapter, preview, projectId, collectionPath, isServerRouted, entityType, onImportRows]);
 
   const downloadExport = useCallback(async () => {
     setBusy(true);
     setPhase('exporting');
     setExportError(null);
     try {
-      // crews/processes live in the TOP-LEVEL collections the dashboard
-      // already subscribes to. Serialise that live data instead of querying
-      // the read-only project subcollection (which is always empty).
-      const csv = isServerRouted
-        ? adapter.serialize(liveExportRows ?? [])
-        : await adapter.exportFromFirestore({
-            projectId,
-            collection: collectionPath,
-          });
+      const csv =
+        isServerRouted || liveExportRows !== undefined
+          ? adapter.serialize(liveExportRows ?? [])
+          : await adapter.exportFromFirestore({
+              projectId,
+              collection: collectionPath,
+            });
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
