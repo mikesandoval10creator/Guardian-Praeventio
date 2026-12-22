@@ -32,6 +32,7 @@ import { get, update } from 'idb-keyval';
 import { apiAuthHeader } from '../../lib/apiAuth';
 import { randomId } from '../../utils/randomId';
 import { logger } from '../../utils/logger';
+import { writeWithQuotaGuard } from '../offline/quotaManager';
 
 export type IncidentEventType = 'near_miss' | 'incident' | 'post_mortem';
 export type IncidentSeverity = 'low' | 'med' | 'high' | 'critical';
@@ -63,17 +64,19 @@ export function createIndexedDbIncidentAdapter(): OutboxAdapter<IncidentReportPa
     listEntries: loadAll,
     async saveEntry(entry) {
       // A single readwrite transaction protects reports from other instances.
-      await update<OutboxEntry<IncidentReportPayload>[] | undefined>(
-        STORAGE_KEY,
-        (current) => {
-          const all = Array.isArray(current) ? current : [];
-          const idx = all.findIndex(
-            (e) => e.event.clientEventId === entry.event.clientEventId,
-          );
-          if (idx >= 0) all[idx] = entry;
-          else all.push(entry);
-          return all;
-        },
+      await writeWithQuotaGuard('vital', STORAGE_KEY, () =>
+        update<OutboxEntry<IncidentReportPayload>[] | undefined>(
+          STORAGE_KEY,
+          (current) => {
+            const all = Array.isArray(current) ? current : [];
+            const idx = all.findIndex(
+              (e) => e.event.clientEventId === entry.event.clientEventId,
+            );
+            if (idx >= 0) all[idx] = entry;
+            else all.push(entry);
+            return all;
+          },
+        ),
       );
     },
     async deleteEntry(clientEventId) {

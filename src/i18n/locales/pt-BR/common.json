@@ -3821,7 +3821,9 @@
     "type_post_mortem_label": "Post-mortem",
     "what_placeholder": "Descreva brevemente: local, o que você viu, possível causa.",
     "witnesses_placeholder": "João Pereira, Maria Souza",
-    "xp_thanks": "XP — obrigado por reportar."
+    "xp_thanks": "XP — obrigado por reportar.",
+    "quota_title": "Armazenamento cheio",
+    "quota_body": "O armazenamento do dispositivo está cheio e não foi possível salvar o relatório. Libere espaço (por exemplo, removendo mapas ou fotos antigos) e tente novamente."
   },
   "lone_worker": {
     "btn_start": "Iniciar",

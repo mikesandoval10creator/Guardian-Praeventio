@@ -3035,7 +3035,9 @@
     "submit": "Submit",
     "submitting": "Sending…",
     "err_must_login": "You must sign in to report.",
-    "err_generic": "Could not report. Please try again."
+    "err_generic": "Could not report. Please try again.",
+    "quota_title": "Storage full",
+    "quota_body": "Device storage is full and the report could not be saved. Free up space (for example, by removing old maps or photos) and try again."
   },
   "lone_worker": {
     "title": "Lone worker",
