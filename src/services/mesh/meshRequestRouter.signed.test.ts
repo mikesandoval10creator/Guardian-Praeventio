@@ -150,21 +150,28 @@ describe('MeshRequestRouter — signed file_request & file_chunk round-trip (P1 
     expect(recvForged.forLocal).toHaveLength(0);
     expect(recvForged.dropped).toHaveLength(1);
 
-    // Tampered chunk dataBase64 fails verifyPacket
+    // Tampered chunk dataBase64 fails verifyPacket.
+    // NOTE: queueB already marked `reqPkt.id` as seen when the FORGED packet was
+    // received above (the relay dedups by packet id and records the id even for
+    // a dropped packet). Re-delivering the same packet would be dropped as a
+    // duplicate and produce zero chunks, so use a fresh sender queue/router for
+    // the tamper case.
+    const queueB2 = new MeshRelayQueue({ selfUid: 'worker-B', projectId: 'proj-1', signingKey, now });
     const blob = new Blob(['safe-bytes'], { type: 'text/plain' });
     const contentHash = await computeContentHash(blob);
     const routerB = new MeshRequestRouter({
       selfUid: 'worker-B',
       projectId: 'proj-1',
-      queue: queueB,
+      queue: queueB2,
       signingKey,
       localFileLookup: async () => ({ blob, contentHash }),
       onFileComplete: vi.fn(),
       now,
     });
-    const recvOk = await queueB.receive([reqPkt]);
+    const recvOk = await queueB2.receive([reqPkt]);
+    expect(recvOk.forLocal).toHaveLength(1);
     await routerB.processIncomingPackets(recvOk.forLocal);
-    const { toSend: [chunkPkt] } = queueB.drainForPeer('worker-A');
+    const { toSend: [chunkPkt] } = queueB2.drainForPeer('worker-A');
 
     const tamperedChunk: MeshPacket = {
       ...chunkPkt,
