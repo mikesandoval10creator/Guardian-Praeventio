@@ -14,9 +14,9 @@ import {
 } from '../offline/quotaManager';
 
 const H = vi.hoisted(() => ({
-  putMock: vi.fn(),
-  getMock: vi.fn(),
-  getAllMock: vi.fn(async () => []),
+  putMock: vi.fn(async (..._args: unknown[]) => undefined as unknown),
+  getMock: vi.fn(async (..._args: unknown[]) => undefined as unknown),
+  getAllMock: vi.fn(async (..._args: unknown[]) => [] as unknown[]),
 }));
 
 vi.mock('idb', () => ({

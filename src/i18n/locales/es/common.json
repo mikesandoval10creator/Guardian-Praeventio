@@ -3035,7 +3035,9 @@
     "submit": "Reportar",
     "submitting": "Enviando…",
     "err_must_login": "Debes iniciar sesión para reportar.",
-    "err_generic": "No fue posible reportar. Intenta nuevamente."
+    "err_generic": "No fue posible reportar. Intenta nuevamente.",
+    "quota_title": "Almacenamiento lleno",
+    "quota_body": "El almacenamiento del dispositivo está lleno y no se pudo guardar el reporte. Libera espacio (por ejemplo, descargando mapas o fotos viejas) e intenta de nuevo."
   },
   "lone_worker": {
     "title": "Trabajador solitario",
