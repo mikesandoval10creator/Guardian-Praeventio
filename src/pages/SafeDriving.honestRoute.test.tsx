@@ -115,16 +115,26 @@ describe('<SafeDriving /> — honest empty states & disabled unsupported control
   });
 
   it('shows honest local-only photo preview disclosure in Report tab', async () => {
-    render(<SafeDriving />);
-    fireEvent.click(screen.getByText('Reportar Incidente'));
+    // jsdom has no object-URL implementation; without this spy the handler's
+    // URL.createObjectURL call can throw in CI's jsdom build and the preview
+    // state never lands (the sibling P0 test spies the same way).
+    const createObjUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-photo');
+    const revokeObjUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      render(<SafeDriving />);
+      fireEvent.click(screen.getByText('Reportar Incidente'));
 
-    const file = new File(['img'], 'danio.jpg', { type: 'image/jpeg' });
-    fireEvent.change(screen.getByTestId('safe-driving-photo-input'), {
-      target: { files: [file] },
-    });
+      const file = new File(['img'], 'danio.jpg', { type: 'image/jpeg' });
+      fireEvent.change(screen.getByTestId('safe-driving-photo-input'), {
+        target: { files: [file] },
+      });
 
-    const preview = await screen.findByTestId('safe-driving-photo-preview');
-    expect(preview.textContent).toContain('danio.jpg');
-    expect(preview.textContent).toContain('Vista previa local — no se envía con el reporte');
+      const preview = await screen.findByTestId('safe-driving-photo-preview');
+      expect(preview.textContent).toContain('danio.jpg');
+      expect(preview.textContent).toContain('Vista previa local — no se envía con el reporte');
+    } finally {
+      createObjUrl.mockRestore();
+      revokeObjUrl.mockRestore();
+    }
   });
 });
