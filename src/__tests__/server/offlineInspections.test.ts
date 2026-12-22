@@ -1,8 +1,4 @@
-// Real-router supertest for F.6 offline-first inspections. Critical for the
-// no-signal sync story: deferred writes from IndexedDB must be idempotent so a
-// retry never double-counts. Covers the 3-way idempotency (dup→200,
-// mismatch→409, completed→409) + transactional observation append. Mounted via
-// fakeFirestore (its runTransaction backs the append).
+// Real-router supertest for F.6 offline-first inspections + P42-01 checklist validation.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -77,7 +73,7 @@ describe('GET list + start', () => {
     expect(first.status).toBe(201);
     expect(first.body.inspection.status).toBe('in_progress');
     const retry = await request(buildApp()).post('/api/sprint-k/p1/inspections').set(uid).send(body);
-    expect(retry.status).toBe(200); // existing id → returns existing, no dup
+    expect(retry.status).toBe(200);
   });
 });
 
@@ -104,7 +100,7 @@ describe('POST observation — 3-way idempotency (transactional)', () => {
     const res = await request(buildApp()).post(obs('i1')).set(uid).send({ observationId: 'o1', notes: 'grieta' });
     expect(res.status).toBe(200);
     const stored = H.db!._dump()[`${INSP}/i1`] as { observations: unknown[] };
-    expect(stored.observations).toHaveLength(1); // not appended again
+    expect(stored.observations).toHaveLength(1);
   });
 
   it('same observationId + different content → 409 id_conflict', async () => {
@@ -130,19 +126,168 @@ describe('POST observation — 3-way idempotency (transactional)', () => {
   });
 });
 
-describe('POST complete', () => {
-  it('completes an in-progress inspection (200) and is idempotent', async () => {
-    H.db!._seed(`${INSP}/i1`, { id: 'i1', status: 'in_progress', startedAt: '2026-05-01', startedBy: 'u1', observations: [] });
+describe('POST complete — P42-01 checklist validation & legacy compat', () => {
+  it('completes an inspection with custom/unknown templateId (legacy compat) and is idempotent', async () => {
+    H.db!._seed(`${INSP}/i1`, {
+      id: 'i1',
+      templateId: 'tpl_custom_legacy',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: [],
+    });
     const res = await request(buildApp()).post('/api/sprint-k/p1/inspections/i1/complete').set(uid).send({});
     expect(res.status).toBe(200);
     expect(res.body.inspection.status).toBe('completed');
-    // idempotent retry
     const retry = await request(buildApp()).post('/api/sprint-k/p1/inspections/i1/complete').set(uid).send({});
     expect(retry.status).toBe(200);
+  });
+
+  it('P42-01: rejects completing a known template with empty or partial checklist (400 incomplete_checklist + missing)', async () => {
+    H.db!._seed(`${INSP}/i_empty`, {
+      id: 'i_empty',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: [],
+    });
+    const emptyRes = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_empty/complete')
+      .set(uid)
+      .send({});
+    expect(emptyRes.status).toBe(400);
+    expect(emptyRes.body.error).toBe('incomplete_checklist');
+    expect(emptyRes.body.missing).toEqual(['epp_1', 'epp_2', 'epp_3', 'epp_4', 'epp_5']);
+
+    // Partial: 2 items answered → still 400 with remaining 3 missing.
+    H.db!._seed(`${INSP}/i_partial`, {
+      id: 'i_partial',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: [
+        { observationId: 'o1', itemId: 'epp_1', recordedAt: '2026-05-01', recordedBy: 'u1' },
+        { observationId: 'o2', itemId: 'epp_2', recordedAt: '2026-05-01', recordedBy: 'u1' },
+      ],
+    });
+    const partialRes = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_partial/complete')
+      .set(uid)
+      .send({});
+    expect(partialRes.status).toBe(400);
+    expect(partialRes.body.error).toBe('incomplete_checklist');
+    expect(partialRes.body.missing).toEqual(['epp_3', 'epp_4', 'epp_5']);
+  });
+
+  it('P42-01: completes a known template (200) once all required items are answered', async () => {
+    H.db!._seed(`${INSP}/i_full`, {
+      id: 'i_full',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: ['epp_1', 'epp_2', 'epp_3', 'epp_4', 'epp_5'].map((itemId, idx) => ({
+        observationId: `o_${idx}`,
+        itemId,
+        notes: 'Sí',
+        recordedAt: '2026-05-01',
+        recordedBy: 'u1',
+      })),
+    });
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_full/complete')
+      .set(uid)
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.inspection.status).toBe('completed');
   });
 
   it('404 completing a missing inspection', async () => {
     const res = await request(buildApp()).post('/api/sprint-k/p1/inspections/missing/complete').set(uid).send({});
     expect(res.status).toBe(404);
+  });
+
+  // ── P42-01 follow-up: the checklist answer is a structured field ──────────
+  // Before this, the route rebuilt every observation as response 'yes' and the
+  // real answer only survived as prose inside `notes` — a "No" (hallazgo) was
+  // indistinguishable from a "Sí" for any machine consumer (P42-07).
+
+  it('persists checklistAnswer (yes/no/na) on the observation and rejects an invalid value', async () => {
+    H.db!._seed(`${INSP}/i_ans`, {
+      id: 'i_ans',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: [],
+    });
+
+    const ok = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_ans/observations')
+      .set(uid)
+      .send({
+        observationId: 'obs_no',
+        itemId: 'epp_1',
+        checklistAnswer: 'no',
+        notes: 'Guantes rotos',
+        recordedAt: '2026-05-01T10:00:00.000Z',
+      });
+    expect(ok.status).toBe(201);
+    expect(ok.body.observation.checklistAnswer).toBe('no');
+
+    const doc = H.db!.doc(`tenants/t1/projects/p1/inspections/i_ans`);
+    const stored = (doc as unknown as { data?: () => Record<string, unknown> }).data?.();
+    if (stored) {
+      const obs = (stored.observations as Array<Record<string, unknown>>)[0];
+      expect(obs.checklistAnswer).toBe('no');
+    }
+
+    // The suite mocks `validate` to a no-op, so exercise the real schema
+    // directly: an out-of-vocabulary answer must never be persisted.
+    const { inspectionObservationSchema } = await import('../../server/routes/offlineInspections.js');
+    expect(
+      inspectionObservationSchema.safeParse({
+        observationId: 'obs_bad',
+        itemId: 'epp_2',
+        checklistAnswer: 'quizas',
+      }).success,
+    ).toBe(false);
+    expect(
+      inspectionObservationSchema.safeParse({
+        observationId: 'obs_ok',
+        itemId: 'epp_2',
+        checklistAnswer: 'na',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps legacy rows valid: an observation without checklistAnswer still counts as answered', async () => {
+    H.db!._seed(`${INSP}/i_legacy_ans`, {
+      id: 'i_legacy_ans',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: ['epp_1', 'epp_2', 'epp_3', 'epp_4', 'epp_5'].map((itemId, idx) => ({
+        observationId: `ol_${idx}`,
+        itemId,
+        notes: 'Sí',
+        recordedAt: '2026-05-01',
+        recordedBy: 'u1',
+      })),
+    });
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_legacy_ans/complete')
+      .set(uid)
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.inspection.status).toBe('completed');
   });
 });

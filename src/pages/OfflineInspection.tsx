@@ -1,22 +1,10 @@
 // Praeventio Guard — Fase F.6 page wrapper.
 //
-// Modo Sin Señal para Inspecciones (offline-first daily ops). Distinto
-// del SOS de emergencia: aquí el inspector/supervisor ejecuta su
-// inspección de terreno COMPLETA sin conexión:
-//   - Captura observaciones (texto + foto) localmente.
-//   - El servicio puro (`offlineInspectionService`) es determinístico
-//     y no toca IndexedDB ni el FS — esta page es el adapter UI.
-//   - El sync hacia el endpoint `/api/sprint-k/:projectId/inspections`
-//     ocurre cuando la red vuelve. El servidor de-dup por id /
-//     observationId, así que los retries del offline queue son seguros.
-//
-// Filosofía Praeventio:
-//   - Detección Predictiva: hallazgos en terreno no se pierden por
-//     falta de señal.
-//   - Respuesta Adaptativa: el supervisor decide cuándo cierra la
-//     sesión y cuándo agrega más observaciones.
-//   - Consolidación: una vez sincronizada, la inspección queda como
-//     nodo auditable y feedea Acciones Correctivas / SIF / lecciones.
+// Modo Sin Señal para Inspecciones (offline-first daily ops).
+// P42-01: renders real checklist items from `LAUNCH_INSPECTION_TEMPLATES`
+// (`offlineInspectionService.ts`), captures per-item responses via the
+// offline-first observation pipeline (`itemId`), and validates required items
+// via `validateSession` before allowing completion.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -45,6 +33,12 @@ import {
   type InspectionObservationRecord,
   type InspectionStatusAPI,
 } from '../hooks/useOfflineInspections';
+import {
+  LAUNCH_INSPECTION_TEMPLATES,
+  getInspectionTemplate,
+  validateSession,
+  type InspectionSession,
+} from '../services/inspections/offlineInspectionService';
 import { randomId } from '../utils/randomId';
 import { logger } from '../utils/logger';
 import { auth } from '../services/firebase';
@@ -91,26 +85,6 @@ function isDeadLetterRow(row: {
   );
 }
 
-
-// ────────────────────────────────────────────────────────────────────────
-// Hard-coded checklist templates (Sprint F.6 launch set).
-// ────────────────────────────────────────────────────────────────────────
-
-interface ChecklistTemplate {
-  id: string;
-  title: string;
-  itemCount: number;
-}
-
-const LAUNCH_TEMPLATES: ChecklistTemplate[] = [
-  { id: 'tpl_altura_v1', title: 'Inspección Trabajo en Altura', itemCount: 8 },
-  { id: 'tpl_loto_v1', title: 'Inspección LOTO / Bloqueo', itemCount: 6 },
-  { id: 'tpl_caliente_v1', title: 'Trabajo en Caliente', itemCount: 7 },
-  { id: 'tpl_confinado_v1', title: 'Espacios Confinados', itemCount: 9 },
-  { id: 'tpl_epp_v1', title: 'EPP — Recorrido General', itemCount: 5 },
-  { id: 'tpl_orden_aseo_v1', title: 'Orden y Aseo (5S)', itemCount: 6 },
-];
-
 // ────────────────────────────────────────────────────────────────────────
 // Static visual helpers
 // ────────────────────────────────────────────────────────────────────────
@@ -140,7 +114,7 @@ const FILTER_OPTIONS: { value: InspectionStatusAPI | 'all'; label: string }[] = 
 ];
 
 function templateLabel(templateId: string): string {
-  const known = LAUNCH_TEMPLATES.find((t) => t.id === templateId);
+  const known = getInspectionTemplate(templateId);
   if (known) return known.title;
   return templateId;
 }
@@ -175,7 +149,7 @@ export function OfflineInspection() {
   );
   const [showNewModal, setShowNewModal] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
-    LAUNCH_TEMPLATES[0].id,
+    LAUNCH_INSPECTION_TEMPLATES[0].id,
   );
   const [detailId, setDetailId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -265,7 +239,6 @@ export function OfflineInspection() {
       const nowMs = Date.now();
       for (const ob of obs) {
         if (ob.syncedAt) continue;
-        // P42-06: skip dead-letter rows and rows still within exponential backoff.
         if (isDeadLetterRow(ob)) {
           unsyncedObsByInspection.add(ob.inspectionId);
           continue;
@@ -301,6 +274,9 @@ export function OfflineInspection() {
           await addObservationAPI(ob.projectId, ob.inspectionId, {
             observationId: ob.observationId,
             ...(ob.itemId !== undefined ? { itemId: ob.itemId } : {}),
+            ...(ob.checklistAnswer !== undefined
+              ? { checklistAnswer: ob.checklistAnswer }
+              : {}),
             ...(ob.notes !== undefined ? { notes: ob.notes } : {}),
             ...(photoPath !== undefined
               ? { photoStoragePath: photoPath }
@@ -367,10 +343,14 @@ export function OfflineInspection() {
         } catch (err) {
           const code = errorCodeOf(err);
           if (code === 'inspection_already_completed') {
-            // Goal already achieved on the server — mark synced so it never loops.
             await markCompletionSynced(comp.id);
+          } else if (code === 'incomplete_checklist') {
+            // P42-01: server rejected incomplete checklist — dead-letter so it
+            // stays visible & retryable once required items are answered.
+            await markCompletionFailed(comp.id, 'incomplete_checklist', {
+              deadLetter: true,
+            });
           } else {
-            // 404 inspection_not_found or transient errors use backoff (never forced dead-letter).
             const msg = humanErrorMessage(err);
             await markCompletionFailed(comp.id, msg);
           }
@@ -756,9 +736,9 @@ export function OfflineInspection() {
                 className="w-full rounded-lg border border-default-token bg-surface-alt px-3 py-2 text-sm text-primary-token"
                 data-testid="offline-inspection-new-template-select"
               >
-                {LAUNCH_TEMPLATES.map((tpl) => (
+                {LAUNCH_INSPECTION_TEMPLATES.map((tpl) => (
                   <option key={tpl.id} value={tpl.id}>
-                    {tpl.title} ({tpl.itemCount} ítems)
+                    {tpl.title} ({tpl.items.length} ítems)
                   </option>
                 ))}
               </select>
@@ -853,6 +833,12 @@ interface InspectionDetailModalProps {
   onObservationAdded: (observation: InspectionObservationRecord) => void;
 }
 
+const CHECKLIST_ANSWERS: Array<{ value: 'yes' | 'no' | 'na'; label: string }> = [
+  { value: 'yes', label: 'Sí' },
+  { value: 'no', label: 'No' },
+  { value: 'na', label: 'N/A' },
+];
+
 function InspectionDetailModal({
   inspection,
   projectId,
@@ -876,21 +862,167 @@ function InspectionDetailModal({
   >('idle');
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
   const [completionQueued, setCompletionQueued] = useState(false);
+  const [incompleteNotice, setIncompleteNotice] = useState<string | null>(null);
   const [obsError, setObsError] = useState<string | null>(null);
+  const [localAnswered, setLocalAnswered] = useState<Record<string, 'yes' | 'no' | 'na'>>({});
 
   const isCompleted = inspection.status === 'completed';
-  // P42-02: also gate completion when the inspection's own start is still
-  // pending in the outbox (closing a non-existent server doc would 404).
   const pendingCount = pendingObservations.length;
   const deadLetterObservations = pendingObservations.filter(isDeadLetterRow);
   const allPendingAreDeadLetter =
     pendingCount > 0 && deadLetterObservations.length === pendingCount;
-  const completionBlocked = saving || pendingCount > 0 || isStartPending;
+  const completionBlocked =
+    saving || savingItemId !== null || pendingCount > 0 || isStartPending;
   const showCompletionQueued = completionQueued || pendingCompletion !== null;
   const completionIsDeadLetter =
     pendingCompletion !== null && isDeadLetterRow(pendingCompletion);
+
+  // P42-01: resolve canonical template & validate required items via validateSession.
+  const template = useMemo(
+    () => getInspectionTemplate(inspection.templateId),
+    [inspection.templateId],
+  );
+
+  const answeredItemIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const o of inspection.observations) {
+      if (typeof o.itemId === 'string' && o.itemId.length > 0) ids.add(o.itemId);
+    }
+    for (const o of pendingObservations) {
+      if (typeof o.itemId === 'string' && o.itemId.length > 0) ids.add(o.itemId);
+    }
+    for (const id of Object.keys(localAnswered)) {
+      ids.add(id);
+    }
+    return ids;
+  }, [inspection.observations, pendingObservations, localAnswered]);
+
+  // P42-01: answers already persisted (server rows + pending outbox rows) so a
+  // reopened inspection shows the real yes/no/na instead of an unselected row.
+  const persistedAnswerByItem = useMemo(() => {
+    const map: Record<string, 'yes' | 'no' | 'na'> = {};
+    for (const o of inspection.observations) {
+      if (
+        typeof o.itemId === 'string' &&
+        o.itemId.length > 0 &&
+        (o.checklistAnswer === 'yes' ||
+          o.checklistAnswer === 'no' ||
+          o.checklistAnswer === 'na')
+      ) {
+        map[o.itemId] = o.checklistAnswer;
+      }
+    }
+    for (const o of pendingObservations) {
+      if (
+        typeof o.itemId === 'string' &&
+        o.itemId.length > 0 &&
+        o.itemId !== undefined &&
+        (o as { checklistAnswer?: unknown }).checklistAnswer !== undefined &&
+        ['yes', 'no', 'na'].includes(
+          (o as { checklistAnswer?: string }).checklistAnswer as string,
+        )
+      ) {
+        map[o.itemId] = (o as { checklistAnswer: 'yes' | 'no' | 'na' })
+          .checklistAnswer;
+      }
+    }
+    return map;
+  }, [inspection.observations, pendingObservations]);
+
+  const answerFor = (itemId: string): 'yes' | 'no' | 'na' | undefined =>
+    localAnswered[itemId] ?? persistedAnswerByItem[itemId];
+
+  const checklistValidation = useMemo(() => {
+    if (!template) return { valid: true, missingRequired: [] as string[] };
+    const session: InspectionSession = {
+      id: inspection.id,
+      templateId: inspection.templateId,
+      projectId,
+      workerUid: inspection.responsibleUid,
+      startedAt: Date.parse(inspection.startedAt) || 0,
+      syncStatus: 'draft',
+      observations: Array.from(answeredItemIds).map((itemId) => ({
+        itemId,
+        response: {
+          kind: 'yes_no' as const,
+          value: localAnswered[itemId] ?? persistedAnswerByItem[itemId] ?? 'yes',
+        },
+      })),
+    };
+    return validateSession(session, template);
+  }, [
+    template,
+    inspection.id,
+    inspection.templateId,
+    inspection.responsibleUid,
+    inspection.startedAt,
+    projectId,
+    answeredItemIds,
+    localAnswered,
+    persistedAnswerByItem,
+  ]);
+
+  const handleAnswerChecklistItem = async (
+    itemId: string,
+    itemLabel: string,
+    answer: 'yes' | 'no' | 'na',
+  ) => {
+    if (isCompleted || savingItemId !== null) return;
+    setSavingItemId(itemId);
+    setObsError(null);
+    setIncompleteNotice(null);
+    const answerLabel =
+      CHECKLIST_ANSWERS.find((a) => a.value === answer)?.label ?? answer;
+    const observationId = randomId();
+    const recordedAt = new Date().toISOString();
+    const itemNotes = `${itemLabel}: ${answerLabel}`;
+    try {
+      await enqueueObservation({
+        observationId,
+        inspectionId: inspection.id,
+        projectId,
+        itemId,
+        checklistAnswer: answer,
+        ...(callerUid !== undefined ? { ownerUid: callerUid } : {}),
+        notes: itemNotes,
+        recordedAt,
+      });
+      setLocalAnswered((prev) => ({ ...prev, [itemId]: answer }));
+      await onOutboxChange();
+
+      const saved = await addObservationAPI(projectId, inspection.id, {
+        observationId,
+        itemId,
+        checklistAnswer: answer,
+        notes: itemNotes,
+        recordedAt,
+      });
+      await markObservationSynced(observationId);
+      await onOutboxChange();
+      onObservationAdded(saved);
+      onRefetch();
+    } catch (err) {
+      const code = errorCodeOf(err);
+      if (code === 'inspection_already_completed') {
+        await markObservationFailed(
+          observationId,
+          'inspection_already_completed',
+          { deadLetter: true },
+        );
+        setObsError(ALREADY_COMPLETED_NOTICE);
+      } else {
+        const msg = humanErrorMessage(err);
+        await markObservationFailed(observationId, msg);
+      }
+      await onOutboxChange();
+      logger.warn('offlineInspection.checklistItem.queued_or_failed', err);
+    } finally {
+      setSavingItemId(null);
+    }
+  };
 
   const handleRetryDeadLetter = async (observationId: string) => {
     await retryObservation(observationId);
@@ -1037,12 +1169,19 @@ function InspectionDetailModal({
     }
   };
 
-  // P42-02: offline-first completion — enqueue in durable outbox BEFORE network
-  // POST. Never close modal as success until server ACK (or 409 already completed).
+  // P42-01 + P42-02: validate required checklist items BEFORE enqueueing or
+  // calling completeInspectionAPI. Never close modal on incomplete checklist.
   const handleComplete = async () => {
     if (completionBlocked) return;
+    if (!checklistValidation.valid) {
+      setIncompleteNotice(
+        `Checklist incompleto: faltan ${checklistValidation.missingRequired.length} ítems obligatorios por responder antes de cerrar la inspección.`,
+      );
+      return;
+    }
     setCompleting(true);
     setObsError(null);
+    setIncompleteNotice(null);
     const completedAt = new Date().toISOString();
     try {
       await enqueueCompletion({
@@ -1069,6 +1208,16 @@ function InspectionDetailModal({
         setCompletionQueued(false);
         onRefetch();
         onClose();
+        return;
+      }
+      if (code === 'incomplete_checklist') {
+        await markCompletionFailed(inspection.id, 'incomplete_checklist', {
+          deadLetter: true,
+        });
+        await onOutboxChange();
+        setIncompleteNotice(
+          'El servidor rechazó el cierre porque faltan ítems obligatorios del checklist. Respóndelos y vuelve a intentar.',
+        );
         return;
       }
       const msg = humanErrorMessage(err);
@@ -1111,6 +1260,81 @@ function InspectionDetailModal({
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
+
+        {/* P42-01: Real checklist items for known templates */}
+        {template && (
+          <div
+            className="space-y-2 rounded-xl border border-default-token bg-surface-alt p-3"
+            data-testid="offline-inspection-checklist"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-secondary-token">
+                {`Ítems del checklist (${template.items.length - checklistValidation.missingRequired.length}/${template.items.length})`}
+              </h3>
+              {!checklistValidation.valid && !isCompleted && (
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                  {`Faltan ${checklistValidation.missingRequired.length} obligatorios`}
+                </span>
+              )}
+            </div>
+            <ul className="space-y-1.5">
+              {template.items.map((item) => {
+                const answered = answeredItemIds.has(item.id);
+                const selectedVal = answerFor(item.id);
+                return (
+                  <li
+                    key={item.id}
+                    data-testid={`offline-inspection-item-${item.id}`}
+                    className="rounded-lg border border-default-token bg-surface p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      {answered && (
+                        <CheckCircle2
+                          className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="text-primary-token">
+                        {item.label}
+                        {item.required && (
+                          <span className="ml-1 text-[10px] font-bold text-rose-500">
+                            *
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {!isCompleted && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {CHECKLIST_ANSWERS.map((ans) => (
+                          <button
+                            key={ans.value}
+                            type="button"
+                            disabled={savingItemId !== null}
+                            onClick={() =>
+                              void handleAnswerChecklistItem(
+                                item.id,
+                                item.label,
+                                ans.value,
+                              )
+                            }
+                            data-testid={`offline-inspection-item-${item.id}-${ans.value}`}
+                            className={`px-2 py-1 rounded text-[11px] font-bold border transition-colors ${
+                              selectedVal === ans.value
+                                ? 'bg-blue-500 text-white border-blue-500'
+                                : 'bg-surface-alt text-secondary-token border-default-token hover:border-blue-500/40'
+                            }`}
+                          >
+                            {ans.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {/* Observations list */}
         <div className="space-y-2">
@@ -1330,7 +1554,19 @@ function InspectionDetailModal({
           </div>
         )}
 
-        {/* P42-02: Queued completion banner (never claims completed before server ACK) */}
+        {/* P42-01: Incomplete checklist alert (never closes modal silently) */}
+        {!isCompleted && incompleteNotice && (
+          <div
+            className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 flex items-start gap-2 text-xs text-rose-600 dark:text-rose-300"
+            role="alert"
+            data-testid="offline-inspection-incomplete-alert"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{incompleteNotice}</span>
+          </div>
+        )}
+
+        {/* P42-02: Queued completion banner */}
         {!isCompleted && showCompletionQueued && (
           <div
             className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300"
@@ -1341,7 +1577,9 @@ function InspectionDetailModal({
               <CloudOff className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>
                 {completionIsDeadLetter
-                  ? 'El cierre no pudo sincronizarse tras varios intentos. Reintenta cuando tengas señal.'
+                  ? pendingCompletion?.lastError === 'incomplete_checklist'
+                    ? 'El servidor rechazó el cierre por checklist incompleto. Completa los ítems obligatorios y reintenta.'
+                    : 'El cierre no pudo sincronizarse tras varios intentos. Reintenta cuando tengas señal.'
                   : 'Cierre en cola — se enviará al reconectar.'}
               </span>
             </div>
