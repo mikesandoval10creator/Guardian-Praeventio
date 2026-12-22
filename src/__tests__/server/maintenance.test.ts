@@ -1,12 +1,4 @@
 // Real-router supertest for src/server/routes/maintenance.ts
-// Plan v3 Fase 1 — raises line coverage on the 698-LOC maintenance surface
-// (was 0 tests). Mounts the ACTUAL router through fakeFirestore so the real
-// handler code (verifySchedulerToken gate, job delegation, resilience ping,
-// project enumeration via iterateAllProjects) is exercised.
-//
-// All four endpoints use verifySchedulerToken (Cloud Scheduler bearer-secret
-// gate). None use verifyAuth. No endpoint is user-facing.
-//
 // Mount point (from maintenance.ts line 6-7):
 //   app.use('/api/maintenance', maintenanceRouter);
 
@@ -14,19 +6,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
-// ── fake-admin hoisted holder + all vi.fn() mocks ────────────────────────────
-// All variables referenced inside vi.mock() factories MUST be hoisted via
-// vi.hoisted() to avoid "Cannot access before initialization" errors.
-
 const H = vi.hoisted(() => ({
   db: null as ReturnType<
     typeof import("../helpers/fakeFirestore").createFakeFirestore
   > | null,
-  // fake messaging
   fakeMessagingSendEach: vi
     .fn()
     .mockResolvedValue({ successCount: 1, failureCount: 0, responses: [] }),
-  // job mocks
   checkOverdueMaintenance: vi.fn(),
   checkExpiredPpe: vi.fn(),
   checkExpiredBrigadeResources: vi.fn(),
@@ -47,9 +33,8 @@ const H = vi.hoisted(() => ({
   resolveProjectMemberTokens: vi.fn(),
   sendMulticastChunked: vi.fn(),
   captureRouteError: vi.fn(),
+  auditServerEvent: vi.fn(),
 }));
-
-// ── firebase-admin mock ───────────────────────────────────────────────────────
 
 vi.mock("firebase-admin", async () => {
   const { adminMock } = await import("../helpers/fakeFirestore");
@@ -64,8 +49,6 @@ vi.mock("firebase-admin", async () => {
     messaging: () => fakeMessaging,
   };
 });
-
-// ── verifySchedulerToken: accept "Bearer ok-secret" ──────────────────────────
 
 vi.mock("../../server/middleware/verifySchedulerToken.js", () => ({
   verifySchedulerToken: (
@@ -82,17 +65,17 @@ vi.mock("../../server/middleware/verifySchedulerToken.js", () => ({
   },
 }));
 
-// ── infrastructure mocks ──────────────────────────────────────────────────────
-
 vi.mock("../../server/middleware/captureRouteError.js", () => ({
   captureRouteError: (...args: unknown[]) => H.captureRouteError(...args),
+}));
+
+vi.mock("../../server/middleware/auditLog.js", () => ({
+  auditServerEvent: (...args: unknown[]) => H.auditServerEvent(...args),
 }));
 
 vi.mock("../../utils/logger.js", () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
-
-// ── domain job mocks ──────────────────────────────────────────────────────────
 
 vi.mock("../../server/jobs/checkOverdueMaintenance.js", () => ({
   checkOverdueMaintenance: H.checkOverdueMaintenance,
@@ -146,23 +129,19 @@ vi.mock("../../server/jobs/runLegalCalendarReminders.js", () => ({
   runLegalCalendarReminders: H.runLegalCalendarReminders,
 }));
 
-// B5/B15 — DTE issue queue drain (fourth check-overdue step).
 vi.mock("../../server/jobs/runDteIssueQueueDrain.js", () => ({
   runDteIssueQueueDrain: H.runDteIssueQueueDrain,
 }));
 
-// emergency.js re-exports sendToProjectSupervisors used by check-expired-ppe
 vi.mock("../../server/routes/emergency.js", () => ({
   sendToProjectSupervisors: H.sendToProjectSupervisors,
   PRAEVENTIO_EMERGENCY_CHANNEL_ID: "praeventio_emergency",
 }));
 
-// fcmAdapter used by resilience-health notifyOps
 vi.mock("../../services/notifications/fcmAdapter.js", () => ({
   fcmAdapter: { sendToTokens: H.fcmAdapterSendToTokens },
 }));
 
-// iterateAllProjects + resolveProjectMemberTokens + LONE_WORKER_ROLE_BUCKETS
 vi.mock("../../server/services/projectTokens.js", () => ({
   iterateAllProjects: H.iterateAllProjects,
   resolveProjectMemberTokens: H.resolveProjectMemberTokens,
@@ -173,17 +152,12 @@ vi.mock("../../server/services/projectTokens.js", () => ({
   },
 }));
 
-// sendMulticastChunked (used by lone-worker + housekeeping FCM dispatch)
 vi.mock("../../server/utils/fcmMulticast.js", () => ({
   sendMulticastChunked: H.sendMulticastChunked,
 }));
 
-// ── imports (after mocks) ─────────────────────────────────────────────────────
-
 import maintenanceRouter from "../../server/routes/maintenance.js";
 import { createFakeFirestore } from "../helpers/fakeFirestore";
-
-// ── app factory ───────────────────────────────────────────────────────────────
 
 function buildApp() {
   const app = express();
@@ -194,19 +168,17 @@ function buildApp() {
 
 const AUTH = "Bearer ok-secret";
 
-// ── beforeEach ────────────────────────────────────────────────────────────────
-
 beforeEach(() => {
   H.db = createFakeFirestore();
   vi.clearAllMocks();
 
+  H.auditServerEvent.mockResolvedValue(true);
   H.fakeMessagingSendEach.mockResolvedValue({
     successCount: 1,
     failureCount: 0,
     responses: [],
   });
 
-  // Default happy stubs
   H.checkOverdueMaintenance.mockResolvedValue({
     updated: 0,
     eventsFlipped: 0,
@@ -314,11 +286,6 @@ beforeEach(() => {
   H.fcmAdapterSendToTokens.mockResolvedValue({ ok: true });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════
-// 1. POST /api/maintenance/check-overdue
-//    Gate: verifySchedulerToken
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("POST /api/maintenance/check-overdue", () => {
   const URL = "/api/maintenance/check-overdue";
 
@@ -421,7 +388,6 @@ describe("POST /api/maintenance/check-overdue", () => {
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
     expect(res.body.updated).toBe(1);
-    // ppe defaults to zeros because of isolation catch
     expect(res.body.ppe).toMatchObject({ scanned: 0, expired: 0, notified: 0 });
   });
 
@@ -437,7 +403,6 @@ describe("POST /api/maintenance/check-overdue", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
-    // brigadeResources defaults to zeros because of isolation catch
     expect(res.body.brigadeResources).toMatchObject({
       scanned: 0,
       expired: 0,
@@ -461,8 +426,6 @@ describe("POST /api/maintenance/check-overdue", () => {
       remindedTotal: 0,
     });
   });
-
-  // ── B5/B15 — DTE issue queue drain step (mirrors the PPE mounting) ────────
 
   it("200 — dte-queue drain is invoked and its counts surface in the response", async () => {
     H.runDteIssueQueueDrain.mockResolvedValueOnce({
@@ -502,7 +465,6 @@ describe("POST /api/maintenance/check-overdue", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
-    // dteQueue defaults to zeros because of the isolation catch.
     expect(res.body.dteQueue).toMatchObject({
       scanned: 0,
       issued: 0,
@@ -567,7 +529,6 @@ describe("POST /api/maintenance/check-overdue", () => {
   });
 
   it("200 — resilience-health critical: fcmAdapter.sendToTokens called for admin tokens", async () => {
-    // Seed an admin user with FCM tokens
     H.db!._seed("users/admin-uid-1", {
       role: "admin",
       fcmTokens: ["token-admin-1"],
@@ -606,7 +567,6 @@ describe("POST /api/maintenance/check-overdue", () => {
   });
 
   it("200 — resilience-health critical: no admin tokens → no FCM call", async () => {
-    // No admin users seeded → snap is empty → no tokens
     H.runResilienceHealthAlertCron.mockImplementationOnce(
       async (deps: { notifyOps: (report: unknown) => Promise<void> }) => {
         await deps.notifyOps({
@@ -635,11 +595,6 @@ describe("POST /api/maintenance/check-overdue", () => {
     expect(H.fcmAdapterSendToTokens).not.toHaveBeenCalled();
   });
 });
-
-// ═════════════════════════════════════════════════════════════════════════════
-// 2. POST /api/maintenance/run-b2d-mrr-snapshot
-//    Gate: verifySchedulerToken
-// ═════════════════════════════════════════════════════════════════════════════
 
 describe("POST /api/maintenance/run-b2d-mrr-snapshot", () => {
   const URL = "/api/maintenance/run-b2d-mrr-snapshot";
@@ -711,11 +666,6 @@ describe("POST /api/maintenance/run-b2d-mrr-snapshot", () => {
   });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════
-// 2b. POST /api/maintenance/run-retention-sweep
-//     Gate: verifySchedulerToken — applies real retention policy + audit report.
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("POST /api/maintenance/run-retention-sweep", () => {
   const URL = "/api/maintenance/run-retention-sweep";
 
@@ -766,11 +716,6 @@ describe("POST /api/maintenance/run-retention-sweep", () => {
     expect(res.body.message).toBe("retention-sweep failed");
   });
 });
-
-// ═════════════════════════════════════════════════════════════════════════════
-// 2c. Dedicated scheduler endpoints for jobs provisioned in deploy.yml.
-//     Gate: verifySchedulerToken
-// ═════════════════════════════════════════════════════════════════════════════
 
 describe("POST /api/maintenance/run-dte-issue-queue-drain", () => {
   const URL = "/api/maintenance/run-dte-issue-queue-drain";
@@ -876,11 +821,6 @@ describe("POST /api/maintenance/run-check-expired-brigade-resources", () => {
     expect(H.captureRouteError).toHaveBeenCalled();
   });
 });
-
-// ═════════════════════════════════════════════════════════════════════════════
-// 3. POST /api/maintenance/run-lone-worker-escalation
-//    Gate: verifySchedulerToken
-// ═════════════════════════════════════════════════════════════════════════════
 
 describe("POST /api/maintenance/run-lone-worker-escalation", () => {
   const URL = "/api/maintenance/run-lone-worker-escalation";
@@ -1014,11 +954,6 @@ describe("POST /api/maintenance/run-lone-worker-escalation", () => {
   });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════
-// 3b. POST /api/maintenance/run-man-down-escalation
-//    Gate: verifySchedulerToken
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("POST /api/maintenance/run-man-down-escalation", () => {
   const URL = "/api/maintenance/run-man-down-escalation";
 
@@ -1141,8 +1076,6 @@ describe("POST /api/maintenance/run-man-down-escalation", () => {
   });
 
   it("200 — cron notify hook resolves tokens + multicasts (FCM wiring exercised)", async () => {
-    // Drive the real notify closure: iterateAllProjects invokes perProject,
-    // and the cron mock calls the provided notify with a supervisor escalation.
     H.iterateAllProjects.mockImplementationOnce(
       async (
         _db: unknown,
@@ -1209,10 +1142,6 @@ describe("POST /api/maintenance/run-man-down-escalation", () => {
     expect(res.body.notifications.delivered).toBe(1);
   });
 
-  // Drive the REAL notify closure through a cron mock that propagates notify's
-  // throw, so the route's per-project error isolation is exercised. Guards the
-  // life-safety invariant: notify MUST throw on no-recipients / no-delivery so
-  // the cron skips the idempotency marker and the next sweep retries.
   const driveNotifyOnce = () =>
     H.runManDownEscalationCron.mockImplementationOnce(
       async (deps: { notify?: (info: unknown) => Promise<void> }) => {
@@ -1263,8 +1192,8 @@ describe("POST /api/maintenance/run-man-down-escalation", () => {
       .send();
 
     expect(res.status).toBe(200);
-    expect(res.body.errors).toBe(1); // notify threw → cron promise rejected → onError
-    expect(H.sendMulticastChunked).not.toHaveBeenCalled(); // never reached FCM
+    expect(res.body.errors).toBe(1);
+    expect(H.sendMulticastChunked).not.toHaveBeenCalled();
   });
 
   it("200 — FCM delivered to zero devices → notify throws → per-project error counted", async () => {
@@ -1288,7 +1217,7 @@ describe("POST /api/maintenance/run-man-down-escalation", () => {
       .send();
 
     expect(res.status).toBe(200);
-    expect(res.body.errors).toBe(1); // no-delivery throw propagated
+    expect(res.body.errors).toBe(1);
   });
 
   it("200 — cron returns soft errors (errors>0) → surfaced to the error tracker", async () => {
@@ -1332,16 +1261,9 @@ describe("POST /api/maintenance/run-man-down-escalation", () => {
   });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════
-// 4. POST /api/maintenance/run-daily-housekeeping
-//    Gate: verifySchedulerToken
-// ═════════════════════════════════════════════════════════════════════════════
-
 describe("POST /api/maintenance/run-daily-housekeeping", () => {
   const URL = "/api/maintenance/run-daily-housekeeping";
 
-  // Stub the UF rate fetch so the daily-housekeeping UF step is hermetic —
-  // no real network call to mindicador.cl in tests.
   beforeEach(() => {
     vi.stubGlobal(
       "fetch",
@@ -1389,7 +1311,6 @@ describe("POST /api/maintenance/run-daily-housekeeping", () => {
       expired: 0,
       errors: 0,
     });
-    // Global UF rate step ran (stubbed fetch) and refreshed the cached rate.
     expect(res.body.ufRate).toMatchObject({ updated: true });
     expect(res.body.legalReminders).toMatchObject({
       scanned: 0,
@@ -1455,8 +1376,109 @@ describe("POST /api/maintenance/run-daily-housekeeping", () => {
       scanned: 5,
       remindersEmitted: 2,
     });
-    // skipped = skippedNotDue + skippedIdempotent = 2+1 = 3
     expect(res.body.legalReminders.skipped).toBe(3);
+  });
+
+  it("200 — work_permits auto-expire writes in-app notification via notifyExpired and audits with system actor", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-audit",
+          data: () => ({ tenantId: "tenant-wp" }),
+        });
+        return 1;
+      },
+    );
+    H.runWorkPermitAutoExpire.mockImplementationOnce(
+      async (deps: {
+        notifyExpired?: (
+          docId: string,
+          doc: { workerUid?: string; kind?: string; validUntil?: string },
+        ) => Promise<void>;
+      }) => {
+        await deps.notifyExpired?.("wp-99", {
+          workerUid: "worker-7",
+          kind: "altura",
+          validUntil: "2026-05-10T00:00:00Z",
+        });
+        return { scanned: 3, expired: 1, errors: 0 };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.auditServerEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      "work_permits.auto_expired",
+      "workPermits",
+      expect.objectContaining({
+        projectId: "proj-wp-audit",
+        tenantId: "tenant-wp",
+        collectionPath: "tenants/tenant-wp/projects/proj-wp-audit/work_permits",
+        scanned: 3,
+        expired: 1,
+        errors: 0,
+        source: "housekeeping-cron",
+      }),
+      {
+        projectId: "proj-wp-audit",
+        actorOverride: {
+          uid: "system:work-permit-auto-expire",
+          email: null,
+        },
+      },
+    );
+
+    const notifEntries = [...H.db!._store.entries()].filter(([k]) =>
+      k.startsWith("projects/proj-wp-audit/notifications/"),
+    );
+    expect(notifEntries).toHaveLength(1);
+    expect(notifEntries[0][1]).toMatchObject({
+      kind: "work_permit.expired",
+      read: false,
+      permitId: "wp-99",
+      workerUid: "worker-7",
+    });
+  });
+
+  it("200 — work_permits auto-expire with expired === 0 does NOT emit work_permits.auto_expired audit", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-zero",
+          data: () => ({ tenantId: "tenant-wp" }),
+        });
+        return 1;
+      },
+    );
+    H.runWorkPermitAutoExpire.mockResolvedValueOnce({
+      scanned: 2,
+      expired: 0,
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    const wpAudits = H.auditServerEvent.mock.calls.filter(
+      (call) => call[1] === "work_permits.auto_expired",
+    );
+    expect(wpAudits).toHaveLength(0);
   });
 
   it("200 — project with empty tenantId string falls back to projectId for work_permits path", async () => {
@@ -1622,7 +1644,7 @@ describe("POST /api/maintenance/run-daily-housekeeping", () => {
     );
   });
 
-  it("500 — iterateAllProjects throws → 500 internal_error", async () => {
+  it("500 — iterateAllProjects itself throws → 500 internal_error", async () => {
     H.iterateAllProjects.mockRejectedValueOnce(new Error("firestore down"));
 
     const res = await request(buildApp())
