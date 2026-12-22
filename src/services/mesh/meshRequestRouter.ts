@@ -6,20 +6,12 @@
 //   - meshPacket.ts: types FileRequestPayload + FileChunkPayload
 //   - meshRelayQueue.ts: enqueueLocal / receive / drainForPeer
 //
-// Función pura — no toca BT físico. Eso lo hace el plugin Capacitor
-// (Sprint 26+ Kotlin/Swift). Acá solo lifecycle + chunking + cache.
-//
-// Casos de uso:
-//   1. Worker pide un archivo que no tiene cached →
-//      requestFile() crea file_request + lo enqueueLocal.
-//   2. Llega file_request de otro peer y tenemos el archivo →
-//      chunkear + emitir N file_chunk packets de respuesta.
-//   3. Llegan file_chunks con requestId conocido → acumular →
-//      cuando totalChunks recibidos → reconstruir Blob → callback.
-//   4. TTL de request expira → state='expired'.
+// P1 Mesh fix: `requestFile()` and `handleIncomingFileRequest()` now sign
+// outgoing `file_request` and `file_chunk` packets with `buildSignedPacket`
+// using the injected `signingKey` (null degrades to unkeyed).
 
 import {
-  buildPacket,
+  buildSignedPacket,
   isEventToSupervisor,
   isFileChunk,
   isFileRequest,
@@ -30,6 +22,7 @@ import {
   type MeshPacket,
   type SosPayload,
 } from './meshPacket';
+import type { MeshSigningKey } from './meshPacketSigner';
 import { MeshRelayQueue } from './meshRelayQueue';
 import { chunkBlob, computeContentHash, reconstructBlob } from './fileChunker';
 import { logger } from '../../utils/logger';
@@ -63,6 +56,12 @@ export interface MeshRequestRouterOptions {
   selfUid: string;
   projectId: string;
   queue: MeshRelayQueue;
+  /**
+   * Optional per-project HMAC signing key (provisioned via `meshKeyStore`).
+   * When present, outgoing `file_request` and `file_chunk` packets are signed
+   * with `buildSignedPacket`; when `null`/omitted, packets degrade to unkeyed.
+   */
+  signingKey?: MeshSigningKey | null;
   /** Lookup local del archivo por nodeId — retorna Blob si está cached. */
   localFileLookup: (
     nodeId: string,
@@ -71,16 +70,11 @@ export interface MeshRequestRouterOptions {
   onFileComplete: (record: FileRequestRecord) => void;
   /**
    * [P0][VIDA] Llamado cuando llega un SOS verificado dirigido a este peer
-   * (o broadcast). El consumer (MeshProvider) escala: suena alarma local,
-   * notifica a brigada y promueve a emergencia. Dedup por packetId ocurre
-   * en el consumer (los packets relayados pueden re-llegar por múltiples
-   * saltos).
+   * (o broadcast).
    */
   onSosReceived?: (packet: MeshPacket & { type: 'sos'; payload: SosPayload }) => void;
   /**
-   * [P0][VIDA] Llamado cuando llega un evento verificado para supervisores
-   * (telemetría/eventos dirigidos — B16 wire). Los consumidores filtran por
-   * tipo (breadcrumbs, edge events) y escalan según política.
+   * [P0][VIDA] Llamado cuando llega un evento verificado para supervisores.
    */
   onSupervisorEventReceived?: (packet: MeshPacket & { type: 'event_to_supervisor'; payload: EventToSupervisorPayload }) => void;
   /** Tamaño de chunk por default (BLE-safe). */
@@ -89,23 +83,14 @@ export interface MeshRequestRouterOptions {
   requestLifetimeMs?: number;
   /** Override de "ahora" para tests. */
   now?: () => number;
-  /** Override de IDs (tests deterministas). Recibe el packet de origen. */
+  /** Override de IDs (tests deterministas). */
   generateRequestId?: () => string;
 }
 
 const DEFAULT_CHUNK_SIZE = 512;
 const DEFAULT_REQUEST_LIFETIME_MS = 24 * 60 * 60 * 1000;
-// [Hy3-audit] Hard cap on totalChunks to prevent memory-exhaustion DoS.
-// A malicious peer can claim an arbitrary totalChunks (the first chunk
-// pins it at line 315) and force the worker to pre-allocate a Map<>
-// big enough to hold every chunk index. With chunk payloads arriving at
-// up to DEFAULT_CHUNK_SIZE + envelope, MAX_CHUNKS = 1024 caps the worst
-// case at ~512KB resident per request, comfortably below the smallest
-// Hermes-imposed per-process heap.
 const MAX_CHUNKS_PER_REQUEST = 1024;
 
-// Only passive preview types are promoted from peer metadata. HTML, SVG,
-// malformed and unknown types retain the existing generic-download behavior.
 const PREVIEW_MIME_TYPES = new Set([
   'application/pdf', 'application/json', 'text/plain',
   'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/avif',
@@ -122,6 +107,7 @@ export class MeshRequestRouter {
   private readonly selfUid: string;
   private readonly projectId: string;
   private readonly queue: MeshRelayQueue;
+  private readonly signingKey: MeshSigningKey | null;
   private readonly localFileLookup: (
     nodeId: string,
   ) => Promise<{ blob: Blob; contentHash: string } | null>;
@@ -140,6 +126,7 @@ export class MeshRequestRouter {
     this.selfUid = opts.selfUid;
     this.projectId = opts.projectId;
     this.queue = opts.queue;
+    this.signingKey = opts.signingKey ?? null;
     this.localFileLookup = opts.localFileLookup;
     this.onFileComplete = opts.onFileComplete;
     this.onSosReceived = opts.onSosReceived;
@@ -153,8 +140,8 @@ export class MeshRequestRouter {
 
   /**
    * Worker pide un archivo del Zettelkasten que no tiene cached.
-   * Crea un packet `file_request`, lo enqueueLocal en la queue mesh,
-   * y registra el FileRequestRecord local para tracking.
+   * Crea un packet `file_request` firmado (o unkeyed si `signingKey === null`),
+   * lo enqueueLocal en la queue mesh, y registra el FileRequestRecord local.
    */
   async requestFile(opts: {
     nodeId: string;
@@ -172,21 +159,23 @@ export class MeshRequestRouter {
       ...(opts.mimeType === undefined ? {} : { mimeType: fileMimeType(opts.mimeType) }),
     };
 
-    const packet = buildPacket({
-      type: 'file_request',
-      fromUid: this.selfUid,
-      toUid: 'broadcast',
-      payload,
-      bornAtMs: now,
-      projectId: this.projectId,
-      expiresAtMs: now + this.requestLifetimeMs,
-    });
+    const packet = await buildSignedPacket(
+      {
+        type: 'file_request',
+        fromUid: this.selfUid,
+        toUid: 'broadcast',
+        payload,
+        bornAtMs: now,
+        projectId: this.projectId,
+        expiresAtMs: now + this.requestLifetimeMs,
+      },
+      this.signingKey,
+    );
 
-    // Inyectar requestId determinista solo si el caller lo pidió (tests).
+    // Note: `id` is NOT included in `canonicalSignedBytes` (`meshPacketSigner.ts`),
+    // so injecting a deterministic test `requestId` preserves the HMAC signature.
     const requestId = this.idGen ? this.idGen() : packet.id;
     if (this.idGen) {
-      // Sustituimos el id del packet con el id determinista para que
-      // matchee el record en la deserialización.
       (packet as { id: string }).id = requestId;
     }
 
@@ -219,18 +208,6 @@ export class MeshRequestRouter {
     record.state = 'cancelled';
   }
 
-  /**
-   * Procesa packets recibidos del peer (post-receive de la queue).
-   * Despacha por tipo:
-   *   - file_request: si tenemos el archivo → emitimos chunks de respuesta.
-   *   - file_chunk:   acumulamos en el record matchando por requestId.
-   *   - sos:          [P0][VIDA] escalamiento local (alarma + notificación +
-   *                   emergencia) via onSosReceived — el supervisor responde
-   *                   aunque el worker esté offline de la red.
-   *   - event_to_supervisor: [P0][VIDA] telemetría/eventos dirigidos al
-   *                   supervisor (B16) — onSupervisorEventReceived.
-   * Otros tipos se ignoran silenciosamente (los maneja otro consumer).
-   */
   async processIncomingPackets(packets: MeshPacket[]): Promise<void> {
     for (const packet of packets) {
       if (isFileRequest(packet)) {
@@ -280,18 +257,14 @@ export class MeshRequestRouter {
       payload: FileRequestPayload;
     },
   ): Promise<void> {
-    // No respondemos a nuestros propios requests.
     if (packet.fromUid === this.selfUid) return;
     if (packet.payload.projectId !== this.projectId) return;
 
     const local = await this.localFileLookup(packet.payload.nodeId);
     if (!local) {
-      // No tenemos el archivo. La queue ya se encarga del relay.
       return;
     }
 
-    // Si el caller pidió un contentHash específico y no matchea, no
-    // emitimos. Otra réplica con el hash correcto puede contestar.
     if (
       packet.payload.contentHash !== null &&
       packet.payload.contentHash !== local.contentHash
@@ -314,14 +287,18 @@ export class MeshRequestRouter {
         projectId: this.projectId,
       };
 
-      const chunkPacket = buildPacket({
-        type: 'file_chunk',
-        fromUid: this.selfUid,
-        toUid: packet.payload.requesterUid,
-        payload: chunkPayload,
-        bornAtMs: now + idx, // ids únicos por chunk
-        projectId: this.projectId,
-      });
+      // `bornAtMs: now + idx` is part of `canonicalSignedBytes` and is signed directly.
+      const chunkPacket = await buildSignedPacket(
+        {
+          type: 'file_chunk',
+          fromUid: this.selfUid,
+          toUid: packet.payload.requesterUid,
+          payload: chunkPayload,
+          bornAtMs: now + idx,
+          projectId: this.projectId,
+        },
+        this.signingKey,
+      );
 
       this.queue.enqueueLocal(chunkPacket);
     }
@@ -337,9 +314,6 @@ export class MeshRequestRouter {
       totalChunks,
       dataBase64,
     } = packet.payload;
-    // [Hy3-audit] DoS guard \u2014 reject totalChunks outside the safe range
-    // BEFORE any record mutation. A negative or zero value is also invalid
-    // and falls under the same reject path.
     if (
       !Number.isFinite(totalChunks) ||
       totalChunks <= 0 ||
@@ -353,8 +327,6 @@ export class MeshRequestRouter {
       return;
     }
     if (chunkIndex < 0 || chunkIndex >= totalChunks) {
-      // A chunk index outside the claimed range is also a malformed
-      // payload \u2014 reject before mutating the record.
       logger.warn?.('mesh.chunk.index_out_of_range', {
         requestId,
         chunkIndex,
@@ -364,7 +336,6 @@ export class MeshRequestRouter {
     }
     const record = this.active.get(requestId);
     if (!record) {
-      // No es un chunk para nosotros (o ya hicimos cleanup).
       return;
     }
     if (record.state === 'complete' || record.state === 'cancelled') {
@@ -374,16 +345,12 @@ export class MeshRequestRouter {
       return;
     }
 
-    // Set totalChunks la primera vez.
     if (record.totalChunks === null) {
       record.totalChunks = totalChunks;
     } else if (record.totalChunks !== totalChunks) {
-      // Inconsistencia entre peers — ignorar este chunk para no romper.
       return;
     }
 
-    // Every chunk must agree with the requested hash and with the first
-    // received declaration. A mixed hash stream is not a valid assembly.
     if (record.contentHash !== null && record.contentHash !== contentHash) {
       return;
     }
@@ -393,16 +360,12 @@ export class MeshRequestRouter {
     ) {
       return;
     }
-    // Dedup the whole chunk before accepting any new metadata.
     if (record.receivedChunks.has(chunkIndex)) return;
 
-    // Legacy chunks carry no MIME and can mix with modern chunks. Explicit
-    // contradictory declarations are ignored before adding their bytes.
     const declaredMime = packet.payload.mimeType === undefined
       ? null : fileMimeType(packet.payload.mimeType);
     if (declaredMime !== null && record.receivedMimeType != null && record.receivedMimeType !== declaredMime) return;
 
-    // A decoding exception must not pin metadata for a chunk we never stored.
     const bytes = base64ToUint8(dataBase64);
     if (declaredMime !== null) record.receivedMimeType = declaredMime;
     record.receivedContentHash ??= contentHash;
@@ -419,8 +382,6 @@ export class MeshRequestRouter {
       for (let i = 0; i < record.totalChunks; i++) {
         const piece = record.receivedChunks.get(i);
         if (!piece) {
-          // Edge: contamos N piezas pero falta un index — imposible si
-          // dedup funcionó. Bail-out defensivo.
           return;
         }
         ordered.push(piece);
@@ -434,8 +395,6 @@ export class MeshRequestRouter {
         ? await computeContentHash(reconstructed)
         : null;
       if (actualHash !== expectedHash) {
-        // Keep the request retryable, but never expose or callback a
-        // reconstructed artifact whose bytes do not match the declaration.
         record.receivedChunks.clear();
         record.receivedContentHash = null;
         record.receivedMimeType = null;
