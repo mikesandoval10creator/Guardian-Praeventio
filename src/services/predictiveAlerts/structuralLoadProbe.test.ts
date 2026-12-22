@@ -2,7 +2,13 @@
 // Real-engine test: structural-load inputs × wind forecast -> GeneratorProbe,
 // and the END-TO-END firing path through the REAL scheduler at the CORRECT
 // cadence (the time-scale fix the prior blueprint missed).
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../../services/firebase', () => ({ auth: {} }));
+vi.mock('../../services/analytics', () => ({
+  analytics: { track: vi.fn() },
+}));
+
 import {
   buildStructuralLoadProbe,
   buildStructuralLoadProbes,
@@ -12,6 +18,7 @@ import {
 } from './structuralLoadProbe';
 import { windLoadOnSurface, windSpeedKmhToMs } from '../physics/bernoulliEngine';
 import { evaluateProbes } from './alertScheduler';
+import { riskClassFor } from '../../components/predictive/AlertSchedulerMount';
 
 const RHO = 1.225;
 const base: StructuralLoadInputs = {
@@ -36,7 +43,7 @@ describe('buildStructuralLoadProbe (real Bernoulli)', () => {
     expect(probe).not.toBeNull();
     expect(probe!.currentValue).toBeCloseTo(forceFor(60), 6);
     expect(probe!.threshold).toBe(base.maxForceN);
-    expect(probe!.id).toBe('structural-wind');
+    expect(probe!.id).toBe('structural-wind:wall-1');
   });
 
   it('forecast(m) is a STEP function over REAL minute offsets, not a sample index', () => {
@@ -74,31 +81,14 @@ describe('buildStructuralLoadProbe (real Bernoulli)', () => {
     expect(buildStructuralLoadProbe(base, 60, [NaN, -5])).toBeNull();
   });
 
-  // [Hy3-audit] Resolves [Audit-2026-08-31] StructuralLoadProbe —
-  // forecast inválido comprime el horizonte temporal. The legacy
-  // `forecastWindKmh.filter(Number.isFinite)` silently removed
-  // invalid samples and reindexed the remaining ones — so
-  // `[30, NaN, 110]` became `[30, 110]` and the scheduler treated
-  // the +180min prediction as if it were the +120min prediction,
-  // reporting a lead time 60min shorter than reality. The fix
-  // rejects the forecast ENTIRELY if ANY sample is non-finite or
-  // negative — the scheduler gets an honest no-probe rather than
-  // a compressed-horizon probe that could fire late.
   it('rechaza forecast con muestras intermedias inválidas (NaN) — NO comprime horizonte', () => {
-    // The classical bug case: a valid sample at +60min, NaN at +120min,
-    // and a valid sample at +180min. The legacy filter kept indices
-    // [0, 2] and reindexed to [0, 1], reporting the +180min wind
-    // value as the +120min prediction.
     const probe = buildStructuralLoadProbe(base, 60, [30, NaN, 110]);
     expect(probe).toBeNull();
-    // Mixed invalid + valid (negative wind is invalid; treat the whole
-    // forecast as untrustworthy).
     expect(buildStructuralLoadProbe(base, 60, [30, -1, 110])).toBeNull();
-    // Infinity counts as invalid too.
     expect(buildStructuralLoadProbe(base, 60, [30, Infinity, 110])).toBeNull();
   });
 
-  it('buildStructuralLoadProbes drops invalid records, keeps real ones', () => {
+  it('buildStructuralLoadProbes drops invalid records, keeps real ones with distinct element ids', () => {
     const recs: StructuralLoadInputs[] = [
       base,
       { ...base, id: 'bad', areaM2: 0 },
@@ -106,7 +96,74 @@ describe('buildStructuralLoadProbe (real Bernoulli)', () => {
     ];
     const probes = buildStructuralLoadProbes(recs, 60, [60, 90]);
     expect(probes).toHaveLength(2);
-    expect(probes.every((p) => p.id === 'structural-wind')).toBe(true);
+    expect(probes.map((p) => p.id)).toEqual([
+      'structural-wind:wall-1',
+      'structural-wind:wall-2',
+    ]);
+  });
+
+  // ── Audit-2026-08-31: per-element identity & prefix risk-class lookup ──
+
+  it('encodes record.id as structural-wind:<elementId> (e.g. viga-17)', () => {
+    const probe = buildStructuralLoadProbe(
+      { ...base, id: 'viga-17' },
+      40,
+      [50, 90],
+    );
+    expect(probe).not.toBeNull();
+    expect(probe!.id).toBe('structural-wind:viga-17');
+  });
+
+  it('returns null and omits probe when record.id is empty or whitespace-only', () => {
+    expect(buildStructuralLoadProbe({ ...base, id: '' }, 40, [60])).toBeNull();
+    expect(buildStructuralLoadProbe({ ...base, id: '   ' }, 40, [60])).toBeNull();
+    const probes = buildStructuralLoadProbes(
+      [
+        { ...base, id: '   ' },
+        { ...base, id: '' },
+        { ...base, id: 'viga-ok' },
+      ],
+      40,
+      [60],
+    );
+    expect(probes).toHaveLength(1);
+    expect(probes[0].id).toBe('structural-wind:viga-ok');
+  });
+
+  it('two distinct structural elements yield distinct probes and non-colliding alertKeys in the same window', () => {
+    const forecast = [30, 60, 110];
+    const probes = buildStructuralLoadProbes(
+      [
+        { ...base, id: 'viga-a' },
+        { ...base, id: 'viga-b' },
+      ],
+      25,
+      forecast,
+    );
+    expect(probes).toHaveLength(2);
+    expect(probes[0].id).toBe('structural-wind:viga-a');
+    expect(probes[1].id).toBe('structural-wind:viga-b');
+    expect(probes[0].id).not.toBe(probes[1].id);
+
+    const window = deriveSchedulerWindow(forecast.length)!;
+    const alerts = evaluateProbes({
+      probes,
+      windowMinutes: window.windowMinutes,
+      minLeadTimeMin: window.minLeadTimeMin,
+    });
+    expect(alerts).toHaveLength(2);
+    const alertKeys = alerts.map(
+      (a) => `${a.generatorId}:${a.decision.leadTimeMin}`,
+    );
+    expect(new Set(alertKeys).size).toBe(2);
+  });
+
+  it('riskClassFor resolves prefixed structural-wind:<elementId> to mechanical and keeps weather fallback for unknown ids', () => {
+    expect(riskClassFor('structural-wind:viga-17')).toBe('mechanical');
+    expect(riskClassFor('structural-wind')).toBe('mechanical');
+    expect(riskClassFor('scaffold-uplift')).toBe('fall');
+    expect(riskClassFor('unknown-sensor:42')).toBe('weather');
+    expect(riskClassFor('totally-unknown')).toBe('weather');
   });
 });
 
@@ -121,16 +178,10 @@ describe('deriveSchedulerWindow (cadence agreement)', () => {
 });
 
 describe('END-TO-END firing through the REAL scheduler (time-scale fix)', () => {
-  // This is the test the prior blueprint was missing. It drives the actual
-  // evaluateProbes with the DERIVED window. Under the rejected "sample i ->
-  // minute i" mapping a 3-sample forecast could never reach minLeadTime 5, so
-  // it would RED. With the real minute mapping (hourly = 60-min steps) it fires.
-
   it('real high-wind hourly forecast crosses threshold AND fires an alert', () => {
     // +1h=30, +2h=60, +3h=110 km/h on 20 m² wall, Cp 0.8.
     const forecast = [30, 60, 110];
     const probe = buildStructuralLoadProbe(base, 25, forecast)!;
-    // Force at 110 km/h is well above the 5 kN limit; at 30 it is below.
     expect(forceFor(110)).toBeGreaterThan(base.maxForceN);
     expect(forceFor(30)).toBeLessThan(base.maxForceN);
 
@@ -141,23 +192,17 @@ describe('END-TO-END firing through the REAL scheduler (time-scale fix)', () => 
       minLeadTimeMin: window.minLeadTimeMin,
     });
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].generatorId).toBe('structural-wind');
-    // The crossing is at the +3h sample → minute 121..180. leadTimeMin is the
-    // TRUE horizon in minutes (>= 121), NOT a raw sample index of 3.
+    expect(alerts[0].generatorId).toBe('structural-wind:wall-1');
     expect(alerts[0].decision.leadTimeMin).toBeGreaterThanOrEqual(121);
     expect(alerts[0].decision.leadTimeMin).toBeLessThanOrEqual(180);
   });
 
   it('would NOT fire if the daily-index mapping were used (regression guard)', () => {
-    // Prove the OLD mapping is dead: treat sample index as minute (window 15,
-    // minLeadTime 5 — the pre-fix mount config). The crossing is at index 3,
-    // i.e. "minute 3" < minLeadTime 5 → zero alerts (the dead ladder).
     const forecast = [30, 60, 110];
     const indexProbe = {
       id: 'structural-wind',
       threshold: base.maxForceN,
       currentValue: forceFor(25),
-      // index-as-minute (the bug): forecast(m) = sample m-1.
       forecast: (m: number) =>
         m >= 1 && m <= forecast.length ? forceFor(forecast[m - 1]) : Number.NaN,
     };
