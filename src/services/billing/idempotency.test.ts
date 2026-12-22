@@ -3,24 +3,30 @@
 // We mock the Firestore Admin SDK with the absolute minimum chained-call
 // surface that `withIdempotency` exercises:
 //   db.collection(name).doc(key).get() / .set() / .update()
+//   db.runTransaction(fn)
 //
 // The contract under test is the lock-then-complete dance documented in
 // `idempotency.ts`. Each test pins one branch of the state machine.
 //
 // We do NOT pull in firebase-admin here — that keeps these tests fast and
 // avoids the real SDK's lazy-init paths. The helper accepts any object that
-// matches the minimal `.collection().doc()` shape (see `MinimalFirestore`).
+// matches the minimal `.collection().doc()` + `.runTransaction()` shape
+// (see `MinimalFirestore`).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   withIdempotency,
   IDEMPOTENCY_DEFAULT_STALE_MS,
+  type MinimalDocRef,
   type MinimalFirestore,
+  type MinimalTransaction,
 } from './idempotency.js';
 
 // ───────────────────────────────────────────────────────────────────────────
 // Tiny in-memory Firestore fake. Each test gets its own instance so state
-// never leaks between cases.
+// never leaks between cases. `runTransaction` serializes concurrent callers
+// via a promise-chain lock, mirroring Firestore's optimistic-concurrency
+// guarantee where only one transaction wins a race on the same doc.
 // ───────────────────────────────────────────────────────────────────────────
 
 interface FakeDoc {
@@ -33,16 +39,22 @@ function makeFakeFirestore(): {
   getSpy: ReturnType<typeof vi.fn>;
   setSpy: ReturnType<typeof vi.fn>;
   updateSpy: ReturnType<typeof vi.fn>;
+  transactionSpy: ReturnType<typeof vi.fn>;
 } {
   const store = new Map<string, FakeDoc>();
   const getSpy = vi.fn();
   const setSpy = vi.fn();
   const updateSpy = vi.fn();
+  const transactionSpy = vi.fn();
+
+  // Serializes concurrent `runTransaction` callbacks so a second caller
+  // observes the committed writes of the first (Firestore transaction semantics).
+  let txChain: Promise<unknown> = Promise.resolve();
 
   const db: MinimalFirestore = {
     collection(collectionName: string) {
       return {
-        doc(key: string) {
+        doc(key: string): MinimalDocRef {
           const path = `${collectionName}/${key}`;
           return {
             get: async () => {
@@ -74,9 +86,31 @@ function makeFakeFirestore(): {
         },
       };
     },
+    runTransaction<T>(fn: (tx: MinimalTransaction) => Promise<T>): Promise<T> {
+      const tx: MinimalTransaction = {
+        get: (ref) => ref.get(),
+        set: (ref, data, options) => ref.set(data, options),
+        update: (ref, data) => ref.update(data),
+      };
+      const run = txChain.then(
+        () => {
+          transactionSpy();
+          return fn(tx);
+        },
+        () => {
+          transactionSpy();
+          return fn(tx);
+        },
+      );
+      txChain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
   };
 
-  return { db, store, getSpy, setSpy, updateSpy };
+  return { db, store, getSpy, setSpy, updateSpy, transactionSpy };
 }
 
 beforeEach(() => {
@@ -90,7 +124,7 @@ afterEach(() => {
 
 describe('withIdempotency — fresh key (doc absent)', () => {
   it('writes in_progress lock, runs work, marks done, returns fresh-success', async () => {
-    const { db, store, setSpy, updateSpy } = makeFakeFirestore();
+    const { db, store, setSpy, updateSpy, transactionSpy } = makeFakeFirestore();
     const work = vi.fn(async () => 'ok-result');
 
     const outcome = await withIdempotency(
@@ -99,6 +133,7 @@ describe('withIdempotency — fresh key (doc absent)', () => {
       work,
     );
 
+    expect(transactionSpy).toHaveBeenCalledTimes(1);
     expect(work).toHaveBeenCalledTimes(1);
     expect(outcome).toEqual({ kind: 'fresh-success', result: 'ok-result' });
     expect(setSpy).toHaveBeenCalledTimes(1);
@@ -286,6 +321,57 @@ describe('withIdempotency — concurrent simulation', () => {
     const firstOutcome = await firstP;
     expect(firstOutcome.kind).toBe('fresh-success');
     expect(store.get('processed_pubsub/msg-concurrent')?.data?.status).toBe('done');
+  });
+
+  // Audit-2026-12-16: true concurrent race with Promise.all (no manual yield).
+  // Before the transactional acquire fix, both callers awaited ref.get() on an
+  // absent doc simultaneously and BOTH ran work() (double-charge / double-DTE).
+  it('transactional acquire: two simultaneous Promise.all callers run work() exactly once', async () => {
+    const { db, store } = makeFakeFirestore();
+    const work = vi.fn(async () => ({ invoiceId: 'inv-100', paid: true }));
+
+    const [a, b] = await Promise.all([
+      withIdempotency(db, { collection: 'processed_khipu', key: 'pay-race-1' }, work),
+      withIdempotency(db, { collection: 'processed_khipu', key: 'pay-race-1' }, work),
+    ]);
+
+    expect(work).toHaveBeenCalledTimes(1);
+    const kinds = [a.kind, b.kind].sort();
+    expect(kinds).toEqual(['fresh-success', 'in-flight']);
+    expect(store.get('processed_khipu/pay-race-1')?.data?.status).toBe('done');
+
+    // Late redelivery after winner completes replays the exact winner result.
+    const late = await withIdempotency(
+      db,
+      { collection: 'processed_khipu', key: 'pay-race-1' },
+      work,
+    );
+    expect(work).toHaveBeenCalledTimes(1);
+    expect(late).toEqual({
+      kind: 'duplicate',
+      previousResult: { invoiceId: 'inv-100', paid: true },
+    });
+  });
+
+  it('transactional acquire: two simultaneous stale-steal callers run work() exactly once', async () => {
+    const { db, store } = makeFakeFirestore();
+    store.set('processed_khipu/pay-stale-race', {
+      data: {
+        status: 'in_progress',
+        lockedAtMs: Date.now() - 10 * 60 * 1000, // stale (> 5 min)
+      },
+    });
+    const work = vi.fn(async () => 'stolen-once');
+
+    const [a, b] = await Promise.all([
+      withIdempotency(db, { collection: 'processed_khipu', key: 'pay-stale-race' }, work),
+      withIdempotency(db, { collection: 'processed_khipu', key: 'pay-stale-race' }, work),
+    ]);
+
+    expect(work).toHaveBeenCalledTimes(1);
+    const kinds = [a.kind, b.kind].sort();
+    expect(kinds).toEqual(['in-flight', 'stale-retry']);
+    expect(store.get('processed_khipu/pay-stale-race')?.data?.status).toBe('done');
   });
 });
 
