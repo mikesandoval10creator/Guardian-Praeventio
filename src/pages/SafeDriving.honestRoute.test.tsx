@@ -114,7 +114,7 @@ describe('<SafeDriving /> — honest empty states & disabled unsupported control
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('shows honest local-only photo preview disclosure in Report tab', () => {
+  it('shows honest local-only photo preview disclosure in Report tab', async () => {
     render(<SafeDriving />);
     fireEvent.click(screen.getByText('Reportar Incidente'));
 
@@ -123,7 +123,7 @@ describe('<SafeDriving /> — honest empty states & disabled unsupported control
       target: { files: [file] },
     });
 
-    const preview = screen.getByTestId('safe-driving-photo-preview');
+    const preview = await screen.findByTestId('safe-driving-photo-preview');
     expect(preview.textContent).toContain('danio.jpg');
     expect(preview.textContent).toContain('Vista previa local — no se envía con el reporte');
   });
