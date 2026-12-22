@@ -105,4 +105,35 @@ describe('runWorkPermitAutoExpire', () => {
       runWorkPermitAutoExpire({ db: {} as never, now: NOW, collectionPath: '   ' }),
     ).rejects.toThrow('requires a tenant-scoped collectionPath');
   });
+
+  it('un fallo en notifyExpired NO aborta el barrido: el permiso queda expired y el resto sigue', async () => {
+    const { db, writes } = buildDb({
+      expiredDocs: [
+        { id: 'wp1', data: { workerUid: 'w1', kind: 'altura', validUntil: '2026-05-10T00:00:00Z' } },
+        { id: 'wp2', data: { workerUid: 'w2', kind: 'caliente', validUntil: '2026-05-11T00:00:00Z' } },
+      ],
+    });
+    const notify = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('notify boom'))
+      .mockResolvedValueOnce(undefined);
+
+    const r = await runWorkPermitAutoExpire({
+      db,
+      now: NOW,
+      collectionPath: 'tenants/t1/projects/p1/work_permits',
+      notifyExpired: notify,
+    });
+
+    expect(r.scanned).toBe(2);
+    expect(r.expired).toBe(2);
+    expect(r.errors).toBe(0);
+    expect(writes).toHaveLength(2);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenNthCalledWith(
+      2,
+      'wp2',
+      expect.objectContaining({ workerUid: 'w2', kind: 'caliente' }),
+    );
+  });
 });

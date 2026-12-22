@@ -33,7 +33,8 @@
     "zettelkasten POST /edges": "false positive: docIdByZkId.set builds an in-memory id lookup before returning the graph response",
     "zettelkastenGraphMutations POST /graph/connections": "correlated transaction result: txn.update only makes changed=true, and changed=true receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)",
     "zettelkastenGraphMutations POST /graph/migrations": "correlated transaction result: txn.update populates migrated, and non-empty migrated receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)",
-    "zettelkastenGraphMutations POST /graph/nodes": "correlated transaction result: txn.create returns created=true, and created=true receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)"
+    "zettelkastenGraphMutations POST /graph/nodes": "correlated transaction result: txn.create returns created=true, and created=true receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)",
+    "maintenance POST /run-daily-housekeeping": "the business mutation (work_permits status='expired', inside runWorkPermitAutoExpire) is followed by a handler-owned awaited auditServerEvent (work_permits.auto_expired, actorOverride system:work-permit-auto-expire); the notifyExpired .add() is an operational in-app notification append (kind='work_permit.expired'), not a second unaudited business mutation — same classification as b2dAdmin POST /keys (b2d_events append)"
   },
   "rule3_pending": {
     "billing/iapReceipts POST /app-store/validate-receipt": "receipt-attempt append and subscription entitlement update lack a handler-owned awaited audit",
