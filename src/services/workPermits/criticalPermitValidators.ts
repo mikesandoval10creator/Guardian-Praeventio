@@ -223,11 +223,6 @@ export interface IzajeMetadata {
 // ────────────────────────────────────────────────────────────────────────
 // Gas atmosphere thresholds (DS 594 + protocolo MINSAL espacios confinados)
 // ────────────────────────────────────────────────────────────────────────
-// Exported as the SINGLE source of truth for gas limits: consumed both by
-// `validateExcavation` below (declared pre-entry measurement) and by the
-// telemetry gas gate (`gasGate.ts`, arista C3) so the soft-block on
-// confined-space permit signing uses exactly the same table. Do NOT
-// duplicate these numbers elsewhere.
 
 /** Safe oxygen range (volume %). Below = deficiency, above = enrichment. */
 export const GAS_OXYGEN_MIN_PCT = 19.5;
@@ -597,6 +592,36 @@ const ENERGY_SOURCES: readonly EnergySource[] = [
   'radiation',
 ];
 
+const ENERGY_SOURCE_SET: ReadonlySet<string> = new Set<string>(ENERGY_SOURCES);
+
+/**
+ * Traduce el vocabulario de energía que la app persiste (`EnergyType`, de
+ * `controlRobustness.ts`) al que este validador usa (`EnergySource`).
+ *
+ * Audit-2026-08-31: los dos enums divergían (`gravity` vs `gravitational`,
+ * `electric` vs `electrical`, y `pressure`/`biological` sin equivalente
+ * unívoco en `EnergySource`).
+ *   - `pressure` NO se mapea a ciegas a `hydraulic` porque en LOTO puede ser
+ *     neumática, vapor o hidráulica; queda sin equivalente y emite el advisory
+ *     `ENERGY_SOURCE_UNMAPPED` para que el supervisor la revise explícitamente.
+ *   - `biological` tampoco tiene equivalente en `EnergySource` → `ENERGY_SOURCE_UNMAPPED`.
+ */
+const ENERGY_TYPE_TO_SOURCE: Readonly<Record<string, EnergySource>> = {
+  electric: 'electrical',
+  gravity: 'gravitational',
+  mechanical: 'mechanical',
+  thermal: 'thermal',
+  chemical: 'chemical',
+  radiation: 'radiation',
+};
+
+export function mapEnergyTypeToSource(raw: string): EnergySource | null {
+  if (ENERGY_SOURCE_SET.has(raw)) {
+    return raw as EnergySource;
+  }
+  return ENERGY_TYPE_TO_SOURCE[raw] ?? null;
+}
+
 export interface LotoLock {
   /** Dueño del candado (uid trabajador). */
   ownerUid: string;
@@ -619,112 +644,215 @@ export interface LotoMetadata {
   tryoutByUid?: string;
 }
 
-function canonicalizeLotoMetadata(value: unknown): LotoMetadata {
-  if (
-    !isRecord(value) ||
-    !Array.isArray(value.identifiedSources) ||
-    !Array.isArray(value.locks)
-  ) {
+interface RawLotoLock {
+  ownerUid: string;
+  rawSource: string;
+  lockId: string;
+  placedAtIso?: string;
+}
+
+interface CanonicalizedLotoResult {
+  metadata: LotoMetadata;
+  unmappedIssues: CriticalIssue[];
+}
+
+function canonicalizeLotoMetadata(value: unknown): CanonicalizedLotoResult {
+  if (!isRecord(value)) {
     throw new Error('Invalid LOTO metadata');
   }
 
-  const sources = value.identifiedSources;
-  const locks = value.locks;
-  const canonicalShape =
-    typeof value.tryoutPerformed === 'boolean' &&
-    sources.every((source) => typeof source === 'string') &&
-    locks.every(
-      (lock) =>
-        isRecord(lock) &&
-        typeof lock.ownerUid === 'string' &&
-        typeof lock.source === 'string' &&
-        typeof lock.lockId === 'string',
-    );
-  const legacyShape =
-    typeof value.tryoutCompleted === 'boolean' &&
-    sources.every(
-      (source) => isRecord(source) && typeof source.type === 'string',
-    ) &&
-    locks.every(
-      (lock) =>
-        isRecord(lock) &&
-        typeof lock.workerUid === 'string' &&
-        typeof lock.type === 'string' &&
-        typeof lock.lockId === 'string',
-    );
+  let rawSources: string[];
+  let rawLocks: RawLotoLock[];
+  let tryoutPerformed: boolean;
+  let tryoutByUid: string | undefined;
 
-  let metadata: LotoMetadata;
-  if (canonicalShape) {
-    metadata = value as unknown as LotoMetadata;
-  } else if (legacyShape) {
-    metadata = {
-      identifiedSources: sources.map(
-        (source) => (source as UnknownRecord).type as EnergySource,
-      ),
-      locks: locks.map((lock) => {
-        const legacy = lock as UnknownRecord;
-        const source =
+  const hasCanonicalOrLegacyArrays =
+    Array.isArray(value.identifiedSources) && Array.isArray(value.locks);
+  const hasDomainArrays =
+    Array.isArray(value.energiesIdentified) && Array.isArray(value.lockPoints);
+
+  if (hasCanonicalOrLegacyArrays) {
+    const sources = value.identifiedSources as unknown[];
+    const locks = value.locks as unknown[];
+    const canonicalShape =
+      typeof value.tryoutPerformed === 'boolean' &&
+      sources.every((source) => typeof source === 'string') &&
+      locks.every(
+        (lock) =>
+          isRecord(lock) &&
+          typeof lock.ownerUid === 'string' &&
+          typeof lock.source === 'string' &&
+          typeof lock.lockId === 'string',
+      );
+    const legacyShape =
+      typeof value.tryoutCompleted === 'boolean' &&
+      sources.every(
+        (source) => isRecord(source) && typeof source.type === 'string',
+      ) &&
+      locks.every(
+        (lock) =>
+          isRecord(lock) &&
+          typeof lock.workerUid === 'string' &&
+          typeof lock.type === 'string' &&
+          typeof lock.lockId === 'string',
+      );
+
+    if (canonicalShape) {
+      rawSources = sources as string[];
+      rawLocks = (locks as UnknownRecord[]).map((lock) => ({
+        ownerUid: lock.ownerUid as string,
+        rawSource: lock.source as string,
+        lockId: lock.lockId as string,
+        ...(lock.placedAtIso !== undefined
+          ? { placedAtIso: lock.placedAtIso as string }
+          : {}),
+      }));
+      tryoutPerformed = value.tryoutPerformed as boolean;
+      tryoutByUid =
+        value.tryoutByUid !== undefined
+          ? (value.tryoutByUid as string)
+          : undefined;
+    } else if (legacyShape) {
+      rawSources = (sources as UnknownRecord[]).map(
+        (source) => source.type as string,
+      );
+      rawLocks = (locks as UnknownRecord[]).map((legacy) => {
+        const rawSource =
           typeof legacy.source === 'string'
             ? legacy.source
-            : sources.length === 1
-              ? (sources[0] as UnknownRecord).type
-              : '';
+            : mapEnergyTypeToSource(legacy.type as string) !== null
+              ? (legacy.type as string)
+              : sources.length === 1
+                ? ((sources[0] as UnknownRecord).type as string)
+                : (legacy.type as string);
         return {
           ownerUid: legacy.workerUid as string,
-          source: source as EnergySource,
+          rawSource,
           lockId: legacy.lockId as string,
           ...(typeof legacy.placedAtIso === 'string'
             ? { placedAtIso: legacy.placedAtIso }
             : {}),
         };
-      }),
-      tryoutPerformed: value.tryoutCompleted as boolean,
-      ...(typeof value.tryoutByUid === 'string'
-        ? { tryoutByUid: value.tryoutByUid }
+      });
+      tryoutPerformed = value.tryoutCompleted as boolean;
+      tryoutByUid =
+        typeof value.tryoutByUid === 'string' ? value.tryoutByUid : undefined;
+    } else {
+      throw new Error('Invalid LOTO metadata');
+    }
+  } else if (hasDomainArrays) {
+    // Domain shape persisted by `lotoDigitalLight.ts` (`LotoApplication`):
+    // `{ energiesIdentified: EnergyType[], lockPoints: LotoLockPoint[] }`.
+    const energies = value.energiesIdentified as unknown[];
+    const lockPoints = value.lockPoints as unknown[];
+    const domainShape =
+      energies.every((e) => typeof e === 'string') &&
+      lockPoints.every(
+        (lp) =>
+          isRecord(lp) &&
+          typeof lp.pointId === 'string' &&
+          typeof lp.energyType === 'string' &&
+          typeof lp.appliedByUid === 'string' &&
+          typeof lp.zeroEnergyVerified === 'boolean',
+      );
+    if (!domainShape) {
+      throw new Error('Invalid LOTO metadata');
+    }
+
+    const typedPoints = lockPoints as UnknownRecord[];
+    rawSources = energies as string[];
+    rawLocks = typedPoints.map((lp) => ({
+      ownerUid: lp.appliedByUid as string,
+      rawSource: lp.energyType as string,
+      lockId: lp.pointId as string,
+      ...(typeof lp.appliedAt === 'string' && lp.appliedAt.length > 0
+        ? { placedAtIso: lp.appliedAt }
         : {}),
-    };
+    }));
+    // Derive tryoutPerformed honestly from zeroEnergyVerified (never fabricate true).
+    tryoutPerformed =
+      typedPoints.length > 0 &&
+      typedPoints.every((lp) => lp.zeroEnergyVerified === true);
+    tryoutByUid =
+      typeof value.tryoutByUid === 'string' && value.tryoutByUid.length > 0
+        ? value.tryoutByUid
+        : undefined;
   } else {
     throw new Error('Invalid LOTO metadata');
   }
 
   if (
-    !metadata.identifiedSources.every((source) =>
-      ENERGY_SOURCES.includes(source),
-    )
+    tryoutByUid !== undefined &&
+    (typeof tryoutByUid !== 'string' || tryoutByUid.length === 0)
   ) {
     throw new Error('Invalid LOTO metadata');
   }
-  if (
-    !metadata.locks.every((lock) => {
-      if (!isRecord(lock)) return false;
-      return (
-        typeof lock.ownerUid === 'string' &&
-        lock.ownerUid.length > 0 &&
-        typeof lock.source === 'string' &&
-        ENERGY_SOURCES.includes(lock.source as EnergySource) &&
-        typeof lock.lockId === 'string' &&
-        lock.lockId.length > 0 &&
-        (lock.placedAtIso === undefined ||
-          (typeof lock.placedAtIso === 'string' &&
-            !Number.isNaN(Date.parse(lock.placedAtIso))))
-      );
-    })
-  ) {
-    throw new Error('Invalid LOTO metadata');
+
+  for (const lock of rawLocks) {
+    if (
+      typeof lock.ownerUid !== 'string' ||
+      lock.ownerUid.length === 0 ||
+      typeof lock.lockId !== 'string' ||
+      lock.lockId.length === 0 ||
+      (lock.placedAtIso !== undefined &&
+        (typeof lock.placedAtIso !== 'string' ||
+          Number.isNaN(Date.parse(lock.placedAtIso))))
+    ) {
+      throw new Error('Invalid LOTO metadata');
+    }
   }
-  if (
-    metadata.tryoutByUid !== undefined &&
-    (typeof metadata.tryoutByUid !== 'string' ||
-      metadata.tryoutByUid.length === 0)
-  ) {
-    throw new Error('Invalid LOTO metadata');
+
+  const unmappedSet = new Set<string>();
+  const identifiedSources: EnergySource[] = [];
+  for (const raw of rawSources) {
+    const mapped = mapEnergyTypeToSource(raw);
+    if (mapped) {
+      identifiedSources.push(mapped);
+    } else {
+      unmappedSet.add(raw);
+    }
   }
-  return metadata;
+
+  const locks: LotoLock[] = [];
+  for (const lock of rawLocks) {
+    const mapped = mapEnergyTypeToSource(lock.rawSource);
+    if (mapped) {
+      locks.push({
+        ownerUid: lock.ownerUid,
+        source: mapped,
+        lockId: lock.lockId,
+        ...(lock.placedAtIso !== undefined
+          ? { placedAtIso: lock.placedAtIso }
+          : {}),
+      });
+    } else {
+      unmappedSet.add(lock.rawSource);
+    }
+  }
+
+  const unmappedIssues: CriticalIssue[] = Array.from(unmappedSet).map(
+    (source) => ({
+      severity: 'advisory',
+      code: 'ENERGY_SOURCE_UNMAPPED',
+      message: `La energía '${source}' no tiene equivalente directo en el validador crítico LOTO; revisa manualmente su aislamiento antes de autorizar.`,
+      context: { source },
+    }),
+  );
+
+  return {
+    metadata: {
+      identifiedSources,
+      locks,
+      tryoutPerformed,
+      ...(tryoutByUid !== undefined ? { tryoutByUid } : {}),
+    },
+    unmappedIssues,
+  };
 }
 
 export function validateLoto(m: LotoMetadata): CriticalValidationResult {
-  const metadata = canonicalizeLotoMetadata(m);
-  const issues: CriticalIssue[] = [];
+  const { metadata, unmappedIssues } = canonicalizeLotoMetadata(m);
+  const issues: CriticalIssue[] = [...unmappedIssues];
 
   // 1. Cada fuente identificada debe tener al menos un candado
   for (const source of metadata.identifiedSources) {
@@ -752,10 +880,6 @@ export function validateLoto(m: LotoMetadata): CriticalValidationResult {
   }
 
   // 3. Cada worker que va a intervenir DEBE tener su propio candado
-  // (esto se valida al integrar con la lista de workers asignados; aquí
-  // verificamos solo que al menos UN owner aparezca, sino el try-out
-  // no puede asociarse). El check completo lo hace el caller con la
-  // lista de workers asignados.
   if (metadata.locks.length === 0 && metadata.identifiedSources.length > 0) {
     issues.push({
       severity: 'blocking',
