@@ -16,7 +16,6 @@
     "dataQuality GET /:projectId/data-quality": "false positive: map.set builds an in-memory deduplicated read model",
     "dataQuality GET /:projectId/document-hygiene": "false positive: local Map/Set mutations aggregate receipt/access counts and linked document ids",
     "eppFlow GET /:projectId/epp-flow/pending-orders": "false positive: byOrderId Map set/delete calls reconcile an in-memory response",
-    "eppFlow POST /:projectId/epp-flow/sign-order/:orderId": "false positive: signingOrders/pendingOrders are process-local lock and cache Sets/Maps; the matched calls do not persist business state",
     "incidentFlow GET /:projectId/incident-flow/:incidentId/status": "false positive: assignedMap/completedKeys are in-memory Map/Set aggregations for a status response",
     "incidentTrends GET /:projectId/incidents/list": "false positive: byId.set deduplicates an in-memory incident list",
     "incidentTrends GET /:projectId/incidents/trends": "false positive: byId/bucketMap mutations build in-memory trend buckets",
