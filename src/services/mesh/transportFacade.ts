@@ -5,16 +5,13 @@
 // Wires the pure engine (meshPacket / meshRelayQueue / meshRequestRouter)
 // to the Capacitor plugin scaffold @praeventio/capacitor-mesh.
 //
-// On native platforms the plugin proxies BLE GATT (real impl = Sprint 31).
-// On web it falls back to the BroadcastChannel-based simulator so multiple
-// `npm run dev` tabs exchange packets exactly like two phones would.
-//
-// Responsibilities:
-//   - start/stop the transport, attaching listeners
-//   - on every received packet: hand to MeshRelayQueue.receive() and
-//     forward forLocal packets to the request router
-//   - on every locally enqueued packet: call Mesh.send fan-out
-//   - reconcile every 30s: queue cleanup + state snapshot for UI
+// Hy3-audit SOS delivery contract fix:
+//   - `doStartMesh()` checks `MeshStartResult.ok` and aborts cleanly (without
+//     attaching listeners or marking active) when `plugin.start()` fails.
+//   - `sendLocal()` surfaces `deliveryConfidence` ('confirmed'|'believed'|'queued'|'unknown')
+//     and `confirmedTo` (never claiming 'confirmed' without a real ACK).
+//   - `deliveryStatus(packetId)` exposes whether a packet has been ACK-confirmed
+//     ('confirmed'), is awaiting ACK ('pending'), or is unknown ('unknown').
 
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 
@@ -29,6 +26,23 @@ import { buildPacket, isAck, type MeshPacket } from './meshPacket';
 import { signPacket, type MeshSigningKey } from './meshPacketSigner';
 import type { MeshRelayQueue } from './meshRelayQueue';
 import type { MeshRequestRouter } from './meshRequestRouter';
+import { logger } from '../../utils/logger';
+
+export type MeshDeliveryConfidence =
+  | 'confirmed'
+  | 'believed'
+  | 'queued'
+  | 'unknown';
+
+export type PacketDeliveryStatus = 'confirmed' | 'pending' | 'unknown';
+
+export interface SendLocalResult {
+  enqueued: boolean;
+  deliveredTo: string[];
+  queued: string[];
+  confirmedTo: string[];
+  deliveryConfidence: MeshDeliveryConfidence;
+}
 
 export interface OriginatingSosStore {
   load(): Promise<MeshPacket[]>;
@@ -71,6 +85,7 @@ export interface TransportSnapshot {
 const DEFAULT_RECONCILE_INTERVAL_MS = 30_000;
 const DEFAULT_ACK_TIMEOUT_MS = 10_000;
 const STORAGE_WAIT_MS = 500;
+const MAX_CONFIRMED_IDS = 500;
 
 async function waitForStorage<T>(operation: Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -106,6 +121,7 @@ export class TransportFacade {
   private active = false;
   private startPromise: Promise<void> | null = null;
   private pendingDeliveries = new Map<string, PendingDelivery>();
+  private confirmedDeliveries = new Set<string>();
   // null reserves a packet in the batch, before its actual send begins.
   private relayInFlight = new Map<string, { peerId: string; ackReceived: boolean } | null>();
   private pendingAckTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -160,10 +176,17 @@ export class TransportFacade {
         this.onPersistenceError?.();
       }
     }
-    await this.plugin.start({
+    const startRes = await this.plugin.start({
       peerId: this.peerId,
       projectId: this.projectId,
     });
+    if (startRes && startRes.ok === false) {
+      logger.warn('transportFacade.startMesh.failed', {
+        reason: startRes.reason,
+        projectId: this.projectId,
+      });
+      throw new Error(`mesh_start_failed:${startRes.reason}`);
+    }
 
     const onPacket = await this.plugin.addListener(
       'mesh:packet',
@@ -174,9 +197,6 @@ export class TransportFacade {
     const onPeerDiscovered = await this.plugin.addListener(
       'mesh:peer-discovered',
       (peer: MeshPeerInfo) => {
-        // A newly discovered peer is an immediate delivery opportunity. The
-        // previous listener was informational only, so queued SOS/breadcrumb
-        // packets waited until expiry even though a relay peer had appeared.
         void this.drainForPeer(peer.id);
       },
     );
@@ -217,6 +237,7 @@ export class TransportFacade {
     }
     this.listeners = [];
     this.clearPendingDeliveries();
+    this.confirmedDeliveries.clear();
     try {
       await this.plugin.stop();
     } catch {
@@ -225,14 +246,20 @@ export class TransportFacade {
   }
 
   /**
+   * Query whether `packetId` has received a real ACK (`'confirmed'`), is
+   * currently awaiting ACK (`'pending'`), or is unknown (`'unknown'`).
+   */
+  deliveryStatus(packetId: string): PacketDeliveryStatus {
+    if (this.confirmedDeliveries.has(packetId)) return 'confirmed';
+    if (this.pendingDeliveries.has(packetId)) return 'pending';
+    return 'unknown';
+  }
+
+  /**
    * Inject a locally-generated packet: enqueue it in the relay queue
    * AND fan it out to every known peer over the transport now.
    */
-  async sendLocal(packet: MeshPacket): Promise<{
-    enqueued: boolean;
-    deliveredTo: string[];
-    queued: string[];
-  }> {
+  async sendLocal(packet: MeshPacket): Promise<SendLocalResult> {
     const enqRes = this.queue.enqueueLocal(packet);
     const lifecycle = this.relayInFlight;
     if (enqRes.added && this.packetStore && packet.type === 'sos' &&
@@ -244,17 +271,27 @@ export class TransportFacade {
       try {
         await waitForStorage(write);
       } catch {
-        // Storage failure must not suppress a live attempt to obtain help.
         this.onPersistenceError?.();
       } finally {
         lifecycle.delete(packet.id);
       }
     }
-    if (!this.active || this.relayInFlight !== lifecycle || !enqRes.added) {
+    if (!enqRes.added) {
       return {
-        enqueued: enqRes.added,
+        enqueued: false,
         deliveredTo: [],
         queued: [],
+        confirmedTo: [],
+        deliveryConfidence: 'unknown',
+      };
+    }
+    if (!this.active || this.relayInFlight !== lifecycle) {
+      return {
+        enqueued: true,
+        deliveredTo: [],
+        queued: [],
+        confirmedTo: [],
+        deliveryConfidence: 'queued',
       };
     }
     const sendRes = await this.plugin.send(packet);
@@ -263,17 +300,26 @@ export class TransportFacade {
         this.trackPendingDelivery(packet.id, peerId);
       }
     }
+
+    const confirmedTo = Array.isArray(sendRes.confirmedTo) ? sendRes.confirmedTo : [];
+    const isConfirmed =
+      this.confirmedDeliveries.has(packet.id) ||
+      (sendRes.deliveryConfidence === 'confirmed' && confirmedTo.length > 0);
+    const deliveryConfidence: MeshDeliveryConfidence = isConfirmed
+      ? 'confirmed'
+      : sendRes.deliveredTo.length > 0
+        ? 'believed'
+        : 'queued';
+
     return {
       enqueued: true,
       deliveredTo: sendRes.deliveredTo,
       queued: sendRes.queued,
+      confirmedTo: isConfirmed ? confirmedTo : [],
+      deliveryConfidence,
     };
   }
 
-  /**
-   * Public reconciliation entry — runs the same logic the timer fires.
-   * Useful for tests that don't want to wait on real timers.
-   */
   async reconcile(): Promise<TransportSnapshot> {
     this.queue.cleanup();
     const snap = await this.readState();
@@ -281,7 +327,6 @@ export class TransportFacade {
     return snap;
   }
 
-  /** Snapshot for UI consumers without forcing a reconcile cycle or queue cleanup. */
   async snapshot(): Promise<TransportSnapshot> {
     return this.readState();
   }
@@ -302,11 +347,6 @@ export class TransportFacade {
     };
   }
 
-  /**
-   * Retry queued packets when a peer appears. The native plugin currently
-   * reports local write acceptance in deliveredTo; the facade keeps that
-   * packet pending until a complete-packet ACK arrives.
-   */
   private async drainForPeer(peerId: string): Promise<void> {
     const inFlight = this.relayInFlight;
     const { toSend } = this.queue.drainForPeer(peerId, 50, (id) =>
@@ -339,9 +379,6 @@ export class TransportFacade {
   // ---------------------------------------------------------------------------
 
   private handleIncomingPacket(packet: MeshPacket): void {
-    // receive() is async (verify-on-receive runs WebCrypto). Only VERIFIED
-    // packets reach forLocal; untrusted SOS are relayed but intentionally NOT
-    // handed to the local router for auto-escalation.
     void (async () => {
       const result = await this.queue.receive([packet]);
       const acceptedIds = new Set([
@@ -371,8 +408,6 @@ export class TransportFacade {
   }
 
   private async sendReceiptAck(packet: MeshPacket): Promise<void> {
-    // The last relay owns this attempt; the origin owns only a direct send.
-    // The hop list is a routing hint, not a peer authentication source.
     const previousHop = packet.relayedBy.at(-1) ?? packet.fromUid;
     if (previousHop === this.peerId) return;
     const base = buildPacket({
@@ -391,7 +426,6 @@ export class TransportFacade {
         const signature = await signPacket(base, this.signingKey);
         ack = { ...base, ...signature };
       } catch {
-        // A receipt that cannot be signed must not be emitted as trusted.
         return;
       }
     }
@@ -419,14 +453,18 @@ export class TransportFacade {
       this.confirmDelivery(payload.ackedPacketId);
       return;
     }
-    // The receipt can overtake the plugin's send result. Remember it only
-    // for the current attempt and still require that peer in deliveredTo.
     const attempt = this.relayInFlight.get(payload.ackedPacketId);
     if (attempt?.peerId === packet.fromUid) attempt.ackReceived = true;
   }
 
   private confirmDelivery(packetId: string): void {
     this.clearPending(packetId);
+    this.confirmedDeliveries.add(packetId);
+    while (this.confirmedDeliveries.size > MAX_CONFIRMED_IDS) {
+      const oldest = this.confirmedDeliveries.values().next().value;
+      if (oldest === undefined) break;
+      this.confirmedDeliveries.delete(oldest);
+    }
     const packet = this.queue.snapshot().find((item) => item.id === packetId);
     this.queue.markDelivered(packetId);
     const store = this.packetStore;
@@ -468,14 +506,8 @@ export class TransportFacade {
     this.pendingDeliveries.clear();
     this.relayInFlight = new Map();
   }
-
 }
 
-/**
- * Convenience constructor that mirrors the Sprint 30 spec verb for the
- * UI / hook layer: `await startMesh(peerId, projectId, queue, router?)`
- * keeps callers from having to remember the options bag.
- */
 export async function startMesh(
   peerId: string,
   projectId: string,
