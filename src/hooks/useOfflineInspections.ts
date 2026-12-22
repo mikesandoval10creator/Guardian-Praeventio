@@ -13,6 +13,8 @@ export type InspectionStatusAPI = 'in_progress' | 'completed';
 export interface InspectionObservationRecord {
   observationId: string;
   itemId?: string;
+  /** P42-01: structured checklist answer for the item (yes/no/na). */
+  checklistAnswer?: 'yes' | 'no' | 'na';
   notes?: string;
   photoStoragePath?: string;
   locationLatLng?: { lat: number; lng: number };
@@ -100,6 +102,8 @@ export async function startInspection(
 export interface InspectionObservationPayload {
   observationId: string;
   itemId?: string;
+  /** P42-01: structured checklist answer for the item (yes/no/na). */
+  checklistAnswer?: 'yes' | 'no' | 'na';
   notes?: string;
   photoStoragePath?: string;
   locationLatLng?: { lat: number; lng: number };

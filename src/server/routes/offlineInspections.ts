@@ -87,6 +87,8 @@ type InspectionStatus = (typeof INSPECTION_STATUSES)[number];
 interface StoredInspectionObservation {
   observationId: string;
   itemId?: string;
+  /** P42-01: structured checklist answer (yes/no/na) for `itemId`. */
+  checklistAnswer?: 'yes' | 'no' | 'na';
   notes?: string;
   photoStoragePath?: string;
   locationLatLng?: { lat: number; lng: number };
@@ -251,9 +253,11 @@ router.post(
 
 // ── POST /:projectId/inspections/:id/observations ─────────────────────
 
-const inspectionObservationSchema = z.object({
+export const inspectionObservationSchema = z.object({
   observationId: z.string().min(1).max(200),
   itemId: z.string().min(1).max(200).optional(),
+  // P42-01: structured checklist answer — the raw yes/no/na, not prose in notes.
+  checklistAnswer: z.enum(['yes', 'no', 'na']).optional(),
   notes: z.string().max(4000).optional(),
   photoStoragePath: z.string().min(1).max(500).optional(),
   locationLatLng: z
@@ -303,6 +307,8 @@ router.post(
         b: StoredInspectionObservation,
       ): boolean => {
         if ((a.itemId ?? null) !== (b.itemId ?? null)) return false;
+        if ((a.checklistAnswer ?? null) !== (b.checklistAnswer ?? null))
+          return false;
         if ((a.notes ?? null) !== (b.notes ?? null)) return false;
         if (
           (a.photoStoragePath ?? null) !==
@@ -345,6 +351,9 @@ router.post(
             recordedBy: existingSameId?.recordedBy ?? callerUid,
             ...(body.itemId !== undefined
               ? { itemId: body.itemId }
+              : {}),
+            ...(body.checklistAnswer !== undefined
+              ? { checklistAnswer: body.checklistAnswer }
               : {}),
             ...(body.notes !== undefined ? { notes: body.notes } : {}),
             ...(body.photoStoragePath !== undefined
@@ -477,7 +486,12 @@ router.post(
             )
             .map((o) => ({
               itemId: o.itemId,
-              response: { kind: 'yes_no' as const, value: 'yes' as const },
+              // P42-01: carry the stored answer; rows written before this field
+              // existed keep the legacy 'yes' (presence-only validation).
+              response: {
+                kind: 'yes_no' as const,
+                value: o.checklistAnswer ?? ('yes' as const),
+              },
               ...(o.notes !== undefined ? { notes: o.notes } : {}),
             })),
         };

@@ -211,4 +211,83 @@ describe('POST complete — P42-01 checklist validation & legacy compat', () => 
     const res = await request(buildApp()).post('/api/sprint-k/p1/inspections/missing/complete').set(uid).send({});
     expect(res.status).toBe(404);
   });
+
+  // ── P42-01 follow-up: the checklist answer is a structured field ──────────
+  // Before this, the route rebuilt every observation as response 'yes' and the
+  // real answer only survived as prose inside `notes` — a "No" (hallazgo) was
+  // indistinguishable from a "Sí" for any machine consumer (P42-07).
+
+  it('persists checklistAnswer (yes/no/na) on the observation and rejects an invalid value', async () => {
+    H.db!._seed(`${INSP}/i_ans`, {
+      id: 'i_ans',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: [],
+    });
+
+    const ok = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_ans/observations')
+      .set(uid)
+      .send({
+        observationId: 'obs_no',
+        itemId: 'epp_1',
+        checklistAnswer: 'no',
+        notes: 'Guantes rotos',
+        recordedAt: '2026-05-01T10:00:00.000Z',
+      });
+    expect(ok.status).toBe(201);
+    expect(ok.body.observation.checklistAnswer).toBe('no');
+
+    const doc = H.db!.doc(`tenants/t1/projects/p1/inspections/i_ans`);
+    const stored = (doc as unknown as { data?: () => Record<string, unknown> }).data?.();
+    if (stored) {
+      const obs = (stored.observations as Array<Record<string, unknown>>)[0];
+      expect(obs.checklistAnswer).toBe('no');
+    }
+
+    // The suite mocks `validate` to a no-op, so exercise the real schema
+    // directly: an out-of-vocabulary answer must never be persisted.
+    const { inspectionObservationSchema } = await import('../../server/routes/offlineInspections.js');
+    expect(
+      inspectionObservationSchema.safeParse({
+        observationId: 'obs_bad',
+        itemId: 'epp_2',
+        checklistAnswer: 'quizas',
+      }).success,
+    ).toBe(false);
+    expect(
+      inspectionObservationSchema.safeParse({
+        observationId: 'obs_ok',
+        itemId: 'epp_2',
+        checklistAnswer: 'na',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('keeps legacy rows valid: an observation without checklistAnswer still counts as answered', async () => {
+    H.db!._seed(`${INSP}/i_legacy_ans`, {
+      id: 'i_legacy_ans',
+      templateId: 'tpl_epp_v1',
+      responsibleUid: 'u1',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'u1',
+      observations: ['epp_1', 'epp_2', 'epp_3', 'epp_4', 'epp_5'].map((itemId, idx) => ({
+        observationId: `ol_${idx}`,
+        itemId,
+        notes: 'Sí',
+        recordedAt: '2026-05-01',
+        recordedBy: 'u1',
+      })),
+    });
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_legacy_ans/complete')
+      .set(uid)
+      .send({});
+    expect(res.status).toBe(200);
+    expect(res.body.inspection.status).toBe('completed');
+  });
 });

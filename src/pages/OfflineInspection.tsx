@@ -274,6 +274,9 @@ export function OfflineInspection() {
           await addObservationAPI(ob.projectId, ob.inspectionId, {
             observationId: ob.observationId,
             ...(ob.itemId !== undefined ? { itemId: ob.itemId } : {}),
+            ...(ob.checklistAnswer !== undefined
+              ? { checklistAnswer: ob.checklistAnswer }
+              : {}),
             ...(ob.notes !== undefined ? { notes: ob.notes } : {}),
             ...(photoPath !== undefined
               ? { photoStoragePath: photoPath }
@@ -897,6 +900,41 @@ function InspectionDetailModal({
     return ids;
   }, [inspection.observations, pendingObservations, localAnswered]);
 
+  // P42-01: answers already persisted (server rows + pending outbox rows) so a
+  // reopened inspection shows the real yes/no/na instead of an unselected row.
+  const persistedAnswerByItem = useMemo(() => {
+    const map: Record<string, 'yes' | 'no' | 'na'> = {};
+    for (const o of inspection.observations) {
+      if (
+        typeof o.itemId === 'string' &&
+        o.itemId.length > 0 &&
+        (o.checklistAnswer === 'yes' ||
+          o.checklistAnswer === 'no' ||
+          o.checklistAnswer === 'na')
+      ) {
+        map[o.itemId] = o.checklistAnswer;
+      }
+    }
+    for (const o of pendingObservations) {
+      if (
+        typeof o.itemId === 'string' &&
+        o.itemId.length > 0 &&
+        o.itemId !== undefined &&
+        (o as { checklistAnswer?: unknown }).checklistAnswer !== undefined &&
+        ['yes', 'no', 'na'].includes(
+          (o as { checklistAnswer?: string }).checklistAnswer as string,
+        )
+      ) {
+        map[o.itemId] = (o as { checklistAnswer: 'yes' | 'no' | 'na' })
+          .checklistAnswer;
+      }
+    }
+    return map;
+  }, [inspection.observations, pendingObservations]);
+
+  const answerFor = (itemId: string): 'yes' | 'no' | 'na' | undefined =>
+    localAnswered[itemId] ?? persistedAnswerByItem[itemId];
+
   const checklistValidation = useMemo(() => {
     if (!template) return { valid: true, missingRequired: [] as string[] };
     const session: InspectionSession = {
@@ -908,7 +946,10 @@ function InspectionDetailModal({
       syncStatus: 'draft',
       observations: Array.from(answeredItemIds).map((itemId) => ({
         itemId,
-        response: { kind: 'yes_no' as const, value: localAnswered[itemId] ?? 'yes' },
+        response: {
+          kind: 'yes_no' as const,
+          value: localAnswered[itemId] ?? persistedAnswerByItem[itemId] ?? 'yes',
+        },
       })),
     };
     return validateSession(session, template);
@@ -921,6 +962,7 @@ function InspectionDetailModal({
     projectId,
     answeredItemIds,
     localAnswered,
+    persistedAnswerByItem,
   ]);
 
   const handleAnswerChecklistItem = async (
@@ -943,6 +985,7 @@ function InspectionDetailModal({
         inspectionId: inspection.id,
         projectId,
         itemId,
+        checklistAnswer: answer,
         ...(callerUid !== undefined ? { ownerUid: callerUid } : {}),
         notes: itemNotes,
         recordedAt,
@@ -953,6 +996,7 @@ function InspectionDetailModal({
       const saved = await addObservationAPI(projectId, inspection.id, {
         observationId,
         itemId,
+        checklistAnswer: answer,
         notes: itemNotes,
         recordedAt,
       });
@@ -1236,7 +1280,7 @@ function InspectionDetailModal({
             <ul className="space-y-1.5">
               {template.items.map((item) => {
                 const answered = answeredItemIds.has(item.id);
-                const selectedVal = localAnswered[item.id];
+                const selectedVal = answerFor(item.id);
                 return (
                   <li
                     key={item.id}

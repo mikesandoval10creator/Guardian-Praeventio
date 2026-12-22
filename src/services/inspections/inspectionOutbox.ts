@@ -70,6 +70,8 @@ export interface PendingObservation {
   projectId: string;
   /** Optional checklist item this observation answers. */
   itemId?: string;
+  /** P42-01: structured checklist answer (yes/no/na) for `itemId`. */
+  checklistAnswer?: 'yes' | 'no' | 'na';
   notes?: string;
   photoStoragePath?: string;
   /** P42-03: captured image binary persisted until uploaded to Storage. */

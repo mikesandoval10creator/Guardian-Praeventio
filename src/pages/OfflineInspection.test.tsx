@@ -948,4 +948,66 @@ describe('<OfflineInspection /> — P42-01 real checklist items & required valid
       );
     });
   });
+
+
+  // P42-01 follow-up: the answer is a structured field, not prose in `notes`.
+  it('sends checklistAnswer (yes/no/na) with the observation and restores it on reopen', async () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockResp = {
+      data: {
+        inspections: [
+          inspectionRecord({
+            id: 'insp_resp',
+            templateId: 'tpl_epp_v1',
+            observations: [
+              {
+                observationId: 'obs_prev',
+                itemId: 'epp_1',
+                checklistAnswer: 'no',
+                notes: 'Guantes rotos',
+                recordedAt: '2026-05-17T10:05:00.000Z',
+                recordedBy: 'u_inspector',
+              },
+            ],
+          }),
+        ],
+      },
+      loading: false,
+      error: null,
+      refetch: refetchSpy,
+    };
+
+    render(<OfflineInspection />);
+    fireEvent.click(screen.getByTestId('offline-inspection-card-insp_resp'));
+
+    // Reopened session restores the stored "No" from the persisted answer.
+    await waitFor(() =>
+      expect(
+        screen.getByTestId('offline-inspection-item-epp_1-no').className,
+      ).toContain('bg-blue-500'),
+    );
+
+    // Answering another item forwards the structured answer to the outbox and API.
+    addObservationSpy.mockResolvedValueOnce({
+      observationId: 'obs_new',
+      itemId: 'epp_2',
+      checklistAnswer: 'na',
+      notes: 'No aplica',
+      recordedAt: '2026-05-17T10:06:00.000Z',
+      recordedBy: 'u_inspector',
+    });
+    fireEvent.click(screen.getByTestId('offline-inspection-item-epp_2-na'));
+
+    await waitFor(() =>
+      expect(addObservationSpy).toHaveBeenCalledWith(
+        'p1',
+        'insp_resp',
+        expect.objectContaining({ itemId: 'epp_2', checklistAnswer: 'na' }),
+      ),
+    );
+    const enqueued = enqueueObservationSpy.mock.calls.find(
+      (c) => (c[0] as Record<string, unknown>).itemId === 'epp_2',
+    );
+    expect((enqueued?.[0] as Record<string, unknown>).checklistAnswer).toBe('na');
+  });
 });
