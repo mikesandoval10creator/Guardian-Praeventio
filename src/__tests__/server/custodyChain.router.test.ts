@@ -72,6 +72,21 @@ function seedProject(db: ReturnType<typeof createFakeFirestore>, extra: Record<s
   });
 }
 
+function seedArtifact(
+  db: ReturnType<typeof createFakeFirestore>,
+  hash: string,
+  tenantId = TENANT_ID,
+) {
+  db._seed(`tenants/${tenantId}/evidence_artifacts/${hash}`, {
+    id: hash,
+    kind: 'photo',
+    mimeType: 'image/jpeg',
+    byteSize: 18,
+    uploadedByUid: MEMBER_UID,
+    uploadedAt: '2026-05-14T10:00:00.000Z',
+  });
+}
+
 function auditRows(): Record<string, unknown>[] {
   return Object.entries(H.db!._dump())
     .filter(([k]) => k.startsWith('audit_logs/'))
@@ -299,6 +314,7 @@ describe('POST /api/sprint-k/:projectId/evidence/:hash/replace', () => {
   it('200 marks replaced (chain-preserving) + audit + replacement event', async () => {
     seedProject(H.db!);
     const hash = await register();
+    seedArtifact(H.db!, replaceBody.newArtifactHash);
     const res = await request(buildApp())
       .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
       .set(asUser(MEMBER_UID))
@@ -316,6 +332,8 @@ describe('POST /api/sprint-k/:projectId/evidence/:hash/replace', () => {
   it('409 when replacing an already-replaced artifact (engine invariant)', async () => {
     seedProject(H.db!);
     const hash = await register();
+    seedArtifact(H.db!, replaceBody.newArtifactHash);
+    seedArtifact(H.db!, 'd'.repeat(64));
     await request(buildApp())
       .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
       .set(asUser(MEMBER_UID))
@@ -326,6 +344,88 @@ describe('POST /api/sprint-k/:projectId/evidence/:hash/replace', () => {
       .send({ newArtifactHash: 'd'.repeat(64), reason: 'Otro reemplazo distinto del primero' });
     expect(res2.status).toBe(409);
     expect((res2.body as Record<string, unknown>).code).toBe('ALREADY_REPLACED');
+  });
+
+  // ── Audit-2026-12-16: target existence, cross-tenant isolation & TOCTOU ──
+
+  it('404 replacement_not_found when newArtifactHash does not exist in the tenant', async () => {
+    seedProject(H.db!);
+    const hash = await register();
+    const res = await request(buildApp())
+      .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
+      .set(asUser(MEMBER_UID))
+      .send({ newArtifactHash: 'e'.repeat(64), reason: 'Intento con hash destino inexistente' });
+    expect(res.status).toBe(404);
+    expect((res.body as Record<string, unknown>).error).toBe('replacement_not_found');
+    expect(H.db!._store.get(`${ART_PATH}/${hash}`)?.replacedByHash).toBeUndefined();
+    expect(auditRows().some((r) => r.action === 'custody.replace')).toBe(false);
+  });
+
+  it('404 replacement_not_found when newArtifactHash belongs to another tenant', async () => {
+    seedProject(H.db!);
+    const hash = await register();
+    const foreignHash = 'f'.repeat(64);
+    seedArtifact(H.db!, foreignHash, 'other-tenant-xyz');
+
+    const res = await request(buildApp())
+      .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
+      .set(asUser(MEMBER_UID))
+      .send({ newArtifactHash: foreignHash, reason: 'Intento de apuntar a artefacto de otro tenant' });
+    expect(res.status).toBe(404);
+    expect((res.body as Record<string, unknown>).error).toBe('replacement_not_found');
+    expect(H.db!._store.get(`${ART_PATH}/${hash}`)?.replacedByHash).toBeUndefined();
+  });
+
+  it('concurrent replaces: only one wins (200), loser gets 409 and never overwrites replacedByHash', async () => {
+    seedProject(H.db!);
+    const hash = await register();
+    const targetA = '1'.repeat(64);
+    const targetB = '2'.repeat(64);
+    seedArtifact(H.db!, targetA);
+    seedArtifact(H.db!, targetB);
+
+    const app = buildApp();
+    const [resA, resB] = await Promise.all([
+      request(app)
+        .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
+        .set(asUser(MEMBER_UID))
+        .send({ newArtifactHash: targetA, reason: 'Reemplazo concurrente A con motivo válido' }),
+      request(app)
+        .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
+        .set(asUser(MEMBER_UID))
+        .send({ newArtifactHash: targetB, reason: 'Reemplazo concurrente B con motivo válido' }),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort();
+    expect(statuses).toEqual([200, 409]);
+
+    const winnerHash = resA.status === 200 ? targetA : targetB;
+    const stored = H.db!._store.get(`${ART_PATH}/${hash}`);
+    expect(stored?.replacedByHash).toBe(winnerHash);
+
+    // Exactly one replacement event and one custody.replace audit row.
+    const replacementEvents = eventRows(hash).filter((e) => e.eventKind === 'replacement');
+    expect(replacementEvents).toHaveLength(1);
+    expect(auditRows().filter((r) => r.action === 'custody.replace')).toHaveLength(1);
+  });
+
+  it('leaves artifact unmarked and writes no event or audit when runTransaction rejects', async () => {
+    seedProject(H.db!);
+    const hash = await register();
+    const targetHash = '3'.repeat(64);
+    seedArtifact(H.db!, targetHash);
+
+    vi.spyOn(H.db!, 'runTransaction').mockRejectedValueOnce(new Error('tx_aborted'));
+
+    const res = await request(buildApp())
+      .post(`/api/sprint-k/${PROJECT_ID}/evidence/${hash}/replace`)
+      .set(asUser(MEMBER_UID))
+      .send({ newArtifactHash: targetHash, reason: 'Reemplazo que falla durante transacción' });
+
+    expect(res.status).toBe(500);
+    expect(H.db!._store.get(`${ART_PATH}/${hash}`)?.replacedByHash).toBeUndefined();
+    expect(eventRows(hash).filter((e) => e.eventKind === 'replacement')).toHaveLength(0);
+    expect(auditRows().some((r) => r.action === 'custody.replace')).toBe(false);
   });
 });
 
