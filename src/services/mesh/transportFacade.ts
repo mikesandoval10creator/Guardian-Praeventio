@@ -40,8 +40,11 @@ export interface SendLocalResult {
   enqueued: boolean;
   deliveredTo: string[];
   queued: string[];
-  confirmedTo: string[];
-  deliveryConfidence: MeshDeliveryConfidence;
+  // Optional to stay structurally compatible with the pre-existing fakes of
+  // `EdgeTransportLike` / `TransportFacade` elsewhere in the tree; every real
+  // `TransportFacade.sendLocal` call fills both. Absent reads as "not confirmed".
+  confirmedTo?: string[];
+  deliveryConfidence?: MeshDeliveryConfidence;
 }
 
 export interface OriginatingSosStore {
