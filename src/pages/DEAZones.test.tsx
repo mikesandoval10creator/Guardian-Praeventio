@@ -1,14 +1,6 @@
 // @vitest-environment jsdom
 //
-// P132-04 + P132-02 + P132-03 tests for `<DEAZones />` and `computeDeaStatus`:
-//   1. P132-04: project switch with read error hides stale cards and never shows
-//      "Sin DEAs registrados"; real empty state; cache/pending chip; cross-project guard.
-//   2. P132-02: computeDeaStatus respects `criticalOverride` and treats newly
-//      registered DEAs without inspection (`lastCheck: ''`) as 'critical';
-//      registration writes `lastCheck: ''`; failed/passed inspections toggle `criticalOverride`.
-//   3. P132-03: inspection save uses atomic `writeBatch` (history + master in one
-//      commit, no loose `setDoc`), keeps modal open on commit error, and reuses
-//      the same inspection id on retry (rotates on modal reopen/DEA change).
+// P132-04 + P132-02 + P132-03 + P132-05 tests for `<DEAZones />` and `computeDeaStatus`.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
@@ -226,44 +218,28 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     const now = '2026-12-21T12:00:00.000Z';
     expect(
       computeDeaStatus(
-        {
-          batteryExpiry: '2028-01-01',
-          padsExpiry: '2028-01-01',
-          lastCheck: '2026-12-20',
-          criticalOverride: true,
-        },
+        { batteryExpiry: '2028-01-01', padsExpiry: '2028-01-01', lastCheck: '2026-12-20', criticalOverride: true },
         now,
       ),
     ).toBe('critical');
-
     expect(
       computeDeaStatus(
-        {
-          batteryExpiry: '2028-01-01',
-          padsExpiry: '2028-01-01',
-          lastCheck: '2026-12-20',
-          criticalOverride: false,
-        },
+        { batteryExpiry: '2028-01-01', padsExpiry: '2028-01-01', lastCheck: '2026-12-20', criticalOverride: false },
         now,
       ),
     ).toBe('operational');
   });
 
   it('computeDeaStatus treats a newly registered DEA without inspection (lastCheck: "") as critical (never operational)', () => {
-    const now = '2026-12-21T12:00:00.000Z';
     expect(
       computeDeaStatus(
-        {
-          batteryExpiry: '2028-01-01',
-          padsExpiry: '2028-01-01',
-          lastCheck: '',
-        },
-        now,
+        { batteryExpiry: '2028-01-01', padsExpiry: '2028-01-01', lastCheck: '' },
+        '2026-12-21T12:00:00.000Z',
       ),
     ).toBe('critical');
   });
 
-  it('registering a new DEA persists lastCheck="" (no fabricated inspection) and shows uninspected DEA as critical', async () => {
+  it('registering a new DEA without coords persists lastCheck="" and shows no-coords notice without writing dea_locations', async () => {
     H.collectionState = {
       data: [{ ...DEA_A, lastCheck: '' }],
       loading: false,
@@ -296,11 +272,12 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     const savedDoc = H.setDoc.mock.calls[0][1] as Dea;
     expect(savedDoc.lastCheck).toBe('');
     expect(computeDeaStatus(savedDoc, '2026-12-21T12:00:00.000Z')).toBe('critical');
+    expect(screen.getByTestId('dea-zones-no-coords-notice')).toBeInTheDocument();
   });
 
-  it('failed inspection writes criticalOverride:true and complete inspection writes criticalOverride:false atomically', async () => {
+  it('failed inspection writes criticalOverride:true + public status:critical and complete inspection writes criticalOverride:false + public status:operational atomically (3 sets)', async () => {
     H.collectionState = {
-      data: [{ ...DEA_A, criticalOverride: true }],
+      data: [{ ...DEA_A, criticalOverride: true, coordinates: { lat: -33.45, lng: -70.66 } }],
       loading: false,
       error: null,
       fromCache: false,
@@ -311,16 +288,24 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     expect(screen.getByTestId('dea-zones-stat-critical').textContent).toContain('1');
     expect(screen.getByTestId('dea-zones-stat-operational').textContent).toContain('0');
 
-    // Submit incomplete checklist (0 items checked) → criticalOverride: true via batch.
+    // Submit incomplete checklist (0 items checked) → criticalOverride: true & public status: critical.
     fireEvent.click(screen.getByText('Realizar Inspección'));
     fireEvent.click(screen.getByText('Guardar Inspección'));
 
     await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
     expect(H.setDoc).not.toHaveBeenCalled();
-    expect(H.batchSet).toHaveBeenCalledTimes(2);
+    expect(H.batchSet).toHaveBeenCalledTimes(3);
     expect(H.batchSet.mock.calls[1][1]).toMatchObject({ criticalOverride: true });
+    expect((H.batchSet.mock.calls[2][0] as { path: string }).path).toBe('dea_locations/dea-a1');
+    expect(H.batchSet.mock.calls[2][1]).toMatchObject({
+      location: 'Portería Faena A',
+      status: 'critical',
+      projectId: 'proj-A',
+    });
+    // Zero PII on public mirror
+    expect((H.batchSet.mock.calls[2][1] as Record<string, unknown>).assignedToName).toBeUndefined();
 
-    // Submit complete checklist (all 5 checked) → criticalOverride: false via batch.
+    // Submit complete checklist (all 5 checked) → criticalOverride: false & public status: operational.
     H.batchSet.mockClear();
     H.batchCommit.mockClear();
     fireEvent.click(screen.getByText('Realizar Inspección'));
@@ -331,8 +316,9 @@ describe('<DEAZones /> & computeDeaStatus — P132-02 inspection & criticalOverr
     fireEvent.click(screen.getByText('Guardar Inspección'));
 
     await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
-    expect(H.batchSet).toHaveBeenCalledTimes(2);
+    expect(H.batchSet).toHaveBeenCalledTimes(3);
     expect(H.batchSet.mock.calls[1][1]).toMatchObject({ criticalOverride: false });
+    expect(H.batchSet.mock.calls[2][1]).toMatchObject({ status: 'operational' });
   });
 });
 
@@ -353,7 +339,6 @@ describe('<DEAZones /> — P132-03 atomic writeBatch & idempotent retry', () => 
     fireEvent.click(screen.getByText('Realizar Inspección'));
     fireEvent.click(screen.getByText('Guardar Inspección'));
 
-    // First attempt fails → modal stays open with alert.
     await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
     expect(screen.getByText('Inspección Mensual DEA')).toBeInTheDocument();
@@ -367,20 +352,85 @@ describe('<DEAZones /> — P132-03 atomic writeBatch & idempotent retry', () => 
     fireEvent.click(screen.getByText('Guardar Inspección'));
     await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(2));
 
-    const retryInspectionPath = (H.batchSet.mock.calls[2][0] as { path: string }).path;
-    const retryInspectionDoc = H.batchSet.mock.calls[2][1] as { id: string };
+    const retryInspectionPath = (H.batchSet.mock.calls[3][0] as { path: string }).path;
+    const retryInspectionDoc = H.batchSet.mock.calls[3][1] as { id: string };
     expect(retryInspectionDoc.id).toBe(firstInspectionDoc.id);
     expect(retryInspectionPath).toBe(firstInspectionPath);
 
-    // After success, modal closes.
     await waitFor(() => expect(screen.queryByText('Inspección Mensual DEA')).toBeNull());
 
-    // Reopening the modal for a new inspection mints a fresh id.
     fireEvent.click(screen.getByText('Realizar Inspección'));
     fireEvent.click(screen.getByText('Guardar Inspección'));
     await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(3));
-    const nextInspectionDoc = H.batchSet.mock.calls[4][1] as { id: string };
+    const nextInspectionDoc = H.batchSet.mock.calls[6][1] as { id: string };
     expect(nextInspectionDoc.id).toBe('ins-rid_2');
-    expect(nextInspectionDoc.id).not.toBe(firstInspectionDoc.id);
+  });
+});
+
+describe('<DEAZones /> — P132-05 public mirror failure alert & complete location action', () => {
+  it('on mirror write failure during registration: shows role="alert" and keeps register modal open', async () => {
+    Object.defineProperty(global.navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        getCurrentPosition: (ok: PositionCallback) =>
+          ok({ coords: { latitude: -33.45, longitude: -70.66 } } as GeolocationPosition),
+      },
+    });
+    H.setDoc
+      .mockResolvedValueOnce(undefined) // project DEA doc succeeds
+      .mockRejectedValueOnce(new Error('permission-denied')); // public mirror fails
+
+    const { container } = render(<DEAZones />);
+    fireEvent.click(screen.getByText('Registrar Nuevo DEA'));
+    fireEvent.click(screen.getByText('Usar mi ubicación actual'));
+    fireEvent.change(screen.getByPlaceholderText('Recepción Principal'), {
+      target: { value: 'Garita 2' },
+    });
+    fireEvent.change(container.querySelectorAll('input[type="date"]')[0], {
+      target: { value: '2028-06-01' },
+    });
+    fireEvent.change(container.querySelectorAll('input[type="date"]')[1], {
+      target: { value: '2028-06-01' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Nombre del responsable'), {
+      target: { value: 'Luis' },
+    });
+    fireEvent.click(screen.getByText('Registrar DEA'));
+
+    await waitFor(() => expect(H.setDoc).toHaveBeenCalledTimes(2));
+    const alert = await waitFor(() => screen.getByRole('alert'));
+    expect(alert.textContent).toMatch(/mapa público no se actualizó/i);
+    // Register modal remains open (never silently closed as success).
+    expect(screen.getByText('Registrar DEA')).toBeInTheDocument();
+  });
+
+  it('complete-location action updates coordinates and publishes to dea_locations via writeBatch', async () => {
+    H.collectionState = {
+      data: [DEA_A], // no coordinates yet
+      loading: false,
+      error: null,
+      fromCache: false,
+      hasPendingWrites: false,
+    };
+
+    render(<DEAZones />);
+    expect(screen.getByTestId('dea-zones-missing-coords-count').textContent).toContain('1 sin ubicación pública');
+
+    fireEvent.click(screen.getByTestId('dea-card-location-btn-dea-a1'));
+    expect(screen.getByTestId('dea-location-modal')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('dea-location-lat-input'), { target: { value: '-33.4489' } });
+    fireEvent.change(screen.getByTestId('dea-location-lng-input'), { target: { value: '-70.6693' } });
+    fireEvent.click(screen.getByTestId('dea-location-save-btn'));
+
+    await waitFor(() => expect(H.batchCommit).toHaveBeenCalledTimes(1));
+    expect(H.batchSet).toHaveBeenCalledTimes(2);
+    expect((H.batchSet.mock.calls[0][0] as { path: string }).path).toBe('projects/proj-A/deas/dea-a1');
+    expect((H.batchSet.mock.calls[1][0] as { path: string }).path).toBe('dea_locations/dea-a1');
+    expect(H.batchSet.mock.calls[1][1]).toMatchObject({
+      location: 'Portería Faena A',
+      coordinates: { lat: -33.4489, lng: -70.6693 },
+      projectId: 'proj-A',
+    });
   });
 });

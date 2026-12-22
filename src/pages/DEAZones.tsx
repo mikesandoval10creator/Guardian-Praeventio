@@ -34,18 +34,10 @@ import { humanErrorMessage } from '../lib/humanError';
 
 
 // 2026-05-15 (Sprint C): wire real a Firestore.
-//
-// Antes este archivo tenía un MOCK_DEAS hardcoded con 3 DEAs ficticios
-// y aprobaciones de inspección que NO persistían — un fake crítico
-// porque Ley 21.156 exige registro y mantenimiento documentado.
-//
-// Ahora:
-//   - DEAs leen reactivamente de Firestore (`projects/{pid}/deas`).
-//   - El status se calcula determinísticamente desde
-//     batteryExpiry/padsExpiry/lastCheck/criticalOverride via `computeDeaStatus`.
-//   - La inspección persiste atómicamente vía `writeBatch` (historial + master)
-//     con id estable por intento para evitar duplicados al reintentar (P132-03).
-//   - Sin DEAs registrados: empty state con CTA real para crear el primero.
+// P132-03: atomic writeBatch (history + master) with stable retry id.
+// P132-05: sync public `dea_locations/{id}` mirror in inspection writeBatch
+// (no PII), surface mirror failures visibly (never close modal as success),
+// and expose location completion action for DEAs missing coordinates.
 
 interface ChecklistState {
   statusLightGreen: boolean;
@@ -69,7 +61,6 @@ interface RegisterForm {
   batteryExpiry: string;
   padsExpiry: string;
   assignedToName: string;
-  /** Captured from the registrar's device, for the "DEA más cercano" finder. */
   coordinates?: { lat: number; lng: number };
 }
 
@@ -81,11 +72,6 @@ const EMPTY_REGISTER: RegisterForm = {
   assignedToName: '',
 };
 
-/**
- * P132-04 guard: ensures a DEA action captured under `originProjectId` cannot
- * write into a different `activeProjectId` (`Dea` carries no `projectId` field;
- * membership is determined solely by the subcollection path).
- */
 export function guardDeaProjectMatch(
   originProjectId: string | null,
   activeProjectId: string | null,
@@ -120,13 +106,17 @@ export function DEAZones() {
   const [registerProjectId, setRegisterProjectId] = useState<string | null>(null);
   const [registerForm, setRegisterForm] = useState<RegisterForm>(EMPTY_REGISTER);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pageNotice, setPageNotice] = useState<string | null>(null);
 
-  // P132-03: keep a stable inspection id across retries for the same open
-  // DEA + checklist session so retrying after a failed commit never duplicates.
+  // P132-05: complete/update coordinates + publish to public `dea_locations` mirror.
+  const [locationDea, setLocationDea] = useState<Dea | null>(null);
+  const [locationProjectId, setLocationProjectId] = useState<string | null>(null);
+  const [latInput, setLatInput] = useState('');
+  const [lngInput, setLngInput] = useState('');
+  const [locationError, setLocationError] = useState<string | null>(null);
+
   const pendingInspectionIdRef = useRef<string | null>(null);
 
-  // P132-04: reset modal/selection state whenever the active project changes
-  // (using prevProjectIdRef so initial mount is untouched).
   const prevProjectIdRef = useRef<string | null>(activeProjectId);
   useEffect(() => {
     if (prevProjectIdRef.current === activeProjectId) return;
@@ -139,26 +129,31 @@ export function DEAZones() {
     setIsRegisterOpen(false);
     setRegisterProjectId(null);
     setRegisterForm(EMPTY_REGISTER);
+    setLocationDea(null);
+    setLocationProjectId(null);
+    setLatInput('');
+    setLngInput('');
+    setLocationError(null);
     setErrorMessage(null);
+    setPageNotice(null);
   }, [activeProjectId]);
 
-  // Never expose stale data from a previous project while loading or on read error.
   const safeDeas = useMemo(() => {
     if (loading || loadError) return [];
     return deas ?? [];
   }, [deas, loading, loadError]);
 
-  /**
-   * Cada DEA viene crudo de Firestore; le agregamos el status calculado
-   * para que el UI no tenga que recalcularlo en cada render. Memo evita
-   * recompute si la lista no cambió.
-   */
   const enrichedDeas = useMemo(() => {
     return safeDeas.map((dea) => ({
       ...dea,
       status: computeDeaStatus(dea) as DeaStatus,
     }));
   }, [safeDeas]);
+
+  const missingCoordsCount = useMemo(
+    () => safeDeas.filter((d) => !d.coordinates).length,
+    [safeDeas],
+  );
 
   const getStatusColor = (status: DeaStatus) => {
     switch (status) {
@@ -198,6 +193,83 @@ export function DEAZones() {
     setErrorMessage(null);
   };
 
+  const handleOpenLocationModal = (dea: Dea) => {
+    setLocationDea(dea);
+    setLocationProjectId(selectedProject?.id ?? null);
+    setLatInput(dea.coordinates ? String(dea.coordinates.lat) : '');
+    setLngInput(dea.coordinates ? String(dea.coordinates.lng) : '');
+    setLocationError(null);
+  };
+
+  const submitLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!locationDea || !selectedProject || !user) return;
+    if (submitting) return;
+
+    const projectMismatchNotice = guardDeaProjectMatch(
+      locationProjectId,
+      selectedProject.id,
+    );
+    if (projectMismatchNotice) {
+      setLocationError(projectMismatchNotice);
+      return;
+    }
+
+    const lat = Number(latInput);
+    const lng = Number(lngInput);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      setLocationError('Ingresa coordenadas válidas (latitud -90 a 90, longitud -180 a 180).');
+      return;
+    }
+
+    const targetProjectId = locationProjectId!;
+    const coords = { lat, lng };
+    const status = computeDeaStatus(locationDea);
+    const nowIso = new Date().toISOString();
+
+    setSubmitting(true);
+    setLocationError(null);
+    try {
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, `projects/${targetProjectId}/deas/${locationDea.id}`),
+        { coordinates: coords },
+        { merge: true },
+      );
+      batch.set(
+        doc(db, `dea_locations/${locationDea.id}`),
+        {
+          location: locationDea.location,
+          coordinates: coords,
+          status,
+          projectId: targetProjectId,
+          updatedAt: nowIso,
+        },
+        { merge: true },
+      );
+      await batch.commit();
+      setLocationDea(null);
+      setLocationProjectId(null);
+      setLatInput('');
+      setLngInput('');
+      setPageNotice(null);
+    } catch (err) {
+      logger.error('Error actualizando ubicación pública DEA:', err);
+      setLocationError(
+        'No pudimos guardar la ubicación ni actualizar el mapa público. Reintenta en unos segundos.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const submitChecklist = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDEA || !selectedProject || !user) return;
@@ -216,8 +288,6 @@ export function DEAZones() {
     const completedOk = isChecklistComplete(checklist);
     const performedAt = new Date().toISOString().split('T')[0];
 
-    // P132-03: mint once per open DEA + checklist attempt (no Date.now()) so
-    // retries after a failed commit write to the exact same doc id.
     if (!pendingInspectionIdRef.current) {
       pendingInspectionIdRef.current = `ins-${randomId()}`;
     }
@@ -230,12 +300,20 @@ export function DEAZones() {
       checklist,
     };
 
+    // P132-05: compute derived post-inspection status for the public mirror.
+    const nextPublicStatus = computeDeaStatus({
+      batteryExpiry: selectedDEA.batteryExpiry,
+      padsExpiry: selectedDEA.padsExpiry,
+      lastCheck: performedAt,
+      criticalOverride: !completedOk,
+    });
+
     setSubmitting(true);
     setErrorMessage(null);
     try {
       const basePath = `projects/${targetProjectId}/deas`;
-      // P132-03: atomic batch write — inspection history + master status
-      // commit together or fail together (never partial state).
+      // P132-03 + P132-05: atomic batch write — inspection history + master +
+      // public `dea_locations` mirror (sanitized, zero PII).
       const batch = writeBatch(db);
       batch.set(
         doc(db, `${basePath}/${selectedDEA.id}/inspections/${inspection.id}`),
@@ -246,6 +324,17 @@ export function DEAZones() {
         {
           lastCheck: performedAt,
           criticalOverride: !completedOk,
+        },
+        { merge: true },
+      );
+      batch.set(
+        doc(db, `dea_locations/${selectedDEA.id}`),
+        {
+          location: selectedDEA.location,
+          status: nextPublicStatus,
+          projectId: targetProjectId,
+          updatedAt: new Date().toISOString(),
+          ...(selectedDEA.coordinates ? { coordinates: selectedDEA.coordinates } : {}),
         },
         { merge: true },
       );
@@ -297,9 +386,6 @@ export function DEAZones() {
 
     const targetProjectId = registerProjectId!;
     const id = `dea-${Date.now()}-${randomId()}`;
-    // P132-02 (option A): a newly registered DEA has no inspection yet, so
-    // `lastCheck` stays '' (never fabricated as today) → computeDeaStatus
-    // treats it as non-operational ('critical') until a real inspection passes.
     const newDea: Dea = {
       id,
       location: registerForm.location.trim(),
@@ -307,7 +393,7 @@ export function DEAZones() {
       batteryExpiry: registerForm.batteryExpiry,
       padsExpiry: registerForm.padsExpiry,
       lastCheck: '',
-      assignedToUid: user.uid, // Por ahora: creador = responsable (mejorable con picker)
+      assignedToUid: user.uid,
       assignedToName: registerForm.assignedToName.trim(),
       createdAt: new Date().toISOString(),
       createdBy: user.uid,
@@ -321,10 +407,8 @@ export function DEAZones() {
         doc(db, `projects/${targetProjectId}/deas/${id}`),
         newDea,
       );
-      // #4 — mirror to the PUBLIC AED registry (dea_locations) so a bystander in
-      // a cardiac arrest can find it WITHOUT login. Only the public-good fields
-      // (no PII). Only DEAs with coordinates; best-effort — a mirror failure must
-      // NOT block the per-project compliance record written above.
+      // P132-05: if coordinates exist, publish sanitized public mirror and
+      // surface any failure visibly (do NOT close modal as success on failure).
       if (newDea.coordinates) {
         try {
           await setDoc(doc(db, `dea_locations/${id}`), {
@@ -336,7 +420,15 @@ export function DEAZones() {
           });
         } catch (mirrorErr) {
           logger.warn('No se pudo publicar el DEA al mapa público', { error: mirrorErr });
+          setErrorMessage(
+            'El alta quedó guardada en el proyecto, pero el mapa público no se actualizó. Completa o reintenta la ubicación desde la tarjeta del DEA.',
+          );
+          return;
         }
+      } else {
+        setPageNotice(
+          'DEA registrado sin coordenadas geográficas: no aparecerá en el mapa público hasta completar su ubicación.',
+        );
       }
       setIsRegisterOpen(false);
       setRegisterProjectId(null);
@@ -353,10 +445,6 @@ export function DEAZones() {
       setSubmitting(false);
     }
   };
-
-  // ──────────────────────────────────────────────────────────────────────
-  // Render
-  // ──────────────────────────────────────────────────────────────────────
 
   if (!selectedProject) {
     return (
@@ -405,6 +493,16 @@ export function DEAZones() {
                 : 'Datos en caché local'}
             </span>
           )}
+          {missingCoordsCount > 0 && !loadError && (
+            <span
+              data-testid="dea-zones-missing-coords-count"
+              role="status"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+            >
+              <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+              {`${missingCoordsCount} sin ubicación pública`}
+            </span>
+          )}
           <Button className="shrink-0" onClick={handleRegisterNew}>
             <Plus className="w-4 h-4 mr-2" />
             {t('deaZones.registerNew', 'Registrar Nuevo DEA')}
@@ -412,8 +510,17 @@ export function DEAZones() {
         </div>
       </div>
 
-      {/* #4 — "DEA más cercano a mí": geolocated public-good finder over the
-          registered DEAs (those with coordinates). */}
+      {pageNotice && (
+        <div
+          role="status"
+          data-testid="dea-zones-no-coords-notice"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-600 dark:text-amber-300 flex items-center gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{pageNotice}</span>
+        </div>
+      )}
+
       <NearestDeaFinder deas={safeDeas} />
 
       {/* Stats Overview */}
@@ -548,14 +655,25 @@ export function DEAZones() {
                   </div>
                 </div>
 
-                <Button
-                  className="w-full"
-                  variant={dea.status === 'critical' ? 'primary' : 'secondary'}
-                  onClick={() => handlePerformCheck(dea)}
-                >
-                  <FileText className="w-4 h-4 mr-2" />
-                  {t('deaZones.inspect', 'Realizar Inspección')}
-                </Button>
+                <div className="space-y-2">
+                  <Button
+                    className="w-full"
+                    variant={dea.status === 'critical' ? 'primary' : 'secondary'}
+                    onClick={() => handlePerformCheck(dea)}
+                  >
+                    <FileText className="w-4 h-4 mr-2" />
+                    {t('deaZones.inspect', 'Realizar Inspección')}
+                  </Button>
+                  <button
+                    type="button"
+                    data-testid={`dea-card-location-btn-${dea.id}`}
+                    onClick={() => handleOpenLocationModal(dea)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-default-token bg-surface px-3 py-2 text-xs font-bold text-secondary-token hover:border-emerald-500/50"
+                  >
+                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                    {dea.coordinates ? 'Actualizar ubicación pública' : 'Completar ubicación pública'}
+                  </button>
+                </div>
               </Card>
             </motion.div>
           ))}
@@ -662,6 +780,85 @@ export function DEAZones() {
                   {submitting
                     ? t('deaZones.saving', 'Guardando...')
                     : t('deaZones.approveInspection', 'Guardar Inspección')}
+                </Button>
+              </div>
+            </form>
+          </motion.div>
+        </div>
+      )}
+
+      {/* P132-05: Location completion / public mirror retry modal */}
+      {locationDea && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+          data-testid="dea-location-modal"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-surface border border-default-token rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4"
+          >
+            <h2 className="text-lg font-bold text-primary-token">
+              {'Ubicación geográfica pública'}
+            </h2>
+            <p className="text-xs text-muted-token">
+              {`Completa las coordenadas de "${locationDea.location}" para publicarlo en el buscador público de DEA.`}
+            </p>
+            <form onSubmit={submitLocation} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-bold text-muted-token uppercase">
+                  {'Latitud'}
+                  <input
+                    type="number"
+                    step="any"
+                    value={latInput}
+                    onChange={(e) => setLatInput(e.target.value)}
+                    placeholder="-33.4500"
+                    required
+                    data-testid="dea-location-lat-input"
+                    className="mt-1 w-full px-3 py-2 rounded-xl bg-surface border border-default-token text-primary-token text-sm"
+                  />
+                </label>
+                <label className="block text-xs font-bold text-muted-token uppercase">
+                  {'Longitud'}
+                  <input
+                    type="number"
+                    step="any"
+                    value={lngInput}
+                    onChange={(e) => setLngInput(e.target.value)}
+                    placeholder="-70.6600"
+                    required
+                    data-testid="dea-location-lng-input"
+                    className="mt-1 w-full px-3 py-2 rounded-xl bg-surface border border-default-token text-primary-token text-sm"
+                  />
+                </label>
+              </div>
+              {locationError && (
+                <p className="text-sm text-rose-400" role="alert" data-testid="dea-location-error">
+                  {humanErrorMessage(locationError)}
+                </p>
+              )}
+              <div className="pt-2 flex gap-3">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="flex-1"
+                  onClick={() => {
+                    setLocationDea(null);
+                    setLocationProjectId(null);
+                    setLocationError(null);
+                  }}
+                  disabled={submitting}
+                >
+                  {t('common.cancel', 'Cancelar')}
+                </Button>
+                <Button
+                  type="submit"
+                  className="flex-1 bg-[#4db6ac] hover:bg-[#3a9e95] text-white"
+                  disabled={submitting}
+                  data-testid="dea-location-save-btn"
+                >
+                  {submitting ? 'Guardando…' : 'Guardar y publicar'}
                 </Button>
               </div>
             </form>

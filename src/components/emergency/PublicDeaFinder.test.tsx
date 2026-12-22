@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-describe('PublicDeaFinder (#4 Step 3 — anonymous nearest-AED)', () => {
+describe('PublicDeaFinder (#4 Step 3 — anonymous nearest-AED + P132-05 fail-closed status)', () => {
   it('reads dea_locations and shows the nearest AED + its public status', async () => {
     getDocsMock.mockResolvedValue(
       snap([
@@ -45,7 +45,6 @@ describe('PublicDeaFinder (#4 Step 3 — anonymous nearest-AED)', () => {
     render(<PublicDeaFinder />);
     fireEvent.click(screen.getByTestId('public-dea-find'));
     await waitFor(() => expect(screen.getByTestId('public-nearest-dea-result')).toBeTruthy());
-    // The nearer one wins, and its status comes straight from the public doc.
     expect(screen.getByText('Recepción Principal')).toBeTruthy();
     expect(screen.getByText('Por vencer')).toBeTruthy();
   });
@@ -62,5 +61,30 @@ describe('PublicDeaFinder (#4 Step 3 — anonymous nearest-AED)', () => {
     render(<PublicDeaFinder />);
     fireEvent.click(screen.getByTestId('public-dea-find'));
     await waitFor(() => expect(screen.getByText(/No pudimos cargar el mapa/)).toBeTruthy());
+  });
+
+  it('P132-05: never assumes operational when status is missing (fails closed to critical / Requiere atención)', async () => {
+    getDocsMock.mockResolvedValue(
+      snap([
+        { id: 'no-status', data: { location: 'Acceso Norte', coordinates: { lat: -33.451, lng: -70.661 } } },
+      ]),
+    );
+    render(<PublicDeaFinder />);
+    fireEvent.click(screen.getByTestId('public-dea-find'));
+    await waitFor(() => expect(screen.getByTestId('public-nearest-dea-result')).toBeTruthy());
+    expect(screen.getByText('Requiere atención')).toBeTruthy();
+    expect(screen.queryByText('Operativo')).toBeNull();
+  });
+
+  it('P132-05: displays critical status explicitly as Requiere atención', async () => {
+    getDocsMock.mockResolvedValue(
+      snap([
+        { id: 'crit-1', data: { location: 'Taller Sur', coordinates: { lat: -33.451, lng: -70.661 }, status: 'critical' } },
+      ]),
+    );
+    render(<PublicDeaFinder />);
+    fireEvent.click(screen.getByTestId('public-dea-find'));
+    await waitFor(() => expect(screen.getByTestId('public-nearest-dea-result')).toBeTruthy());
+    expect(screen.getByText('Requiere atención')).toBeTruthy();
   });
 });
