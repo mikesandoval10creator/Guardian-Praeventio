@@ -128,4 +128,82 @@ describe('useAccelerometer — opt-in fall state machine, kernel fallback & NaN 
     expect(onFallDetected).toHaveBeenCalledTimes(1);
     expect(evaluateFallTs(realFall).level).toBe(FALL_LEVEL_CONFIRMED);
   });
+
+  // [P1][VIDA] false-positive guard: the old single-threshold heuristic fired on
+  // ANY reading > 25 m/s². With the state machine on, the non-fall calibration
+  // vectors (pocket bump, machinery vibration, impact-with-recovery) must NOT
+  // reach the consumer's callback — that is the whole point of the fix.
+  const NON_FALL_VECTORS = FALL_CALIBRATION_VECTORS.filter(
+    (v) => v.expectedLevel !== FALL_LEVEL_CONFIRMED,
+  );
+
+  it.each(NON_FALL_VECTORS)(
+    'state machine does NOT fire onFallDetected for the non-fall vector "$name"',
+    async (vector) => {
+      const onFallDetected = vi.fn();
+      let clock = 0;
+
+      const { result } = renderHook(() =>
+        useAccelerometer({
+          threshold: 25,
+          onFallDetected,
+          useFallStateMachine: true,
+          now: () => clock,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.start();
+      });
+
+      for (const sample of vector.samples) {
+        clock = sample.atMs;
+        act(() => {
+          const ev = new Event('devicemotion');
+          Object.defineProperty(ev, 'accelerationIncludingGravity', {
+            value: { x: sample.magnitude, y: 0, z: 0 },
+          });
+          window.dispatchEvent(ev);
+        });
+      }
+
+      expect(onFallDetected).not.toHaveBeenCalled();
+    },
+  );
+
+  it('legacy single-threshold path (opt-in OFF) still fires on a lone spike', async () => {
+    const onFallDetected = vi.fn();
+    let clock = 0;
+
+    const { result } = renderHook(() =>
+      useAccelerometer({
+        threshold: 25,
+        onFallDetected,
+        now: () => clock,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.start();
+    });
+
+    // Same physical shape the state machine rejects: one isolated peak.
+    const pocketBump = FALL_CALIBRATION_VECTORS.find(
+      (v) => v.expectedLevel !== FALL_LEVEL_CONFIRMED,
+    )!;
+    for (const sample of pocketBump.samples) {
+      clock = sample.atMs;
+      act(() => {
+        const ev = new Event('devicemotion');
+        Object.defineProperty(ev, 'accelerationIncludingGravity', {
+          value: { x: sample.magnitude, y: 0, z: 0 },
+        });
+        window.dispatchEvent(ev);
+      });
+    }
+
+    // Documents the behaviour the opt-in replaces: without the state machine a
+    // single peak over the threshold still prompts the worker.
+    expect(onFallDetected).toHaveBeenCalled();
+  });
 });
