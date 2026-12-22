@@ -29,6 +29,7 @@
 // stay compatible with both module systems.
 import transbankSdk from 'transbank-sdk';
 import { withSentryScope } from '../observability/sentryInstrumentation';
+import { decideLockBranch } from '../idempotency/decideLockBranch.js';
 const { Environment, IntegrationApiKeys, IntegrationCommerceCodes, Options, WebpayPlus } =
   transbankSdk;
 type TransbankOptions = InstanceType<typeof Options>;
@@ -371,14 +372,39 @@ export type WebpayReturnOutcome = 'paid' | 'rejected' | 'failed';
 export const WEBPAY_IDEMPOTENCY_STALE_LOCK_MS = 5 * 60 * 1000;
 
 /**
+ * Minimal Firestore transaction surface used by `acquireWebpayIdempotencyLock`
+ * when the passed `DocumentReference` exposes `.firestore.runTransaction`.
+ */
+export interface WebpayLockTransaction {
+  get(
+    ref: WebpayLockDocRef,
+  ): Promise<{ exists: boolean; data(): Record<string, any> | undefined }>;
+  set(
+    ref: WebpayLockDocRef,
+    data: Record<string, any>,
+    options?: { merge?: boolean },
+  ): unknown;
+}
+
+/**
  * Minimal Firestore-document-ref contract used by these helpers. We only
  * lean on the Admin SDK shape (`get`, `set` with `{ merge: true }`,
- * `update`) so tests can pass a `vi.fn()`-backed stub.
+ * `update`, plus optional `firestore.runTransaction` present on every real
+ * Admin SDK `DocumentReference`) so tests can pass a `vi.fn()`-backed stub.
  */
 export interface WebpayLockDocRef {
   get(): Promise<{ exists: boolean; data(): Record<string, any> | undefined }>;
   set(data: Record<string, any>, options?: { merge?: boolean }): Promise<unknown>;
   update(data: Record<string, any>): Promise<unknown>;
+  /**
+   * Present on every real Admin SDK `DocumentReference` (`ref.firestore`).
+   * When available, `acquireWebpayIdempotencyLock` runs inside
+   * `ref.firestore.runTransaction(...)` to prevent the get()+set() TOCTOU race.
+   * Legacy unit-test stubs that omit `firestore` fall back to direct get()+set().
+   */
+  firestore?: {
+    runTransaction<T>(fn: (tx: WebpayLockTransaction) => Promise<T>): Promise<T>;
+  };
 }
 
 export interface AcquireWebpayLockResult {
@@ -395,8 +421,11 @@ export interface AcquireWebpayLockResult {
 }
 
 /**
- * Step 1 of the lock-then-complete dance. Reads the doc, decides whether
- * this caller may proceed, and (if yes) writes `status: 'in_progress'`.
+ * Step 1 of the lock-then-complete dance. Reads the doc, delegates the 4-way
+ * state decision to the shared `decideLockBranch` core, and (if acquired)
+ * writes `status: 'in_progress'` — atomically inside
+ * `ref.firestore.runTransaction(...)` whenever supported (all production
+ * Admin SDK `DocumentReference`s).
  *
  * The states are the same four buckets as in the RTDN handler:
  *   - absent           → write in_progress, acquired=true.
@@ -409,48 +438,69 @@ export interface AcquireWebpayLockResult {
  *   - in_progress stale → steal the lock; acquired=true.
  *
  * We never throw on a normal Firestore-empty path; only a transport-level
- * error from `.get()` / `.set()` would propagate (caller's catch handler
- * preserves the in_progress doc so the staleness window allows retry).
+ * error from `.get()` / `.set()` / `.runTransaction()` would propagate
+ * (caller's catch handler preserves the in_progress doc so the staleness
+ * window allows retry).
  */
 export async function acquireWebpayIdempotencyLock(
   ref: WebpayLockDocRef,
   now: () => number = () => Date.now(),
 ): Promise<AcquireWebpayLockResult> {
-  const snap = await ref.get();
-  if (snap.exists) {
-    const data = snap.data() ?? {};
-    if (data.status === 'done') {
+  const acquire = async (
+    tx: WebpayLockTransaction,
+  ): Promise<AcquireWebpayLockResult> => {
+    const snap = await tx.get(ref);
+    const branch = decideLockBranch({
+      snap,
+      nowMs: now(),
+      staleAfterMs: WEBPAY_IDEMPOTENCY_STALE_LOCK_MS,
+    });
+
+    if (branch.kind === 'duplicate') {
       return {
         acquired: false,
         alreadyDone: true,
-        outcome: data.outcome as WebpayReturnOutcome | undefined,
-        invoiceId: typeof data.invoiceId === 'string' ? data.invoiceId : undefined,
+        outcome: branch.data.outcome as WebpayReturnOutcome | undefined,
+        invoiceId:
+          typeof branch.data.invoiceId === 'string'
+            ? branch.data.invoiceId
+            : undefined,
       };
     }
-    if (data.status === 'in_progress') {
-      const lockedAtMs = typeof data.lockedAtMs === 'number' ? data.lockedAtMs : 0;
-      if (lockedAtMs && now() - lockedAtMs < WEBPAY_IDEMPOTENCY_STALE_LOCK_MS) {
-        return { acquired: false, inFlight: true };
-      }
-      // Stale lock — fall through and steal it.
+
+    if (branch.kind === 'in-flight') {
+      return { acquired: false, inFlight: true };
     }
+
+    // Fresh, or stale lock being stolen. Note the ms timestamp is for the
+    // helper's own staleness math; callers may also pass `lockedAt` as a
+    // server timestamp (Admin SDK FieldValue) for human-readable audit.
+    const lockedAtMs = now();
+    const expiresAt = new Date(lockedAtMs + 7 * 24 * 60 * 60 * 1000); // TTL hint
+    await tx.set(
+      ref,
+      {
+        status: 'in_progress',
+        lockedAtMs,
+        receivedAtMs: lockedAtMs,
+        expiresAt,
+      },
+      { merge: true },
+    );
+    return { acquired: true };
+  };
+
+  // Run atomically inside Firestore's transaction when `ref.firestore` is
+  // available (every real Admin SDK DocumentReference); fall back to direct
+  // get()+set() only for legacy unit-test stubs that omit `firestore`.
+  if (typeof ref.firestore?.runTransaction === 'function') {
+    return ref.firestore.runTransaction((tx) => acquire(tx));
   }
 
-  // Fresh, or stale lock being stolen. Note the ms timestamp is for the
-  // helper's own staleness math; callers may also pass `lockedAt` as a
-  // server timestamp (Admin SDK FieldValue) for human-readable audit.
-  const lockedAtMs = now();
-  const expiresAt = new Date(lockedAtMs + 7 * 24 * 60 * 60 * 1000); // TTL hint
-  await ref.set(
-    {
-      status: 'in_progress',
-      lockedAtMs,
-      receivedAtMs: lockedAtMs,
-      expiresAt,
-    },
-    { merge: true },
-  );
-  return { acquired: true };
+  return acquire({
+    get: (target) => target.get(),
+    set: (target, data, opts) => target.set(data, opts),
+  });
 }
 
 export interface FinalizeWebpayLockArgs {
