@@ -12,9 +12,9 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
-  auditSpy: vi.fn(async () => true),
-  verifyAssertionSpy: vi.fn(async () => ({ verified: true })),
-  persistSignedNodeSpy: vi.fn(async () => ({
+  auditSpy: vi.fn(async (..._args: unknown[]) => true),
+  verifyAssertionSpy: vi.fn(async (..._args: unknown[]) => ({ verified: true })),
+  persistSignedNodeSpy: vi.fn(async (..._args: unknown[]) => ({
     ok: true,
     created: true,
     nodeId: 'signed-node-1',
