@@ -57,6 +57,8 @@ import {
 } from '../../services/drivingSafety/drivingSafetyService';
 import { logger } from '../../utils/logger';
 import { humanErrorMessage } from '../../lib/humanError';
+import { useFirebase } from '../../contexts/FirebaseContext';
+import { isSupervisorRole } from '../../types/roles';
 
 
 export type DriverScoringTab = 'conductores' | 'ranking' | 'rutas';
@@ -224,6 +226,11 @@ export function evaluateDriverRouteRecommendation(
 }
 
 export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
+  // Audit-2026-08-31: creating a critical route and resolving a route alert are
+  // supervisor/admin actions (enforced server-side in drivingSafety.ts). The UI
+  // mirrors that so a worker is not offered a control that would 403.
+  const { userRole, isAdmin } = useFirebase();
+  const canManageRoutes = isAdmin || isSupervisorRole(userRole);
   const [status, setStatus] = useState<DrivingRoutesStatus>('all');
   const routesResp = useDrivingRoutes(projectId, { status });
   const driversResp = useDrivingDrivers(projectId);
@@ -278,15 +285,17 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
                 {opt.label}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => setShowCreateRoute(true)}
-              className="ml-auto flex items-center gap-1 rounded-lg bg-blue-500 px-3 py-1.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-600"
-              data-testid="driving-safety-new-route-button"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              Nueva ruta
-            </button>
+            {canManageRoutes && (
+              <button
+                type="button"
+                onClick={() => setShowCreateRoute(true)}
+                className="ml-auto flex items-center gap-1 rounded-lg bg-blue-500 px-3 py-1.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-blue-600"
+                data-testid="driving-safety-new-route-button"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                Nueva ruta
+              </button>
+            )}
           </div>
 
           {routesResp.loading && (
@@ -400,7 +409,7 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
                         data-testid={`driving-safety-route-flag-${r.id}`}
                       >
                         <ShieldAlert className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />
-                        {r.activeAlert ? 'Gestionar' : 'Reportar'}
+                        {r.activeAlert ? (canManageRoutes ? 'Gestionar' : 'Ver alerta') : 'Reportar'}
                       </button>
                     </div>
                   </li>
@@ -705,6 +714,7 @@ export function DriverScoringTabs({ projectId, tab }: DriverScoringTabsProps) {
             routes.find((r) => r.id === alertRouteId)?.activeAlert !== null &&
             routes.find((r) => r.id === alertRouteId)?.activeAlert !== undefined
           }
+          canResolve={canManageRoutes}
           onClose={() => setAlertRouteId(null)}
           onSuccess={() => {
             setAlertRouteId(null);
@@ -991,6 +1001,8 @@ interface FlagAlertModalProps {
   projectId: string;
   routeId: string;
   hasOpenAlert: boolean;
+  /** Supervisor/admin: only they may clear an alert (server enforces it too). */
+  canResolve: boolean;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -999,6 +1011,7 @@ function FlagAlertModal({
   projectId,
   routeId,
   hasOpenAlert,
+  canResolve,
   onClose,
   onSuccess,
 }: FlagAlertModalProps) {
@@ -1037,7 +1050,7 @@ function FlagAlertModal({
         <header className="flex items-center gap-2">
           <ShieldAlert className="w-5 h-5 text-rose-500" aria-hidden="true" />
           <h2 className="flex-1 text-base font-black text-primary-token">
-            {hasOpenAlert ? 'Gestionar alerta' : 'Reportar alerta de ruta'}
+            {hasOpenAlert ? (canResolve ? 'Gestionar alerta' : 'Alerta activa') : 'Reportar alerta de ruta'}
           </h2>
           <button
             type="button"
@@ -1102,7 +1115,7 @@ function FlagAlertModal({
           >
             Cancelar
           </button>
-          {hasOpenAlert && (
+          {hasOpenAlert && canResolve && (
             <button
               type="button"
               onClick={() => handleSubmit(true)}
