@@ -5,8 +5,8 @@
 // onSnapshot.
 //
 // Audit-2026-12-15 (P1):
-//   - Replaces `forEach(async)` with a serialized promise chain (`for..of` + `await`)
-//     so batches run in deterministic order without unhandled rejections.
+//   - Batches run through a serialized promise chain (`for..of` + `await`) so
+//     they execute in deterministic order without unhandled rejections.
 //   - Moves `seenEventIds` inside `setupSystemEngineTrigger` (per-invocation dedup).
 //   - Acquires a cross-replica atomic claim via `backgroundTriggerClaim`
 //     (`system_event_claims/{eventId}` with `tx.create`) before invoking `onEvent`,
