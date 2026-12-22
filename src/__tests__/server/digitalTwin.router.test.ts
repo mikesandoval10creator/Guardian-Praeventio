@@ -14,7 +14,7 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
-  auditSpy: vi.fn(async () => true),
+  auditSpy: vi.fn(async (..._args: unknown[]) => true),
 }));
 
 vi.mock('firebase-admin', async () => {
