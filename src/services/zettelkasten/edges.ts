@@ -47,6 +47,35 @@ import { bytesToHex } from '@noble/hashes/utils.js';
  *   - documented_by  : nodo registrado por otro (TRAINING → DOCUMENT)
  *   - regulates      : norma aplica sobre otro (NORMATIVE → PROJECT)
  *   - derived_from   : nodo aprendido de otro (LESSON → INCIDENT)
+ *   - instance_of    : nodo es una instancia de otro (DS-594-Art-65 → norma-DS-594)
+ *   - precedes       : nodo precede temporalmente a otro (hydrant-q-flow → hydrant-alert)
+ *   - physical_proximity : nodo está cerca de otro (radio decidido por el productor)
+ *
+ * ── REGLA DE EVOLUCIÓN (ZETTELKASTEN_V2_SPEC §3, reconciliada 2026-12-23) ──
+ * El vocabulario es ABIERTO pero GOBERNADO: un tipo nuevo entra al catálogo
+ * canónico solo cuando cumple las cuatro condiciones, y cada alta debe venir
+ * acompañada de la entrada correspondiente en EDGE_INVERSES y en el test
+ * `every EdgeType has a defined inverse` (`edges.test.ts`):
+ *
+ *   1. EXPRESA UNA RELACIÓN, no un evento. Un hecho («se firmó», «se entregó»,
+ *      «se completó») se modela como un NODO con `causes`/`documented_by`,
+ *      no como un tipo de arista. El tipo de arista responde "cómo se
+ *      relacionan dos nodos", no "qué pasó".
+ *   2. TIENE INVERSO. `EDGE_INVERSES[type]` existe y no es igual al tipo
+ *      (la bidireccionalidad es obligatoria, ver ZETTELKASTEN_V2_SPEC §1.2.1).
+ *   3. TIENE PRODUCTOR Y CONSUMIDOR declarados en el PR de alta (qué módulo
+ *      la emite y quién la lee). Sin consumidor real no es una relación, es
+ *      una etiqueta muerta.
+ *   4. NO DUPLICA UNO EXISTENTE. Si la relación que se quiere expresar ya se
+ *      puede expresar con un tipo del catálogo, se usa ese. Altas por
+ *      sinónimo (`verified_by` cuando ya existe `documented_by`; `mitigates_X`
+ *      cuando ya existe `mitigates`) se rechazan en revisión.
+ *
+ * Los tres tipos `instance_of`, `precedes` y `physical_proximity` están en
+ * ZETTELKASTEN_V2_SPEC §3 desde el 2026-05-02 y faltaban en este array —
+ * esta reconciliación los incorpora (ver AGENTS/ADR si se agrega uno nuevo:
+ * un tipo que sale de la spec NO necesita ADR, un tipo que inventa un
+ * dominio nuevo sí).
  */
 export const EDGE_TYPES = [
   'requires',
@@ -59,6 +88,9 @@ export const EDGE_TYPES = [
   'documented_by',
   'regulates',
   'derived_from',
+  'instance_of',
+  'precedes',
+  'physical_proximity',
 ] as const;
 
 export type EdgeType = (typeof EDGE_TYPES)[number];
@@ -85,6 +117,13 @@ export const EDGE_INVERSES = {
   documented_by: 'documents',
   regulates: 'regulated_by',
   derived_from: 'leads_to',
+  // Los tres que venían de ZETTELKASTEN_V2_SPEC §3 sin estar en este mapa.
+  // Sus inversos usan los nombres que la propia spec declara en §3
+  // ("reciprocidades"): instance_of ↔ has_instance, precedes ↔ succeeds,
+  // physical_proximity ↔ physical_proximity_of.
+  instance_of: 'has_instance',
+  precedes: 'succeeds',
+  physical_proximity: 'physical_proximity_of',
 } as const;
 
 export type InverseEdgeType = (typeof EDGE_INVERSES)[EdgeType];
