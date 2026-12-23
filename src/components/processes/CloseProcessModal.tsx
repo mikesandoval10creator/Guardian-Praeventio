@@ -8,7 +8,7 @@
 // /api/processes/:id/close. Nunca bloquea: si el POST falla, la modal
 // queda abierta con el error y la opción de reintentar.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { X, PartyPopper, ShieldCheck, AlertTriangle } from 'lucide-react';
@@ -19,6 +19,7 @@ import { auth } from '../../services/firebase';
 import { apiAuthHeader } from '../../lib/apiAuth';
 import { humanErrorFromBody } from '../../lib/humanError';
 import { humanErrorMessage } from '../../lib/humanError';
+import { randomId } from '../../utils/randomId';
 
 
 export interface CloseProcessModalProps {
@@ -41,6 +42,15 @@ export function CloseProcessModal({ isOpen, process, onClose, onClosed }: CloseP
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Audit-2026-12-22: one Idempotency-Key per attempt, preserved across retries
+  // after network/HTTP errors and cleared on success, close, or process switch.
+  const attemptKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      attemptKeyRef.current = null;
+    }
+  }, [isOpen, process?.id]);
 
   const auto = useMemo(() => (process ? computeAutoCompliance(process) : 0), [process]);
   const previewXp = useMemo(
@@ -61,10 +71,12 @@ export function CloseProcessModal({ isOpen, process, onClose, onClosed }: CloseP
         setSubmitting(false);
         return;
       }
+      const idempotencyKey = (attemptKeyRef.current ??= randomId());
       const res = await fetch(`/api/processes/${process.id}/close`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
           ...(authHeader ? { 'Authorization': authHeader } : {}),
         },
         body: JSON.stringify({ complianceScore: auto }),
@@ -76,6 +88,7 @@ export function CloseProcessModal({ isOpen, process, onClose, onClosed }: CloseP
         return;
       }
       const j = await res.json();
+      attemptKeyRef.current = null;
       // Celebración positiva — confetti centrado, no bloquea.
       try {
         confetti({
