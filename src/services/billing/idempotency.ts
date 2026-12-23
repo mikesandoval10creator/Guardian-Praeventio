@@ -1,4 +1,5 @@
 import { getFirestore } from 'firebase-admin/firestore';
+import { decideLockBranch } from '../idempotency/decideLockBranch.js';
 // Praeventio Guard — withIdempotency() lock-then-complete helper.
 //
 // Background: two billing endpoints (Google Play RTDN webhook,
@@ -183,28 +184,21 @@ export async function withIdempotency<T>(
   const ref = db.collection(options.collection).doc(options.key);
 
   const acquire = async (tx: MinimalTransaction): Promise<AcquireDecision> => {
-    // Step 1: probe the doc inside the transaction and decide which branch we're in.
+    // Step 1: probe the doc inside the transaction and delegate the 4-way
+    // branch decision to the shared pure `decideLockBranch` core.
     const snap = await tx.get(ref);
-    let mode: 'fresh' | 'stale-steal' = 'fresh';
-    if (snap.exists) {
-      const data = snap.data() ?? {};
-      if (data.status === 'done') {
-        return { kind: 'duplicate', previousResult: data.result };
-      }
-      if (data.status === 'in_progress') {
-        const lockedAtMs = typeof data.lockedAtMs === 'number' ? data.lockedAtMs : 0;
-        const ageMs = now().getTime() - lockedAtMs;
-        if (lockedAtMs > 0 && ageMs < staleAfterMs) {
-          // Another worker is in-flight; caller will respond 200/redirect
-          // and let the staleness window grant a retry if that worker dies.
-          return { kind: 'in-flight' };
-        }
-        // lockedAtMs missing OR ageMs >= staleAfterMs → steal.
-        mode = 'stale-steal';
-      }
-      // Any other status value (defensive: unknown shape) → fall through
-      // to a fresh-style overwrite. Better to retry once than to wedge.
+    const branch = decideLockBranch({
+      snap,
+      nowMs: now().getTime(),
+      staleAfterMs,
+    });
+    if (branch.kind === 'duplicate') {
+      return { kind: 'duplicate', previousResult: branch.data.result };
     }
+    if (branch.kind === 'in-flight') {
+      return { kind: 'in-flight' };
+    }
+    const mode: 'fresh' | 'stale-steal' = branch.kind;
 
     // Step 2: atomically write the in_progress lock within the same transaction.
     // We use `set({merge:true})` so existing audit fields (if a prior crashed

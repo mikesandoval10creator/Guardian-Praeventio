@@ -92,6 +92,7 @@ import {
   WebpayAdapterError,
   webpayAdapter,
   WEBPAY_IDEMPOTENCY_STALE_LOCK_MS,
+  type WebpayLockTransaction,
 } from './webpayAdapter.js';
 
 const ORIGINAL_ENV = { ...process.env };
@@ -593,6 +594,9 @@ interface FakeDocRef {
   get: ReturnType<typeof vi.fn>;
   set: ReturnType<typeof vi.fn>;
   update: ReturnType<typeof vi.fn>;
+  firestore?: {
+    runTransaction<T>(fn: (tx: WebpayLockTransaction) => Promise<T>): Promise<T>;
+  };
 }
 
 function makeFakeRef(initial: Record<string, any> | null): FakeDocRef {
@@ -609,6 +613,33 @@ function makeFakeRef(initial: Record<string, any> | null): FakeDocRef {
       stored = stored ? { ...stored, ...data } : { ...data };
     }),
   };
+}
+
+/**
+ * Transactional fake mirroring a real Admin SDK `DocumentReference` where
+ * `ref.firestore.runTransaction` serializes concurrent callers on the same doc.
+ */
+function makeTransactionalFakeRef(initial: Record<string, any> | null): FakeDocRef {
+  const base = makeFakeRef(initial);
+  let txChain: Promise<unknown> = Promise.resolve();
+  base.firestore = {
+    runTransaction<T>(fn: (tx: WebpayLockTransaction) => Promise<T>): Promise<T> {
+      const tx: WebpayLockTransaction = {
+        get: (target) => target.get(),
+        set: (target, data, opts) => target.set(data, opts),
+      };
+      const run = txChain.then(
+        () => fn(tx),
+        () => fn(tx),
+      );
+      txChain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+  };
+  return base;
 }
 
 describe('acquireWebpayIdempotencyLock', () => {
@@ -704,6 +735,41 @@ describe('acquireWebpayIdempotencyLock', () => {
     const ref = makeFakeRef({ status: 'in_progress' /* no lockedAtMs */ });
     const result = await acquireWebpayIdempotencyLock(ref as any, () => Date.now());
     expect(result.acquired).toBe(true);
+  });
+
+  // Hy3-audit (3c3aa66d-73fe-8148-a762-fdb29b68cdf1): transactional acquire
+  // via `ref.firestore.runTransaction` closes the get()+set() TOCTOU race.
+  it('concurrent Promise.all acquires on an absent doc: only ONE caller wins the lock', async () => {
+    const fixedNow = 1_700_000_000_000;
+    const ref = makeTransactionalFakeRef(null);
+
+    const [a, b] = await Promise.all([
+      acquireWebpayIdempotencyLock(ref as any, () => fixedNow),
+      acquireWebpayIdempotencyLock(ref as any, () => fixedNow),
+    ]);
+
+    expect([a.acquired, b.acquired].sort()).toEqual([false, true]);
+    const loser = a.acquired ? b : a;
+    expect(loser.inFlight).toBe(true);
+    expect(ref.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('concurrent Promise.all stale-steal acquires: only ONE caller steals the lock', async () => {
+    const fixedNow = 1_700_000_000_000;
+    const ref = makeTransactionalFakeRef({
+      status: 'in_progress',
+      lockedAtMs: fixedNow - (WEBPAY_IDEMPOTENCY_STALE_LOCK_MS + 10_000),
+    });
+
+    const [a, b] = await Promise.all([
+      acquireWebpayIdempotencyLock(ref as any, () => fixedNow),
+      acquireWebpayIdempotencyLock(ref as any, () => fixedNow),
+    ]);
+
+    expect([a.acquired, b.acquired].sort()).toEqual([false, true]);
+    const loser = a.acquired ? b : a;
+    expect(loser.inFlight).toBe(true);
+    expect(ref.set).toHaveBeenCalledTimes(1);
   });
 });
 
