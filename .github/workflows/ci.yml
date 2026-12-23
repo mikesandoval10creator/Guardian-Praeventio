@@ -120,6 +120,40 @@ jobs:
       - name: Check both generated reports
         run: npm run lint:readiness-matrix
 
+  repo-gates:
+    name: Repo gates (ratchets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.1'
+
+      # These ratchets are the ones .husky/pre-commit runs on the developer's
+      # machine. `git commit --no-verify` (and any squash-merge from the
+      # GitHub UI, which never runs husky locally) skips them, so a PR could
+      # land violating a convention the repo already declared. Each has a
+      # baseline that may only SHRINK, so a failure here is a real regression
+      # in the gate's dimension, not style.
+      #
+      # The other four ratchets (open-reads, user-facing-errors, pgp-disclosure,
+      # honesty-gate) already run inside `npm run lint` in the lint job.
+      #
+      # `npm run lint:gates` is the single list of these checks (also runnable
+      # locally); each script prints its own PASS/FAIL line, so a failure is
+      # attributable from the log without splitting the job into 8 steps.
+      #
+      # No npm ci: these scripts use only Node builtins and the git/filesystem
+      # tree, so the job stays fast (~5s total) and cannot be broken by a
+      # dependency install issue.
+      - name: Repo gates (ratchets + measured state)
+        run: npm run lint:gates
+
   lint:
     # AUDIT-2026-06 B19 — CLAUDE.md afirmaba que CI corre lint, pero no
     # existía job (y `npm run lint` llevaba tiempo roto: el parser del
