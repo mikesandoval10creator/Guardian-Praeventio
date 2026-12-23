@@ -6,7 +6,7 @@
 // other organic modals (StartProcess/CloseProcess). The endpoint already
 // gates by project membership so this modal stays a thin client.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { X, Users } from 'lucide-react';
@@ -14,6 +14,7 @@ import { auth } from '../../services/firebase';
 import { apiAuthHeader } from '../../lib/apiAuth';
 import { humanErrorFromBody } from '../../lib/humanError';
 import { humanErrorMessage } from '../../lib/humanError';
+import { randomId } from '../../utils/randomId';
 
 
 export interface CreateCrewModalProps {
@@ -29,6 +30,15 @@ export function CreateCrewModal({ isOpen, projectId, onClose, onCreated }: Creat
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Audit-2026-12-22: one Idempotency-Key per attempt, preserved across retries
+  // after network/HTTP errors so POST /api/crews replays instead of duplicating.
+  const attemptKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      attemptKeyRef.current = null;
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -47,10 +57,12 @@ export function CreateCrewModal({ isOpen, projectId, onClose, onCreated }: Creat
         setSubmitting(false);
         return;
       }
+      const idempotencyKey = (attemptKeyRef.current ??= randomId());
       const res = await fetch('/api/crews', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
           ...(authHeader ? { 'Authorization': authHeader } : {}),
         },
         body: JSON.stringify({
@@ -71,6 +83,7 @@ export function CreateCrewModal({ isOpen, projectId, onClose, onCreated }: Creat
         return;
       }
       const j = await res.json();
+      attemptKeyRef.current = null;
       onCreated?.(j.id);
       setName('');
       setDescription('');
