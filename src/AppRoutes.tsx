@@ -7,8 +7,10 @@
 // App.tsx renders <LandingPage> independently (no Firebase) and only mounts
 // this component once `hasEntered || skipLanding` is true.
 
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { lazy, Suspense, useState, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { RootLayout } from "./components/layout/RootLayout";
 import { FirebaseProvider, useFirebase } from "./contexts/FirebaseContext";
 import { LanguageProvider } from "./contexts/LanguageProvider";
@@ -185,6 +187,62 @@ import {
   safeVaultReturnTo,
   shouldRequireCompanyOnboarding,
 } from './routes/healthVaultRoutePolicy';
+
+/**
+ * Android hardware BACK button handler (ticket 43aaa66d-73fe-8172-9b62-c0a7a4e6e57e).
+ *
+ * Mounted inside `<BrowserRouter>` so it has access to the current pathname
+ * and `navigate`. Without a `backButton` listener, Android's default Activity
+ * behavior calls `finish()` and closes the whole app on any back press.
+ *
+ * Policy:
+ *   - At Home (`/`): exit the app (`CapacitorApp.exitApp()`).
+ *   - On any inner route with browser history (`canGoBack === true`): go back
+ *     via `window.history.back()`.
+ *   - On any inner route without history (e.g. cold-start deep link): navigate
+ *     to `/` instead of terminating the app.
+ */
+export function AndroidBackButtonHandler() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const pathnameRef = useRef(location.pathname);
+
+  useEffect(() => {
+    pathnameRef.current = location.pathname;
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+
+    let disposed = false;
+    const listenerPromise = CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      if (pathnameRef.current === '/') {
+        void CapacitorApp.exitApp();
+      } else if (canGoBack) {
+        window.history.back();
+      } else {
+        navigate('/', { replace: true });
+      }
+    });
+
+    void listenerPromise.then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      }
+    }).catch(() => {
+      // Non-fatal: keep app usable if the native plugin fails to attach.
+    });
+
+    return () => {
+      disposed = true;
+      void listenerPromise
+        .then((handle) => handle.remove())
+        .catch(() => undefined);
+    };
+  }, [navigate]);
+
+  return null;
+}
 
 // AppRoutesProps — receives hasEntered/setHasEntered from App so the landing
 // early-return in AppRoutes can still set the flag when the user clicks "Entrar"
@@ -501,6 +559,7 @@ export default function AppRoutes({ hasEntered, setHasEntered, skipLanding }: Ap
       <LanguageProvider>
         <NormativaProvider>
           <BrowserRouter>
+            <AndroidBackButtonHandler />
             <Suspense fallback={null}>
               <DeepLinkHandler />
             </Suspense>
