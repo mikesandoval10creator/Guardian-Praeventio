@@ -20,6 +20,7 @@
 import { Router } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { verifyAuth } from '../middleware/verifyAuth.js';
+import { idempotencyKey } from '../middleware/idempotencyKey.js';
 import { assertProjectMemberFromBody } from '../middleware/assertProjectMemberMiddleware.js';
 import {
   assertProjectMember,
@@ -56,7 +57,9 @@ const VALID_PROCESS_TYPES: ProcessType[] = [
   'demolicion', 'instalacion_electrica', 'pintura', 'topografia', 'transporte', 'otro',
 ];
 
-router.post('/crews', verifyAuth, organicLimiter, assertProjectMemberFromBody(), async (req, res) => {
+// Audit-2026-12-22: opt-in Idempotency-Key replay protects `.add()` creation
+// endpoints against duplicate crews/processes/tasks on flaky mobile retries.
+router.post('/crews', verifyAuth, organicLimiter, idempotencyKey(), assertProjectMemberFromBody(), async (req, res) => {
   const uid = req.user!.uid;
   const { projectId, name, memberUids } = req.body ?? {};
   if (typeof projectId !== 'string' || !projectId) {
@@ -105,6 +108,8 @@ router.post('/crews', verifyAuth, organicLimiter, assertProjectMemberFromBody(),
   }
 });
 
+// Naturally idempotent by construction (`!crew.memberUids.includes(memberUid)`):
+// retrying never duplicates the member; no extra idempotencyKey() cache write needed.
 router.post('/crews/:id/members', verifyAuth, organicLimiter, async (req, res) => {
   const uid = req.user!.uid;
   const crewId = scalarRouteParams(req.params).id;
@@ -131,7 +136,7 @@ router.post('/crews/:id/members', verifyAuth, organicLimiter, async (req, res) =
   }
 });
 
-router.post('/processes', verifyAuth, organicLimiter, assertProjectMemberFromBody(), async (req, res) => {
+router.post('/processes', verifyAuth, organicLimiter, idempotencyKey(), assertProjectMemberFromBody(), async (req, res) => {
   const { crewId, projectId, type, name, description, plannedEndDate } = req.body ?? {};
   if (typeof crewId !== 'string' || !crewId) {
     return res.status(400).json({ error: 'crewId required' });
@@ -188,6 +193,8 @@ router.post('/processes', verifyAuth, organicLimiter, assertProjectMemberFromBod
   }
 });
 
+// Terminal-state guard (`completed`/`aborted` → 409) already prevents duplicate
+// close retries; no extra idempotencyKey() cache write mounted here.
 router.post('/processes/:id/close', verifyAuth, organicLimiter, async (req, res) => {
   const uid = req.user!.uid;
   const processId = scalarRouteParams(req.params).id;
@@ -236,6 +243,8 @@ router.post('/processes/:id/close', verifyAuth, organicLimiter, async (req, res)
   }
 });
 
+// Naturally idempotent via `checkStatusTransition` (`noop: true` when already
+// in target status, 409 when terminal); no extra idempotencyKey() mounted.
 router.post('/processes/:id/status', verifyAuth, organicLimiter, async (req, res) => {
   // Sprint 16 — pause/resume support for ProcessDetailModal.
   // Sprint 17a — uses pure `checkStatusTransition` guard, audits the
@@ -302,7 +311,7 @@ router.post('/processes/:id/status', verifyAuth, organicLimiter, async (req, res
   }
 });
 
-router.post('/processes/:id/tasks', verifyAuth, organicLimiter, async (req, res) => {
+router.post('/processes/:id/tasks', verifyAuth, organicLimiter, idempotencyKey(), async (req, res) => {
   const uid = req.user!.uid;
   const processId = scalarRouteParams(req.params).id;
   const { description, date, assignedUids } = req.body ?? {};
@@ -442,7 +451,7 @@ router.post('/predictive-alerts/ack', verifyAuth, organicLimiter, async (req, re
   }
 });
 
-router.post('/tasks/:id/done', verifyAuth, organicLimiter, async (req, res) => {
+router.post('/tasks/:id/done', verifyAuth, organicLimiter, idempotencyKey(), async (req, res) => {
   const uid = req.user!.uid;
   const taskId = scalarRouteParams(req.params).id;
   try {
