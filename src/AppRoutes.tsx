@@ -215,6 +215,10 @@ export function AndroidBackButtonHandler() {
     if (!Capacitor.isNativePlatform()) return undefined;
 
     let disposed = false;
+    // Una sola fuente de verdad para el handle: el `.then` y el cleanup
+    // competían y llamaban `remove()` DOS veces al desmontar (el test de
+    // cleanup lo detectó: 'expected vi.fn() to be called 1 times, got 2').
+    let handle: { remove: () => unknown } | null = null;
     const listenerPromise = CapacitorApp.addListener('backButton', ({ canGoBack }) => {
       if (pathnameRef.current === '/') {
         void CapacitorApp.exitApp();
@@ -225,19 +229,22 @@ export function AndroidBackButtonHandler() {
       }
     });
 
-    void listenerPromise.then((handle) => {
-      if (disposed) {
-        void handle.remove();
-      }
+    void listenerPromise.then((h) => {
+      handle = h;
+      // Si el desmontaje ocurrió antes de que resolviera, liberar acá (una vez).
+      if (disposed) void h.remove();
     }).catch(() => {
       // Non-fatal: keep app usable if the native plugin fails to attach.
     });
 
     return () => {
       disposed = true;
-      void listenerPromise
-        .then((handle) => handle.remove())
-        .catch(() => undefined);
+      // Solo el `.then` libera si el handle todavía no llegó; si ya llegó,
+      // se libera acá. Una sola llamada por desmontaje.
+      if (handle) {
+        void handle.remove();
+        handle = null;
+      }
     };
   }, [navigate]);
 
