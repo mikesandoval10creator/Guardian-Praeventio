@@ -31,6 +31,14 @@ export type EngineeringControlKind =
   | 'thermal_insulation'    // aislamiento térmico
   | 'spill_containment';    // contención de derrame
 
+/**
+ * Alcance de protección de un control (ticket 439aa66d-73fe-81ac-a307-f28a947a03a0):
+ *   - `'collective'`: protege el entorno/zona/punto de trabajo para cualquiera que
+ *     ingrese (ej. línea de vida, baranda perimetral, ventilación forzada).
+ *   - `'personal'`: el trabajador debe llevarla puesta (ej. arnés, casco, respirador).
+ */
+export type ControlScope = 'collective' | 'personal';
+
 export interface EngineeringControl {
   id: string;
   kind: EngineeringControlKind;
@@ -41,6 +49,13 @@ export interface EngineeringControl {
   location: string;
   /** Estado operativo. */
   status: 'operativo' | 'mantenimiento_pendiente' | 'fuera_servicio';
+  /**
+   * Alcance del control: colectiva (protege el entorno/zona) vs personal
+   * (el trabajador la lleva puesta). Opcional para retrocompatibilidad con
+   * registros previos — cuando falta, el reporte lo contabiliza aparte en
+   * `unknownScopeCount` sin fabricar un default benigno.
+   */
+  scope?: ControlScope;
   /** ISO-8601 del último check. */
   lastCheckedAt?: string;
   /** UID del responsable de mantención. */
@@ -50,6 +65,12 @@ export interface EngineeringControl {
 export interface EngineeringInventoryReport {
   total: number;
   byKind: Record<EngineeringControlKind, number>;
+  /** Cantidad de controles declarados con alcance colectivo (protegen área/entorno). */
+  collectiveCount: number;
+  /** Cantidad de controles declarados con alcance personal (llevados por el trabajador). */
+  personalCount: number;
+  /** Controles sin `scope` declarado (honesto: nunca asumimos un default benigno). */
+  unknownScopeCount: number;
   /** Riesgos cubiertos por al menos 1 control físico operativo. */
   coveredRiskCategories: string[];
   /** Riesgos del proyecto SIN ningún control físico → flag. */
@@ -74,7 +95,16 @@ export function buildEngineeringInventoryReport(
     spill_containment: 0,
   } as Record<EngineeringControlKind, number>;
 
-  for (const c of controls) byKind[c.kind] += 1;
+  let collectiveCount = 0;
+  let personalCount = 0;
+  let unknownScopeCount = 0;
+
+  for (const c of controls) {
+    byKind[c.kind] += 1;
+    if (c.scope === 'collective') collectiveCount += 1;
+    else if (c.scope === 'personal') personalCount += 1;
+    else unknownScopeCount += 1;
+  }
 
   const operative = controls.filter((c) => c.status === 'operativo');
   const coveredRiskCategories = [...new Set(operative.map((c) => c.mitigatesRiskCategory))];
@@ -86,6 +116,9 @@ export function buildEngineeringInventoryReport(
   return {
     total: controls.length,
     byKind,
+    collectiveCount,
+    personalCount,
+    unknownScopeCount,
     coveredRiskCategories,
     uncoveredRiskCategories,
     outOfService,
@@ -102,6 +135,8 @@ export interface RiskHierarchyState {
   riskCategory: string;
   /** Si hay controles de cada nivel aplicados en operación. */
   presentLevels: Set<HierarchyLevel>;
+  /** Alcances de protección presentes en operación (colectiva vs personal). */
+  presentScopes?: Set<ControlScope>;
 }
 
 export interface HierarchyAuditResult {
@@ -109,6 +144,8 @@ export interface HierarchyAuditResult {
   highestLevelApplied: HierarchyLevel | null;
   /** True si el riesgo depende SOLO de EPP/admin (señal mala). */
   onlyLowerTier: boolean;
+  /** True si el riesgo depende SOLO de protección personal (sin protección colectiva). */
+  onlyPersonalProtection: boolean;
   /** Niveles sugeridos a agregar. */
   suggestedAdditions: HierarchyLevel[];
 }
@@ -130,6 +167,14 @@ export function auditRiskHierarchy(state: RiskHierarchyState): HierarchyAuditRes
     !state.presentLevels.has('substitution') &&
     !state.presentLevels.has('engineering');
 
+  // Distingue protección colectiva (entorno/área, ej. línea de vida) vs
+  // personal (llevada por el trabajador, ej. arnés). Solo marca true cuando
+  // hay protección personal sin ninguna protección colectiva.
+  const onlyPersonalProtection =
+    !!state.presentScopes &&
+    state.presentScopes.has('personal') &&
+    !state.presentScopes.has('collective');
+
   const suggestedAdditions: HierarchyLevel[] = [];
   if (!state.presentLevels.has('engineering') && !state.presentLevels.has('substitution')) {
     suggestedAdditions.push('engineering');
@@ -142,6 +187,7 @@ export function auditRiskHierarchy(state: RiskHierarchyState): HierarchyAuditRes
     riskCategory: state.riskCategory,
     highestLevelApplied,
     onlyLowerTier,
+    onlyPersonalProtection,
     suggestedAdditions,
   };
 }
