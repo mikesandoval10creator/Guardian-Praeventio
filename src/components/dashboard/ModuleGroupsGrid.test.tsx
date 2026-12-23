@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { ModuleGroupsGrid } from './ModuleGroupsGrid';
 import { moduleGroups } from './moduleGroups';
-import { hubsData } from '../../pages/ModuleHub';
+import { hubsData, ModuleHub } from '../../pages/ModuleHub';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_k: string, d?: string) => d ?? _k }) }));
+vi.mock('../../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: null }) }));
+vi.mock('../../hooks/useRiskEngine', () => ({ useRiskEngine: () => ({ nodes: [] }) }));
+vi.mock('../../services/geminiService', () => ({ generateModuleRecommendations: vi.fn() }));
 
 function LocationDisplay() {
   const l = useLocation();
@@ -40,14 +43,28 @@ describe('ModuleGroupsGrid (carrusel → página dedicada, glove-friendly)', () 
   // other 9 would slip through. Add a parametrized assertion of catalog
   // exhaustivity so a missing hubsData[id] for any group fails the test.
   //
-  // it.fails because 4 groups (knowledge/ai-coach/innovation/administration)
-  // are currently missing from hubsData — see ticket
-  // 3c4aa66d-73fe-8193-... (Navegación rota a 4 hubs) which tracks the
-  // server/UI fix. When that lands, switch it.fails → it again.
-  it.fails('every moduleGroup has a corresponding hub in hubsData (exhaustividad del catálogo)', () => {
+  // Resolved by ticket 3c4aa66d-73fe-817d-a452-f82c0cf80563: all 4 missing
+  // hubs (knowledge/ai-coach/innovation/administration) now live in hubsData,
+  // so this assertion is active (`it`, no longer `it.fails`).
+  it('every moduleGroup has a corresponding hub in hubsData (exhaustividad del catálogo)', () => {
     expect(moduleGroups.length).toBeGreaterThan(1);
     const missing = moduleGroups.filter((g) => !hubsData[g.id]);
     expect(missing).toEqual([]);
+  });
+  it('el hub knowledge incluye /zettelkasten (puerta al Zettelkasten)', () => {
+    expect(hubsData['knowledge'].items.some((i: any) => i.path === '/zettelkasten')).toBe(true);
+  });
+  it('renderiza ModuleHub para id="knowledge" sin mostrar modulehub-notfound', () => {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/hub/knowledge']}>
+        <Routes>
+          <Route path="/hub/:id" element={<ModuleHub />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(screen.queryByTestId('modulehub-notfound')).toBeNull();
+    expect(screen.getByText('Zettelkasten')).toBeTruthy();
+    unmount();
   });
   it('al tocar CADA grupo se navega a /hub/:id (parametrized, not only first)', () => {
     expect(moduleGroups.length).toBeGreaterThan(0);
