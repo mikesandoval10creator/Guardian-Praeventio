@@ -121,6 +121,61 @@ describe('POST /:id/invite', () => {
     const res = await request(buildApp()).post('/api/projects/p1/invite').set(as('creator1')).send({ invitedEmail: 'dup@x.cl', invitedRole: 'operario' });
     expect(res.status).toBe(409);
   });
+
+  // Audit-2026-12-22: idempotencyKey() wiring on POST /:id/invite.
+  it('without Idempotency-Key header passes through without writing idempotency cache', async () => {
+    const res = await request(buildApp())
+      .post('/api/projects/p1/invite')
+      .set(as('creator1'))
+      .send({ invitedEmail: 'sin-key@x.cl', invitedRole: 'operario' });
+    expect(res.status).toBe(200);
+    const cacheKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('system_idempotency_cache/'));
+    expect(cacheKeys).toHaveLength(0);
+  });
+
+  it('with same Idempotency-Key replays cached 200 invitation and creates exactly ONE doc', async () => {
+    const app = buildApp();
+    const payload = { invitedEmail: 'idem@x.cl', invitedRole: 'supervisor' };
+
+    const r1 = await request(app)
+      .post('/api/projects/p1/invite')
+      .set(as('creator1'))
+      .set('Idempotency-Key', 'invite-key-1')
+      .send(payload);
+    expect(r1.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/projects/p1/invite')
+      .set(as('creator1'))
+      .set('Idempotency-Key', 'invite-key-1')
+      .send(payload);
+    expect(r2.status).toBe(200);
+    expect(r2.headers['idempotent-replayed']).toBe('true');
+    expect(r2.body).toEqual(r1.body);
+
+    const inviteKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('invitations/'));
+    expect(inviteKeys).toHaveLength(1);
+  });
+
+  it('with same Idempotency-Key and different body returns 422', async () => {
+    const app = buildApp();
+    const r1 = await request(app)
+      .post('/api/projects/p1/invite')
+      .set(as('creator1'))
+      .set('Idempotency-Key', 'invite-key-mismatch')
+      .send({ invitedEmail: 'uno@x.cl', invitedRole: 'operario' });
+    expect(r1.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/projects/p1/invite')
+      .set(as('creator1'))
+      .set('Idempotency-Key', 'invite-key-mismatch')
+      .send({ invitedEmail: 'dos@x.cl', invitedRole: 'operario' });
+    expect(r2.status).toBe(422);
+    expect(r2.body.error).toBe('idempotency_key_reused_with_different_params');
+  });
 });
 
 describe('GET /:id/members', () => {

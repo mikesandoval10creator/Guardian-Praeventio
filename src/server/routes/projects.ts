@@ -5,8 +5,8 @@
 // `/api/projects/:id/...` and the other under `/api/invitations/...`.
 //
 // Mount strategy (in server.ts):
-//   • app.use('/api/projects', projectsRouter)           â† 4 routes
-//   • app.use('/api/invitations', invitationsRouter)     â† 2 routes
+//   • app.use('/api/projects', projectsRouter)           ← 4 routes
+//   • app.use('/api/invitations', invitationsRouter)     ← 2 routes
 //
 // Final paths preserved verbatim — DO NOT change:
 //   • POST   /api/projects/:id/invite
@@ -33,6 +33,7 @@ import crypto from 'crypto';
 import { Resend } from 'resend';
 
 import { verifyAuth } from '../middleware/verifyAuth.js';
+import { idempotencyKey } from '../middleware/idempotencyKey.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
 // Sprint 22 Bucket Y — centralized email service. We keep the legacy
 // `resend` instance below for backwards compatibility with any inline
@@ -470,7 +471,9 @@ projectsRouter.post('/', verifyAuth, async (req, res) => {
 });
 
 // POST /api/projects/:id/invite  — project creator sends an invitation
-projectsRouter.post('/:id/invite', verifyAuth, async (req, res) => {
+// Audit-2026-12-22: idempotencyKey() prevents duplicate invitations/tokens/emails
+// when a client retries after a lost response.
+projectsRouter.post('/:id/invite', verifyAuth, idempotencyKey(), async (req, res) => {
   const projectId = scalarRouteParams(req.params).id;
   const callerUid = req.user!.uid;
   const { invitedEmail, invitedRole } = req.body;
@@ -1071,10 +1074,10 @@ projectsRouter.delete('/:id/invite', verifyAuth, async (req, res) => {
 
 export default projectsRouter;
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─────────────────────────────────────────────────────────────────────────────
 // Invitations router — separate mount because URLs live under
 // /api/invitations/... NOT /api/projects/...
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─────────────────────────────────────────────────────────────────────────────
 export const invitationsRouter = Router();
 
 // GET /api/invitations/info/:token  — public, returns safe invite preview (no auth required)
