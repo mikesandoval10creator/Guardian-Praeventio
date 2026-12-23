@@ -148,9 +148,13 @@ jobs:
       # locally); each script prints its own PASS/FAIL line, so a failure is
       # attributable from the log without splitting the job into 8 steps.
       #
-      # No npm ci: these scripts use only Node builtins and the git/filesystem
-      # tree, so the job stays fast (~5s total) and cannot be broken by a
-      # dependency install issue.
+      # npm ci IS required: check-convention-guard.cjs parses route files with
+      # the TypeScript compiler API (`require("typescript")`), so it needs
+      # node_modules. The other 7 use only Node builtins. `--ignore-scripts`
+      # matches the lint job (no postinstall side effects).
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
       - name: Repo gates (ratchets + measured state)
         run: npm run lint:gates
 
