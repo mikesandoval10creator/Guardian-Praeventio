@@ -355,7 +355,9 @@ router.post('/processes/:id/tasks', verifyAuth, organicLimiter, idempotencyKey()
  * by the crew, and awards 30 XP (XP_AMOUNTS.evadir_riesgo_predictivo)
  * to the crew. Always positive — alerts NEVER deduct XP.
  */
-router.post('/predictive-alerts/ack', verifyAuth, organicLimiter, async (req, res) => {
+// Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() prevents
+// duplicate XP awards and duplicate `predictive_alert_acks` rows on retry.
+router.post('/predictive-alerts/ack', verifyAuth, organicLimiter, idempotencyKey(), async (req, res) => {
   const uid = req.user!.uid;
   const { projectId, crewId, generatorId } = req.body ?? {};
   if (typeof projectId !== 'string' || !projectId) {

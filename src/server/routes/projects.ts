@@ -340,7 +340,9 @@ const projectsRouter = Router();
 // the invite seat gate below. The client keeps its post-create seeding
 // (seedGlobalData / Zettelkasten nodes) — those are member-gated subcollection
 // writes, out of scope here.
-projectsRouter.post('/', verifyAuth, async (req, res) => {
+// Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() prevents
+// duplicate project creation when a client retries after a lost response.
+projectsRouter.post('/', verifyAuth, idempotencyKey(), async (req, res) => {
   const callerUid = req.user!.uid;
   const body = req.body ?? {};
 

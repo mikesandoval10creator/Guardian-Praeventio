@@ -457,4 +457,44 @@ describe('Idempotency-Key wiring on organic mutating routes', () => {
     expect(d2.status).toBe(200);
     expect(d2.headers['idempotent-replayed']).toBe('true');
   });
+
+  // Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() wiring on POST /predictive-alerts/ack.
+  it('POST /predictive-alerts/ack without Idempotency-Key passes through without writing idempotency cache', async () => {
+    H.db!._seed('crews/c-ack-no-key', { xp: 0, projectId: 'p1' });
+    const res = await request(buildApp())
+      .post('/api/predictive-alerts/ack')
+      .set(idemUid)
+      .send({ projectId: 'p1', crewId: 'c-ack-no-key', generatorId: 'gen-no-key' });
+    expect(res.status).toBe(200);
+    expect(res.body.xpAwarded).toBe(30);
+    const cacheKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('system_idempotency_cache/'));
+    expect(cacheKeys).toHaveLength(0);
+  });
+
+  it('POST /predictive-alerts/ack with same Idempotency-Key replays cached 200, awards XP once, and writes ONE ack doc', async () => {
+    H.db!._seed('crews/c-ack-idem', { xp: 0, projectId: 'p1' });
+    const app = buildApp();
+    const payload = { projectId: 'p1', crewId: 'c-ack-idem', generatorId: 'gen-idem' };
+
+    const r1 = await request(app)
+      .post('/api/predictive-alerts/ack')
+      .set(idemUid)
+      .set('Idempotency-Key', 'ack-key-1')
+      .send(payload);
+    expect(r1.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/predictive-alerts/ack')
+      .set(idemUid)
+      .set('Idempotency-Key', 'ack-key-1')
+      .send(payload);
+    expect(r2.status).toBe(200);
+    expect(r2.headers['idempotent-replayed']).toBe('true');
+    expect(r2.body).toEqual(r1.body);
+
+    expect((H.db!._dump()['crews/c-ack-idem'] as { xp: number }).xp).toBe(30);
+    const ackKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('predictive_alert_acks/'));
+    expect(ackKeys).toHaveLength(1);
+  });
 });

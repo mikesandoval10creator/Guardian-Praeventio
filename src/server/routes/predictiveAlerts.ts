@@ -20,6 +20,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { verifyAuth } from '../middleware/verifyAuth.js';
+import { idempotencyKey } from '../middleware/idempotencyKey.js';
 import { validate } from '../middleware/validate.js';
 import { logger } from '../../utils/logger.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
@@ -192,9 +193,12 @@ const issueRecommendationSchema = z.object({
     .optional(),
 });
 
+// Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() prevents
+// duplicate crew notifications when a supervisor retries after a lost response.
 router.post(
   '/:projectId/predictive-alerts/issue-recommendation',
   verifyAuth,
+  idempotencyKey(),
   validate(issueRecommendationSchema),
   async (req, res) => {
     const callerUid = req.user!.uid;

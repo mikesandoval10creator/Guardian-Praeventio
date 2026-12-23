@@ -363,6 +363,42 @@ describe('POST / (create project)', () => {
     expect(doc.tenantId).toBe('u1');
     expect(doc.members).toEqual(['u1']);
   });
+
+  // Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() wiring on POST /.
+  it('without Idempotency-Key header passes through without writing idempotency cache', async () => {
+    const res = await request(buildApp())
+      .post('/api/projects')
+      .set(as('u1'))
+      .send(validBody);
+    expect(res.status).toBe(200);
+    const cacheKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('system_idempotency_cache/'));
+    expect(cacheKeys).toHaveLength(0);
+  });
+
+  it('with same Idempotency-Key replays cached 200 and creates exactly ONE project', async () => {
+    const app = buildApp();
+    const r1 = await request(app)
+      .post('/api/projects')
+      .set(as('u1'))
+      .set('Idempotency-Key', 'proj-create-key-1')
+      .send(validBody);
+    expect(r1.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/projects')
+      .set(as('u1'))
+      .set('Idempotency-Key', 'proj-create-key-1')
+      .send(validBody);
+    expect(r2.status).toBe(200);
+    expect(r2.headers['idempotent-replayed']).toBe('true');
+    expect(r2.body).toEqual(r1.body);
+
+    const createdProjects = [...H.db!._store.keys()].filter(
+      (k) => k.startsWith('projects/') && k !== 'projects/p1',
+    );
+    expect(createdProjects).toHaveLength(1);
+  });
 });
 
 // POST /:id/workers/:workerId/archive — Bloque E1. A worker record is legally
