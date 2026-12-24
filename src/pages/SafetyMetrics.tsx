@@ -11,6 +11,7 @@
 // action ("Captura las horas-hombre del período para calcular TRIR/LTIFR").
 
 import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Activity, Clock, AlertCircle, Users, Target, TrendingDown } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { SafetyMetricsDashboard } from '../components/safetyMetrics/SafetyMetricsDashboard';
@@ -40,6 +41,7 @@ function currentPeriod(): string {
 }
 
 export function SafetyMetrics() {
+  const { t } = useTranslation();
   const { selectedProject } = useProject();
   const projectId = selectedProject?.id ?? null;
 
@@ -63,9 +65,22 @@ export function SafetyMetrics() {
   const [wfSaving, setWfSaving] = useState(false);
   const [wfError, setWfError] = useState<string | null>(null);
 
+  // Conformidad P168-01: narrow the report payload locally to read `degraded`,
+  // `degradedReads`, and nullable `exposure` without modifying useSafetyMetrics.ts.
+  const reportMeta = data as
+    | (typeof data & {
+        degraded?: boolean;
+        degradedReads?: string[];
+        exposure: { totalHoursWorked: number } | null;
+      })
+    | null;
+  const isDegraded = reportMeta?.degraded === true;
+  const degradedReads = reportMeta?.degradedReads ?? [];
+  const exposureHours = reportMeta?.exposure?.totalHoursWorked ?? null;
+
   const hasExposure = useMemo(
-    () => (data?.exposure.totalHoursWorked ?? 0) > 0,
-    [data],
+    () => exposureHours !== null && exposureHours > 0,
+    [exposureHours],
   );
 
   // ── Multi-period trend (12-month rolling TRIR/LTIFR/DART/SIFR) ──────────
@@ -74,6 +89,11 @@ export function SafetyMetrics() {
     loading: trendLoading,
     error: trendError,
   } = useSafetyMetricsTrend(projectId, period, 12);
+
+  const trendMeta = trend as
+    | (typeof trend & { degraded?: boolean; degradedReads?: string[] })
+    | null;
+  const isTrendDegraded = trendMeta?.degraded === true;
 
   // Only plot months with REAL captured man-hours — a 0-rate from an
   // uncaptured month is "no data", not a genuine zero-incident rate.
@@ -243,7 +263,7 @@ export function SafetyMetrics() {
           <Clock className="h-4 w-4 text-teal-500" />
           Horas-hombre del período
         </h2>
-        {!hasExposure && (
+        {!hasExposure && !isDegraded && (
           <p
             data-testid="safety-metrics-exposure-cta"
             className="mt-1 text-sm text-amber-700 dark:text-amber-400"
@@ -255,7 +275,7 @@ export function SafetyMetrics() {
           <p className="mt-1 text-sm text-muted-token">
             Horas registradas:{' '}
             <span className="font-semibold tabular-nums">
-              {(data?.exposure.totalHoursWorked ?? 0).toLocaleString('es-CL')}
+              {(exposureHours ?? 0).toLocaleString('es-CL')}
             </span>{' '}
             — puedes actualizarlas.
           </p>
@@ -312,15 +332,38 @@ export function SafetyMetrics() {
         </div>
       )}
 
-      {data && !loading && hasExposure && (
+      {data && !loading && isDegraded && (
+        <div
+          data-testid="safety-metrics-degraded"
+          role="alert"
+          className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+        >
+          {t(
+            'safetyMetrics.degraded',
+            'Lectura parcial: algunas fuentes de datos no respondieron. Las métricas del período no se presentan como completas ni como cero.',
+          )}
+          {exposureHours === null && (
+            <span className="mt-1 block">
+              No se pudieron leer las horas-hombre del período (TRIR/LTIFR no calculable).
+            </span>
+          )}
+          {degradedReads.length > 0 && (
+            <span className="mt-1 block text-xs opacity-80">
+              Fuentes afectadas: {degradedReads.join(', ')}
+            </span>
+          )}
+        </div>
+      )}
+
+      {data && !loading && !isDegraded && hasExposure && reportMeta?.exposure && (
         <SafetyMetricsDashboard
           counts={data.counts}
-          exposure={data.exposure}
+          exposure={reportMeta.exposure}
           periodLabel={period}
         />
       )}
 
-      {data && !loading && !hasExposure && (
+      {data && !loading && !isDegraded && !hasExposure && (
         <div
           data-testid="safety-metrics-no-exposure"
           className="rounded-xl border border-dashed border-zinc-300 p-6 text-center text-sm text-muted-token dark:border-zinc-600"
@@ -362,7 +405,20 @@ export function SafetyMetrics() {
           </div>
         )}
 
-        {!trendLoading && !trendError && trendPoints.length >= 2 && (
+        {!trendLoading && !trendError && isTrendDegraded && (
+          <div
+            data-testid="safety-trend-degraded"
+            role="alert"
+            className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400"
+          >
+            {t(
+              'safetyMetrics.degraded',
+              'Lectura parcial: algunas fuentes de datos no respondieron. Las métricas del período no se presentan como completas ni como cero.',
+            )}
+          </div>
+        )}
+
+        {!trendLoading && !trendError && !isTrendDegraded && trendPoints.length >= 2 && (
           <SafetyTrendChartLazy
             data={trendPoints}
             metricsShown={{ trir: true, ltifr: true }}
@@ -373,7 +429,7 @@ export function SafetyMetrics() {
           />
         )}
 
-        {!trendLoading && !trendError && trendPoints.length < 2 && (
+        {!trendLoading && !trendError && !isTrendDegraded && trendPoints.length < 2 && (
           <div
             data-testid="safety-trend-empty"
             className="rounded-xl border border-dashed border-zinc-300 p-6 text-center text-sm text-muted-token dark:border-zinc-600"
