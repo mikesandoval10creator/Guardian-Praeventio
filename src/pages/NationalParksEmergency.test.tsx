@@ -202,4 +202,35 @@ describe('<NationalParksEmergency /> — P146-02 projectId forecast, error visib
     expect(todayCard.textContent).toMatch(/Sin dato/i);
     expect(todayCard.textContent).not.toMatch(/Normal/i);
   });
+
+  it('sin proyecto activo sigue funcionando: pide el pronóstico con las coordenadas del parque', async () => {
+    // P146-02 (Daniel, 2026-12-24): un parque es un LUGAR, no un proyecto.
+    // Un usuario con sesión y sin proyecto debe seguir viendo el pronóstico.
+    mocks.selectedProject = null;
+    vi.mocked(apiAuthHeader).mockResolvedValue('Bearer tok-test');
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        forecast: [
+          { date: '2026-12-25', tempMinC: 4, tempMaxC: 14, windKmh: 22, precipMm: 0, condition: 'sunny' },
+          { date: '2026-12-26', tempMinC: 3, tempMaxC: 12, windKmh: 30, precipMm: 1, condition: 'cloudy' },
+        ],
+      }),
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<NationalParksEmergency />);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/environment/forecast?days=3&lat=-51&lng=-73',
+        expect.objectContaining({ headers: { Authorization: 'Bearer tok-test' } }),
+      );
+    });
+    expect(screen.queryByTestId('national-parks-forecast-error')).toBeNull();
+    await waitFor(() => {
+      expect(screen.getByTestId('forecast-source-badge').textContent).toMatch(/OpenWeather/i);
+    });
+  });
 });

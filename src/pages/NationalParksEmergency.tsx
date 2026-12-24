@@ -51,7 +51,7 @@ export function NationalParksEmergency() {
   const [weatherData, setWeatherData] = useState<any>(null);
   const [forecastDays, setForecastDays] = useState<ForecastDay[]>([]);
   const [forecastSource, setForecastSource] = useState<'openweather' | 'climatology'>('climatology');
-  const [forecastError, setForecastError] = useState<string | null>(null);
+  const [forecastNotice, setForecastError] = useState<string | null>(null);
 
   // Coords default — Torres del Paine (fallback cuando el proyecto no tiene coordenadas).
   const PARK_LAT = -51.0;
@@ -81,14 +81,17 @@ export function NationalParksEmergency() {
         let backendForecast: ForecastDay[] = [];
         let backendNotice: string | null = null;
 
-        if (!projectId) {
-          backendNotice =
-            'No hay un proyecto activo seleccionado: no se pudo consultar el pronóstico en tiempo real y se muestra climatología de referencia.';
-        } else if (authHeader) {
+        if (authHeader) {
           try {
-            // P146-02: `/api/environment/forecast` requires `projectId` (misc.ts:108-110).
+            // P146-02 (Daniel, 2026-12-24): the park page must work for ANY
+            // signed-in user, with or without a project. A park is a place, not
+            // a project: without a projectId we send the validated park
+            // coordinates instead of failing (misc.ts accepts both paths).
+            const scope = projectId
+              ? `projectId=${encodeURIComponent(projectId)}`
+              : `lat=${encodeURIComponent(String(targetLat))}&lng=${encodeURIComponent(String(targetLng))}`;
             const res = await fetch(
-              `/api/environment/forecast?days=3&projectId=${encodeURIComponent(projectId)}`,
+              `/api/environment/forecast?days=3&${scope}`,
               {
                 headers: { Authorization: authHeader },
               },
@@ -292,14 +295,14 @@ export function NationalParksEmergency() {
         </span>
       </div>
 
-      {forecastError && (
+      {forecastNotice && (
         <div
           role="alert"
           data-testid="national-parks-forecast-error"
           className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3 text-amber-700 dark:text-amber-300"
         >
           <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="text-xs sm:text-sm font-medium leading-relaxed">{forecastError}</p>
+          <p className="text-xs sm:text-sm font-medium leading-relaxed">{forecastNotice}</p>
         </div>
       )}
 
