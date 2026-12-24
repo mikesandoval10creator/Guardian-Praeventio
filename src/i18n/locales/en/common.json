@@ -5760,5 +5760,8 @@
       "adopted": "Applied",
       "adoptError": "Could not record adoption. Please retry."
     }
+  },
+  "safetyMetrics": {
+    "degraded": "Partial read: some data sources did not respond. This period's metrics are not presented as complete or as zero."
   }
 }

@@ -26,10 +26,11 @@
 //     Persisted to `exposure_hours/{projectId}_{period}`; audit-log awaited.
 //
 //   GET  /:projectId/safety-metrics/report?period=YYYY-MM
-//     200:  { counts, exposure, report }
+//     200:  { counts, exposure, report, degraded, degradedReads }
 //     Reads the project's REAL incidents for the period, classifies them into
 //     IncidentCounts (honest — no fabricated fields), reads the captured
-//     exposure_hours (0 if not captured yet), and returns the full report.
+//     exposure_hours (0 if never captured, null if read failed), and returns
+//     the full report with explicit degradation flags on any failed read.
 //
 // The first three endpoints are pure compute — no Firestore writes.
 // Determinístico, sin LLM.
@@ -252,8 +253,13 @@ const exposureCaptureSchema = z.object({
   totalHoursWorked: z.number().nonnegative().max(1e12),
 });
 
+type ReadFailure = { label: string };
+
 /** Resolve tenantId from the project doc (incidents may be nested under it). */
-async function resolveTenantId(projectId: string): Promise<string | null> {
+async function resolveTenantId(
+  projectId: string,
+  failures?: ReadFailure[],
+): Promise<string | null> {
   try {
     const snap = await getFirestore().collection('projects').doc(projectId).get();
     const data = snap.exists ? snap.data() : null;
@@ -261,6 +267,7 @@ async function resolveTenantId(projectId: string): Promise<string | null> {
       return data.tenantId;
     }
   } catch (err) {
+    failures?.push({ label: 'tenant_lookup' });
     logger.warn?.('safetyMetrics.tenant_lookup_failed', err);
   }
   return null;
@@ -370,10 +377,15 @@ function periodOf(rec: Record<string, unknown>): string | null {
   return iso.slice(0, 7); // 'YYYY-MM'
 }
 
-/** Read incidents for the project from BOTH the top-level + nested paths. */
+/**
+ * Read incidents for the project from BOTH the top-level + nested paths.
+ * Conformidad P168-01: records any failed read in `failures` instead of
+ * silently collapsing a Firestore error into an indistinguishable empty array.
+ */
 async function readProjectIncidents(
   projectId: string,
   tenantId: string | null,
+  failures: ReadFailure[],
 ): Promise<Array<Record<string, unknown>>> {
   const db = getFirestore();
   const safeRead = async (
@@ -383,6 +395,7 @@ async function readProjectIncidents(
     try {
       return await fn();
     } catch (err) {
+      failures.push({ label });
       logger.warn?.(`safetyMetrics.report.${label}.read_failed`, err);
       return [];
     }
@@ -415,8 +428,13 @@ async function readProjectIncidents(
   return [...byId.values()];
 }
 
-/** Read the captured man-hours for a single period (0 if never captured). */
-async function readExposureHours(projectId: string, period: string): Promise<number> {
+/**
+ * Read the captured man-hours for a single period:
+ *   - number >= 0 when captured (or 0 when the document does not exist yet)
+ *   - null when Firestore read fails (Conformidad P168-01: never collapse a
+ *     storage/network error into 0).
+ */
+async function readExposureHours(projectId: string, period: string): Promise<number | null> {
   try {
     const exSnap = await getFirestore()
       .collection('exposure_hours')
@@ -428,10 +446,11 @@ async function readExposureHours(projectId: string, period: string): Promise<num
         return raw;
       }
     }
+    return 0;
   } catch (err) {
     logger.warn?.('safetyMetrics.exposure_read_failed', err);
+    return null;
   }
-  return 0;
 }
 
 router.get(
@@ -445,20 +464,32 @@ router.get(
     if (!(await guard(callerUid, projectId, res))) return undefined;
 
     try {
-      const tenantId = await resolveTenantId(projectId);
+      const failures: ReadFailure[] = [];
+      const tenantId = await resolveTenantId(projectId, failures);
 
       // 1. Real incidents of the period → IncidentCounts (honest classify).
-      const allIncidents = await readProjectIncidents(projectId, tenantId);
+      const allIncidents = await readProjectIncidents(projectId, tenantId, failures);
       const inPeriod = allIncidents.filter((rec) => periodOf(rec) === period);
       const counts: IncidentCounts = classifyIncidents(inPeriod as RawIncidentDoc[]);
 
-      // 2. Captured exposure_hours (0 if never captured — honest empty-state).
-      const exposure: ExposureInput = {
-        totalHoursWorked: await readExposureHours(projectId, period),
-      };
+      // 2. Captured exposure_hours (0 if never captured; null if read failed).
+      const exposureHours = await readExposureHours(projectId, period);
+      if (exposureHours === null) {
+        failures.push({ label: 'exposure_hours' });
+      }
+      const exposure: ExposureInput | null =
+        exposureHours === null ? null : { totalHoursWorked: exposureHours };
 
-      const report = buildSafetyMetricsReport(counts, exposure, period);
-      return res.json({ counts, exposure, report });
+      const report =
+        exposure === null ? null : buildSafetyMetricsReport(counts, exposure, period);
+      const degraded = failures.length > 0;
+      return res.json({
+        counts,
+        exposure,
+        report,
+        degraded,
+        degradedReads: failures.map((f) => f.label),
+      });
     } catch (err) {
       logger.error?.('safetyMetrics.report.error', err);
       captureRouteError(err, 'safetyMetrics.report');
@@ -472,7 +503,7 @@ router.get(
 // ────────────────────────────────────────────────────────────────────────
 //
 //   GET /:projectId/safety-metrics/trend?period=YYYY-MM&months=N
-//     200: { points: SafetyTrendPoint[], periods: string[] }
+//     200: { points: SafetyTrendPoint[], periods: string[], degraded: boolean, degradedReads: string[] }
 //
 // Builds the rolling window of the last N months ending at `period`. Each point
 // reuses the SAME honest pipeline as the single-period report: real incidents
@@ -526,11 +557,12 @@ router.get(
     if (!(await guard(callerUid, projectId, res))) return undefined;
 
     try {
+      const failures: ReadFailure[] = [];
       const periods = rollingPeriods(period, months ?? DEFAULT_TREND_MONTHS);
-      const tenantId = await resolveTenantId(projectId);
+      const tenantId = await resolveTenantId(projectId, failures);
 
       // Read ALL project incidents once, then bucket by period (avoids N reads).
-      const allIncidents = await readProjectIncidents(projectId, tenantId);
+      const allIncidents = await readProjectIncidents(projectId, tenantId, failures);
       const byPeriod = new Map<string, Array<Record<string, unknown>>>();
       for (const rec of allIncidents) {
         const p = periodOf(rec);
@@ -545,6 +577,17 @@ router.get(
           const docs = (byPeriod.get(p) ?? []) as RawIncidentDoc[];
           const counts = classifyIncidents(docs);
           const totalHoursWorked = await readExposureHours(projectId, p);
+          if (totalHoursWorked === null) {
+            failures.push({ label: `exposure_hours:${p}` });
+            return {
+              period: p,
+              trir: 0,
+              ltifr: 0,
+              dart: 0,
+              sifr: 0,
+              hasExposure: false,
+            };
+          }
           const exposure: ExposureInput = { totalHoursWorked };
           const report = buildSafetyMetricsReport(counts, exposure, p);
           return {
@@ -558,7 +601,13 @@ router.get(
         }),
       );
 
-      return res.json({ points, periods });
+      const degraded = failures.length > 0;
+      return res.json({
+        points,
+        periods,
+        degraded,
+        degradedReads: failures.map((f) => f.label),
+      });
     } catch (err) {
       logger.error?.('safetyMetrics.trend.error', err);
       captureRouteError(err, 'safetyMetrics.trend');
