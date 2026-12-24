@@ -5760,5 +5760,8 @@
       "adopted": "Aplicada",
       "adoptError": "No se pudo registrar la adopción. Reintenta."
     }
+  },
+  "safetyMetrics": {
+    "degraded": "Lectura parcial: algunas fuentes de datos no respondieron. Las métricas del período no se presentan como completas ni como cero."
   }
 }
