@@ -3,6 +3,7 @@ import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { TreePine, ShieldAlert, AlertTriangle, Info, Droplet, CloudSnow, Sun, CloudLightning, ThermometerSnowflake, Cloud } from 'lucide-react';
 import { Card } from '../components/shared/Card';
+import { useProject } from '../contexts/ProjectContext';
 import { fetchWeatherData } from '../services/orchestratorService';
 import { logger } from '../utils/logger';
 // Regla #3 (usuario 2026-05-15): si OpenWeather no responde, NO mostramos
@@ -20,9 +21,13 @@ interface ForecastDay {
   condition: string;   // 'sunny' | 'cloudy' | 'rain' | etc.
 }
 
-function pickIcon(condition: string, tempC: number) {
-  if (tempC < 0) return CloudSnow;
-  if (tempC > 25 && condition === 'sunny') return Sun;
+type CardRiskLevel = 'unknown' | 'medium' | 'high' | 'critical';
+
+function pickIcon(condition: string | null | undefined, tempC: number | null | undefined) {
+  if (typeof tempC === 'number' && Number.isFinite(tempC)) {
+    if (tempC < 0) return CloudSnow;
+    if (tempC > 25 && condition === 'sunny') return Sun;
+  }
   if (condition === 'storm' || condition === 'thunderstorm') return CloudLightning;
   if (condition === 'rain') return Droplet;
   return Cloud;
@@ -38,6 +43,7 @@ function riskForDay(d: ForecastDay): { risk: string; riskLevel: 'medium' | 'high
 
 export function NationalParksEmergency() {
   const { t } = useTranslation();
+  const { selectedProject } = useProject();
   // P146-01: neutral initial state — never boot into an active simulated
   // incident ("spill"/"restricted" + "Zona Cero"). User picks a scenario explicitly.
   const [incidentType, setIncidentType] = useState<'fire' | 'spill' | null>(null);
@@ -45,42 +51,78 @@ export function NationalParksEmergency() {
   const [weatherData, setWeatherData] = useState<any>(null);
   const [forecastDays, setForecastDays] = useState<ForecastDay[]>([]);
   const [forecastSource, setForecastSource] = useState<'openweather' | 'climatology'>('climatology');
+  const [forecastError, setForecastError] = useState<string | null>(null);
 
-  // Coords default — Torres del Paine.
+  // Coords default — Torres del Paine (fallback cuando el proyecto no tiene coordenadas).
   const PARK_LAT = -51.0;
   const PARK_LNG = -73.0;
 
+  const projectId = selectedProject?.id ?? null;
+  const hasProjectCoords =
+    typeof selectedProject?.coordinates?.lat === 'number' &&
+    Number.isFinite(selectedProject.coordinates.lat) &&
+    typeof selectedProject?.coordinates?.lng === 'number' &&
+    Number.isFinite(selectedProject.coordinates.lng);
+  const targetLat = hasProjectCoords ? selectedProject!.coordinates!.lat : PARK_LAT;
+  const targetLng = hasProjectCoords ? selectedProject!.coordinates!.lng : PARK_LNG;
+
   useEffect(() => {
+    let cancelled = false;
+
     const loadClimate = async () => {
       try {
-        const data = await fetchWeatherData(PARK_LAT, PARK_LNG);
+        const data = await fetchWeatherData(targetLat, targetLng);
+        if (cancelled) return;
         setWeatherData(data);
 
         const authHeader = await apiAuthHeader();
+        if (cancelled) return;
+
         let backendForecast: ForecastDay[] = [];
-        if (authHeader) {
+        let backendNotice: string | null = null;
+
+        if (!projectId) {
+          backendNotice =
+            'No hay un proyecto activo seleccionado: no se pudo consultar el pronóstico en tiempo real y se muestra climatología de referencia.';
+        } else if (authHeader) {
           try {
-            const res = await fetch('/api/environment/forecast?days=3', {
-              headers: { ...(authHeader ? { 'Authorization': authHeader } : {}) },
-            });
+            // P146-02: `/api/environment/forecast` requires `projectId` (misc.ts:108-110).
+            const res = await fetch(
+              `/api/environment/forecast?days=3&projectId=${encodeURIComponent(projectId)}`,
+              {
+                headers: { Authorization: authHeader },
+              },
+            );
             if (res.ok) {
               const json = (await res.json()) as { forecast?: ForecastDay[] };
               if (Array.isArray(json.forecast) && json.forecast.length > 0) {
                 backendForecast = json.forecast;
+              } else {
+                backendNotice =
+                  'El pronóstico en tiempo real no devolvió datos; se muestra climatología histórica de referencia.';
               }
+            } else {
+              logger.warn('forecast_backend_http_error', { status: res.status, projectId });
+              backendNotice =
+                'El pronóstico en tiempo real no está disponible en este momento; se muestra climatología histórica de referencia.';
             }
           } catch (err) {
             logger.warn('forecast_backend_failed', err);
+            backendNotice =
+              'No se pudo conectar con el servicio de pronóstico en tiempo real; se muestra climatología histórica de referencia.';
           }
         }
+
+        if (cancelled) return;
 
         if (backendForecast.length >= 2) {
           setForecastDays(backendForecast);
           setForecastSource('openweather');
+          setForecastError(null);
         } else {
           const climatology = getClimatologyForecast(
-            PARK_LAT,
-            PARK_LNG,
+            targetLat,
+            targetLng,
             3,
             new Date(),
           );
@@ -94,44 +136,86 @@ export function NationalParksEmergency() {
           })) as ForecastDay[];
           setForecastDays(futureClimatology);
           setForecastSource('climatology');
+          setForecastError(backendNotice);
         }
       } catch (error) {
         logger.error("Failed to load climate:", error);
+        if (!cancelled) {
+          setForecastError(
+            'No se pudieron cargar las condiciones climáticas actuales; los datos mostrados pueden estar incompletos.',
+          );
+        }
       }
     };
-    loadClimate();
-  }, []);
+    void loadClimate();
 
-  const todayCard = weatherData
-    ? {
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, targetLat, targetLng]);
+
+  // P146-02: evaluate null/undefined BEFORE comparing thresholds — in JS,
+  // `null < 0` and `undefined > 40` both evaluate to false and would otherwise
+  // fall through into a misleading `'Normal'` risk label.
+  const hasValidTemp =
+    typeof weatherData?.temp === 'number' && Number.isFinite(weatherData.temp);
+  const hasValidWind =
+    typeof weatherData?.windSpeed === 'number' && Number.isFinite(weatherData.windSpeed);
+
+  const todayCard: {
+    day: string;
+    temp: number | null;
+    condition: string;
+    icon: typeof Cloud;
+    risk: string;
+    riskLevel: CardRiskLevel;
+  } = weatherData
+    ? (() => {
+        let risk: string;
+        let riskLevel: CardRiskLevel;
+        if (hasValidWind && weatherData.windSpeed > 40) {
+          risk = 'Vientos Fuertes';
+          riskLevel = weatherData.windSpeed > 60 ? 'critical' : 'high';
+        } else if (hasValidTemp && weatherData.temp < 0) {
+          risk = 'Hielo Negro';
+          riskLevel = 'high';
+        } else if (!hasValidTemp || !hasValidWind) {
+          risk = 'Sin dato';
+          riskLevel = 'unknown';
+        } else {
+          risk = 'Normal';
+          riskLevel = 'medium';
+        }
+        return {
+          day: 'Hoy',
+          temp: hasValidTemp ? weatherData.temp : null,
+          condition:
+            typeof weatherData.condition === 'string' && weatherData.condition.trim().length > 0
+              ? weatherData.condition
+              : 'Sin dato',
+          icon: pickIcon(weatherData.condition, hasValidTemp ? weatherData.temp : null),
+          risk,
+          riskLevel,
+        };
+      })()
+    : {
         day: 'Hoy',
-        temp: weatherData.temp,
-        condition: weatherData.condition,
-        icon: pickIcon(weatherData.condition, weatherData.temp),
-        risk:
-          weatherData.windSpeed > 40
-            ? 'Vientos Fuertes'
-            : weatherData.temp < 0
-              ? 'Hielo Negro'
-              : 'Normal',
-        riskLevel:
-          weatherData.windSpeed > 60
-            ? ('critical' as const)
-            : weatherData.windSpeed > 40
-              ? ('high' as const)
-              : ('medium' as const),
-      }
-    : { day: 'Hoy', temp: 0, condition: 'Cargando...', icon: Cloud, risk: '-', riskLevel: 'medium' as const };
+        temp: null,
+        condition: 'Cargando...',
+        icon: Cloud,
+        risk: 'Sin dato',
+        riskLevel: 'unknown',
+      };
 
   const futureCards = forecastDays.slice(0, 2).map((d, idx) => {
     const r = riskForDay(d);
     return {
       day: idx === 0 ? 'Mañana' : 'Día 3',
-      temp: Math.round((d.tempMinC + d.tempMaxC) / 2),
+      temp: Math.round((d.tempMinC + d.tempMaxC) / 2) as number | null,
       condition: d.condition,
       icon: pickIcon(d.condition, (d.tempMinC + d.tempMaxC) / 2),
       risk: r.risk,
-      riskLevel: r.riskLevel,
+      riskLevel: r.riskLevel as CardRiskLevel,
     };
   });
 
@@ -191,7 +275,7 @@ export function NationalParksEmergency() {
       </div>
 
       {/* Predictive Weather Section */}
-      <div className="flex items-center gap-2 text-[10px] uppercase tracking-widest">
+      <div className="flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-widest">
         <span className={`px-2 py-1 rounded font-bold ${
           forecastSource === 'openweather'
             ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
@@ -207,36 +291,55 @@ export function NationalParksEmergency() {
             : t('nationalParks.forecastClimatologyDesc', 'promedio histórico 30-año (sin API key OpenWeather)')}
         </span>
       </div>
+
+      {forecastError && (
+        <div
+          role="alert"
+          data-testid="national-parks-forecast-error"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex items-start gap-3 text-amber-700 dark:text-amber-300"
+        >
+          <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="text-xs sm:text-sm font-medium leading-relaxed">{forecastError}</p>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {forecast.map((day, idx) => {
           const Icon = day.icon;
+          const isFreezing = day.temp !== null && day.temp < 0;
           return (
-            <motion.div 
+            <motion.div
               key={day.day}
+              data-testid={`forecast-card-${idx}`}
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: idx * 0.1 }}
               className="bg-surface border border-default-token rounded-2xl p-5 relative overflow-hidden group hover:border-emerald-500/30 transition-colors"
             >
-              <div className={`absolute inset-0 opacity-10 ${day.temp < 0 ? 'bg-gradient-to-br from-blue-500 to-cyan-500' : 'bg-gradient-to-br from-amber-500 to-orange-500'}`} />
+              <div className={`absolute inset-0 opacity-10 ${isFreezing ? 'bg-gradient-to-br from-blue-500 to-cyan-500' : 'bg-gradient-to-br from-amber-500 to-orange-500'}`} />
               
               <div className="relative z-10 flex justify-between items-start mb-4">
                 <div>
                   <h3 className="text-sm font-black text-primary-token uppercase tracking-widest">{day.day}</h3>
                   <p className="text-xs font-bold text-muted-token uppercase tracking-wider mt-1">{day.condition}</p>
                 </div>
-                <Icon className={`w-8 h-8 ${day.temp < 0 ? 'text-blue-400' : 'text-amber-400'}`} />
+                <Icon className={`w-8 h-8 ${isFreezing ? 'text-blue-400' : 'text-amber-400'}`} />
               </div>
               
               <div className="relative z-10 flex items-end justify-between">
                 <div className="flex items-start">
-                  <span className="text-3xl font-black text-primary-token tracking-tighter">{day.temp}</span>
-                  <span className="text-sm font-bold text-muted-token mt-1">°C</span>
+                  <span className="text-3xl font-black text-primary-token tracking-tighter">
+                    {day.temp !== null ? day.temp : '—'}
+                  </span>
+                  {day.temp !== null && (
+                    <span className="text-sm font-bold text-muted-token mt-1">°C</span>
+                  )}
                 </div>
                 
                 <div className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 ${
                   day.riskLevel === 'critical' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' :
                   day.riskLevel === 'high' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
+                  day.riskLevel === 'unknown' ? 'bg-zinc-500/20 text-zinc-400 border border-zinc-500/30' :
                   'bg-blue-500/20 text-blue-400 border border-blue-500/30'
                 }`}>
                   {day.riskLevel === 'critical' ? <AlertTriangle className="w-3 h-3" /> : <ThermometerSnowflake className="w-3 h-3" />}
