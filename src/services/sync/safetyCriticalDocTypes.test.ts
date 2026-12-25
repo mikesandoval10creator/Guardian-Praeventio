@@ -57,4 +57,49 @@ describe('safetyDocTypeForNodeType', () => {
     expect(safetyDocTypeForNodeType('whatever')).toBeNull();
     expect(safetyDocTypeForNodeType(undefined)).toBeNull();
   });
+
+  // ── DUAL MAP: the canonical kebab-case ids ──────────────────────────
+  // Before this, a kebab nodeType returned null and the sync pre-flush
+  // guard classified the op as 'clean' -> last-write-wins over a
+  // life-safety doc. Only the es-CL labels were classified.
+  it('maps the canonical kebab-case CATALOG ids (in ALL_FAMILY_NODES, 512)', () => {
+    expect(safetyDocTypeForNodeType('inspection-pre-task')).toBe('inspection');
+    expect(safetyDocTypeForNodeType('inspection-equipment')).toBe('inspection');
+    expect(safetyDocTypeForNodeType('inspection-area')).toBe('inspection');
+    expect(safetyDocTypeForNodeType('incident-investigation-opened')).toBe('incident_report');
+    expect(safetyDocTypeForNodeType('incident-investigation-closed')).toBe('incident_report');
+    expect(safetyDocTypeForNodeType('medical-treatment-injury')).toBe('medical_record');
+    expect(safetyDocTypeForNodeType('worker-medical-clearance')).toBe('medical_record');
+    expect(safetyDocTypeForNodeType('training-induccion')).toBe('training_completion');
+    expect(safetyDocTypeForNodeType('training-evacuacion')).toBe('training_completion');
+    expect(safetyDocTypeForNodeType('evacuation-triggered')).toBe('emergency_alert');
+    expect(safetyDocTypeForNodeType('evacuation-completed')).toBe('emergency_alert');
+    expect(safetyDocTypeForNodeType('shelter-in-place-triggered')).toBe('emergency_alert');
+    expect(safetyDocTypeForNodeType('lockdown-triggered')).toBe('emergency_alert');
+    expect(safetyDocTypeForNodeType('rescue-team-dispatched')).toBe('emergency_alert');
+  });
+
+  it('maps the emitted non-catalog kebab ids (CHAIN_TYPES)', () => {
+    expect(safetyDocTypeForNodeType('incident-reported')).toBe('incident_report');
+    expect(safetyDocTypeForNodeType('root-cause-identified')).toBe('incident_report');
+    expect(safetyDocTypeForNodeType('microtraining-assigned')).toBe('training_completion');
+    expect(safetyDocTypeForNodeType('microtraining-completed')).toBe('training_completion');
+  });
+
+  it('the es-CL map is untouched (no regression on the original 5)', () => {
+    expect(safetyDocTypeForNodeType('Inspección')).toBe('inspection');
+    expect(safetyDocTypeForNodeType('Incidente')).toBe('incident_report');
+    expect(safetyDocTypeForNodeType('Emergencia')).toBe('emergency_alert');
+    expect(safetyDocTypeForNodeType('Medicina')).toBe('medical_record');
+    expect(safetyDocTypeForNodeType('Capacitación')).toBe('training_completion');
+  });
+
+  it('non-safety kebab ids still return null (no over-classification)', () => {
+    // real catalog ids that are NOT safety-critical docs
+    expect(safetyDocTypeForNodeType('near-miss')).toBeNull();
+    expect(safetyDocTypeForNodeType('fire-event')).toBeNull();
+    // alias that only exists after PR 1C homologation — must NOT be here
+    expect(safetyDocTypeForNodeType('lesson-published')).toBeNull();
+    expect(safetyDocTypeForNodeType('gas-release-event')).toBeNull();
+  });
 });
