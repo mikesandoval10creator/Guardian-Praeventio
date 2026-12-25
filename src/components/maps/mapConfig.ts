@@ -14,15 +14,19 @@
  *
  * Recommended set para Praeventio (todas gratis, NO se cobran extra sobre el
  * map load):
- *   - 'drawing'  — DrawingManager (zonas en Site25D, evacuation polygons)
  *   - 'geometry' — distancias, áreas (computar distancias entre nodos)
  *
+ * P100: `'drawing'` fue eliminada porque Google retiró `DrawingManager` en
+ * Maps JavaScript API 3.65+ (el loader `v=weekly` falla si se monta). Los
+ * editores de polígonos ahora usan listeners nativos de click del mapa.
+ *
  * NO cargamos:
+ *   - 'drawing'       → retirada en Maps JS API 3.65+
  *   - 'places'        → cobra por request, usa Places API HTTP server-side
  *   - 'visualization' → no usamos heatmaps todavía
  *   - 'marker'        → V3 nuevo, deferred hasta que estabilice
  */
-export const MAP_LIBRARIES: ('drawing' | 'geometry')[] = ['drawing', 'geometry'];
+export const MAP_LIBRARIES: ('geometry')[] = ['geometry'];
 
 /**
  * Loader ID. ALL useJsApiLoader hooks in the bundle MUST share this id and
@@ -40,7 +44,7 @@ export const MAP_LOADER_ID = 'praeventio-google-maps';
  *   const { isLoaded } = useJsApiLoader({
  *     id: 'foo',
  *     googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY,
- *     libraries: ['drawing'],
+ *     libraries: ['geometry'],
  *   });
  */
 export const getMapLoaderConfig = () => ({

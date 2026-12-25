@@ -13,7 +13,11 @@ import {
   listEncryptedKeys,
   setEncrypted,
 } from './encryptedKvStore';
-import { __resetDeviceKekForTests, deleteDeviceKek } from './deviceKek';
+import {
+  __resetDeviceKekForTests,
+  deleteDeviceKek,
+  tryGetDeviceKek,
+} from './deviceKek';
 
 describe('encryptedKvStore', () => {
   beforeEach(() => {
@@ -156,13 +160,23 @@ describe('encryptedKvStore', () => {
   });
 
   describe('threat model: KEK eliminada hace los datos irrecuperables', () => {
-    it('después de deleteDeviceKek, getEncrypted falla con DECRYPT_FAIL', async () => {
+    it('después de deleteDeviceKek, getEncrypted devuelve null sin crear una KEK nueva ni borrar el ciphertext', async () => {
       await setEncrypted('phi', 'datos sensibles');
       // El user hace logout total y se borra la KEK.
       await deleteDeviceKek();
-      // La función intenta crear una KEK nueva (sin querer), entonces
-      // el envelope queda con la KEK vieja y la nueva no lo descifra.
-      await expect(getEncrypted('phi')).rejects.toThrow(/DECRYPT_FAIL/);
+      // Audit-2026-12-16: la lectura usa tryGetDeviceKek() → devuelve null
+      // sin generar una KEK espuria ni destruir el ciphertext.
+      expect(await getEncrypted('phi')).toBeNull();
+      expect(await tryGetDeviceKek()).toBeNull();
+      expect(await hasEncrypted('phi')).toBe(true);
+    });
+
+    it('setEncrypted sigue generando una KEK nueva tras deleteDeviceKek', async () => {
+      await deleteDeviceKek();
+      expect(await tryGetDeviceKek()).toBeNull();
+      await setEncrypted('fresh', 'nuevo-valor');
+      expect(await tryGetDeviceKek()).not.toBeNull();
+      expect(await getEncrypted<string>('fresh')).toBe('nuevo-valor');
     });
   });
 

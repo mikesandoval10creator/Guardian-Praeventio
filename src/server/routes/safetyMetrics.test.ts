@@ -154,6 +154,8 @@ describe('safetyMetricsRouter — report (real incidents + exposure)', () => {
     expect(res.body.exposure.totalHoursWorked).toBe(0);
     // No exposure → TRIR is 0 (calculateRate returns 0 when hours <= 0).
     expect(res.body.report.trir).toBe(0);
+    expect(res.body.degraded).toBe(false);
+    expect(res.body.degradedReads).toEqual([]);
   });
 
   it('200 computes REAL TRIR/LTIFR from registered incidents + captured exposure', async () => {
@@ -203,6 +205,60 @@ describe('safetyMetricsRouter — report (real incidents + exposure)', () => {
     expect(res.body.exposure.totalHoursWorked).toBe(200000);
     // TRIR = totalRecordable(2) * 200000 / 200000 = 2
     expect(res.body.report.trir).toBe(2);
+    expect(res.body.degraded).toBe(false);
+    expect(res.body.degradedReads).toEqual([]);
+  });
+
+  // Conformidad P168-01: a failed incident read must surface as degraded,
+  // never as an indistinguishable zero-incidents 200.
+  it('200 marks degraded=true with degradedReads when an incidents read throws', async () => {
+    const origCollection = H.db!.collection.bind(H.db!);
+    vi.spyOn(H.db!, 'collection').mockImplementation((path: string) => {
+      if (path === 'incidents') {
+        return {
+          where: () => ({
+            get: async () => {
+              throw new Error('firestore_incidents_unavailable');
+            },
+          }),
+        } as unknown as ReturnType<typeof origCollection>;
+      }
+      return origCollection(path);
+    });
+
+    const res = await request(buildApp())
+      .get(`${reportPath}?period=2026-05`)
+      .set('x-test-uid', MEMBER_UID);
+    expect(res.status).toBe(200);
+    expect(res.body.degraded).toBe(true);
+    expect(res.body.degradedReads).toContain('incidents_top');
+  });
+
+  // Conformidad P168-01: unreadable exposure_hours returns exposure=null (not 0)
+  // and report=null so rates are never presented as zero.
+  it('200 returns exposure=null, report=null, and degraded=true when exposure_hours read throws', async () => {
+    const origCollection = H.db!.collection.bind(H.db!);
+    vi.spyOn(H.db!, 'collection').mockImplementation((path: string) => {
+      if (path === 'exposure_hours') {
+        return {
+          doc: () => ({
+            get: async () => {
+              throw new Error('firestore_exposure_unavailable');
+            },
+          }),
+        } as unknown as ReturnType<typeof origCollection>;
+      }
+      return origCollection(path);
+    });
+
+    const res = await request(buildApp())
+      .get(`${reportPath}?period=2026-05`)
+      .set('x-test-uid', MEMBER_UID);
+    expect(res.status).toBe(200);
+    expect(res.body.exposure).toBeNull();
+    expect(res.body.report).toBeNull();
+    expect(res.body.degraded).toBe(true);
+    expect(res.body.degradedReads).toContain('exposure_hours');
   });
 });
 
@@ -251,6 +307,8 @@ describe('safetyMetricsRouter — trend (multi-period series)', () => {
       expect(p.trir).toBe(0);
       expect(p.hasExposure).toBe(false);
     }
+    expect(res.body.degraded).toBe(false);
+    expect(res.body.degradedReads).toEqual([]);
   });
 
   it('200 computes REAL per-month rates and flags captured months', async () => {
@@ -298,6 +356,8 @@ describe('safetyMetricsRouter — trend (multi-period series)', () => {
     // May: TRIR = 2 recordable * 200000 / 200000 = 2; hasExposure=true.
     expect(may.hasExposure).toBe(true);
     expect(may.trir).toBe(2);
+    expect(res.body.degraded).toBe(false);
+    expect(res.body.degradedReads).toEqual([]);
   });
 
   it('200 defaults to a 12-month window when months omitted', async () => {
@@ -308,5 +368,28 @@ describe('safetyMetricsRouter — trend (multi-period series)', () => {
     expect(res.body.periods).toHaveLength(12);
     expect(res.body.periods[11]).toBe('2026-05');
     expect(res.body.periods[0]).toBe('2025-06');
+  });
+
+  it('200 marks degraded=true on trend when an incidents read throws', async () => {
+    const origCollection = H.db!.collection.bind(H.db!);
+    vi.spyOn(H.db!, 'collection').mockImplementation((path: string) => {
+      if (path === 'incidents') {
+        return {
+          where: () => ({
+            get: async () => {
+              throw new Error('firestore_trend_incidents_unavailable');
+            },
+          }),
+        } as unknown as ReturnType<typeof origCollection>;
+      }
+      return origCollection(path);
+    });
+
+    const res = await request(buildApp())
+      .get(`${trendPath}?period=2026-05&months=2`)
+      .set('x-test-uid', MEMBER_UID);
+    expect(res.status).toBe(200);
+    expect(res.body.degraded).toBe(true);
+    expect(res.body.degradedReads).toContain('incidents_top');
   });
 });

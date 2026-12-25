@@ -208,9 +208,18 @@ export function FallDetectionMonitor() {
   // historical 25 m/s² exactly (multiplier 1.0 — no behavior change without
   // proximity evidence). useAccelerometer reads the threshold via a ref, so
   // the running listener picks up the new value without re-subscribing.
+  // P1 VIDA (fall-detection false positives): the single-threshold heuristic
+  // fired on ANY reading > 25 m/s² — a phone in a pocket during heavy running
+  // produced 50+ prompts a minute and workers learned to dismiss them. The
+  // state machine (impact → silence → sustained immobility) replaces that:
+  // `useFallStateMachine: true` is the production opt-in and `onFallDetected`
+  // now only fires on FALL_LEVEL_CONFIRMED. The threshold still comes from the
+  // carry-mode policy (fallDetectionMultiplier), and the pure-TS
+  // `evaluateFallTs` stays as the automatic fallback inside the hook.
   const { data, start, stop, isSupported, permissionGranted, requestPermission } = useAccelerometer({
     threshold: FALL_THRESHOLD_MS_SQ / policy.fallDetectionMultiplier,
-    onFallDetected: handleFallDetected
+    onFallDetected: handleFallDetected,
+    useFallStateMachine: true
   });
 
   // Forward the existing motion stream into the carry-mode classifier —

@@ -112,7 +112,7 @@ describe('meshFallback', () => {
     it('starts with no facade — enqueueOutbound is a no-op', async () => {
       __resetForTests();
       const res = await enqueueOutbound(BASE_PAYLOAD);
-      expect(res).toEqual({ enqueued: false, reason: 'no-transport' });
+      expect(res).toEqual({ enqueued: false, confirmed: false, reason: 'no-transport' });
       expect(buildSignedPacketMock).not.toHaveBeenCalled();
       expect(getMeshSigningKeyDetailedMock).not.toHaveBeenCalled();
     });
@@ -124,7 +124,7 @@ describe('meshFallback', () => {
 
       registerMeshTransport(null);
       const res = await enqueueOutbound(BASE_PAYLOAD);
-      expect(res).toEqual({ enqueued: false, reason: 'no-transport' });
+      expect(res).toEqual({ enqueued: false, confirmed: false, reason: 'no-transport' });
     });
 
     it('registerMeshTransport overwrites the previous facade (idempotent re-register)', async () => {
@@ -137,7 +137,12 @@ describe('meshFallback', () => {
       const res = await enqueueOutbound(BASE_PAYLOAD);
       // The second facade wins and its sendLocal resolves enqueued=false →
       // enqueueOutbound maps that to 'queue-rejected'.
-      expect(res).toEqual({ enqueued: false, reason: 'queue-rejected', packetId: 'pkt-test-001' });
+      expect(res).toEqual({
+        enqueued: false,
+        confirmed: false,
+        reason: 'queue-rejected',
+        packetId: 'pkt-test-001',
+      });
       expect(first.sendLocal).not.toHaveBeenCalled();
       expect(second.sendLocal).toHaveBeenCalledTimes(1);
     });
@@ -257,7 +262,12 @@ describe('meshFallback', () => {
       registerMeshTransport(facade);
 
       const res = await enqueueOutbound(BASE_PAYLOAD);
-      expect(res).toEqual({ enqueued: false, reason: 'queue-rejected', packetId: 'pkt-test-001' });
+      expect(res).toEqual({
+        enqueued: false,
+        confirmed: false,
+        reason: 'queue-rejected',
+        packetId: 'pkt-test-001',
+      });
     });
 
     it('maps a facade-throw into transport-error (fire-and-forget, never rethrows)', async () => {
@@ -268,6 +278,7 @@ describe('meshFallback', () => {
 
       await expect(enqueueOutbound(BASE_PAYLOAD)).resolves.toEqual({
         enqueued: false,
+        confirmed: false,
         reason: 'transport-error',
       });
     });

@@ -28,6 +28,7 @@ import { z } from 'zod';
 import { retrieveNativeNormative } from '../rag/publicLawReader.js';
 
 import { verifyAuth } from '../middleware/verifyAuth.js';
+import { idempotencyKey } from '../middleware/idempotencyKey.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
 import { isAdminRole } from '../../types/roles.js';
 import { logger } from '../../utils/logger.js';
@@ -144,7 +145,9 @@ normativesRouter.post('/search', verifyAuth, normativeSearchLimiter, async (req,
 });
 
 // POST /api/normatives/seed — audited, idempotent baseline seed.
-normativesRouter.post('/seed', verifyAuth, async (req, res) => {
+// Audit-2026-12-22: idempotencyKey() closes the concurrent seed race on
+// `where('code', ...)` + `.add()` and replays `createdCodes` on retry.
+normativesRouter.post('/seed', verifyAuth, idempotencyKey(), async (req, res) => {
   const callerUid = req.user!.uid;
 
   try {

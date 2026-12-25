@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { CustodyChainAdapter } from './custodyChainFirestoreAdapter.js';
+import {
+  CustodyChainAdapter,
+  type CustodyFirestoreDb,
+  type CustodyFirestoreTransaction,
+} from './custodyChainFirestoreAdapter.js';
 import { createFakeFirestore } from '../../test/fakeFirestore.js';
 import { registerArtifact, recordAccess } from './custodyChainService.js';
 
@@ -12,6 +16,23 @@ function makeArtifact(over: { uploadedByUid?: string; linkedNodeId?: string; pay
     linkedNodeId: over.linkedNodeId ?? 'incident-1',
     now: new Date('2026-05-11T10:00:00Z'),
   });
+}
+
+function withTransactionalFake(base: ReturnType<typeof createFakeFirestore>): CustodyFirestoreDb {
+  let chain: Promise<unknown> = Promise.resolve();
+  return {
+    collection: (path: string) => base.collection(path),
+    runTransaction<T>(fn: (tx: CustodyFirestoreTransaction) => Promise<T>): Promise<T> {
+      const tx: CustodyFirestoreTransaction = {
+        get: (ref) => ref.get(),
+        update: (ref, data) => ref.update(data),
+        set: (ref, data, opts) => ref.set(data, opts),
+      };
+      const run = chain.then(() => fn(tx), () => fn(tx));
+      chain = run.then(() => undefined, () => undefined);
+      return run;
+    },
+  };
 }
 
 describe('CustodyChainAdapter', () => {
@@ -55,6 +76,33 @@ describe('CustodyChainAdapter', () => {
     const got = await a.getArtifact(artifact.id);
     expect(got?.replacedByHash).toBe(replacementHash);
     expect(got?.replacedAt).toBe('2026-05-11T12:00:00Z');
+  });
+
+  it('markReplacedTx valida existencia de origen/destino y serializa reemplazos concurrentes', async () => {
+    const base = createFakeFirestore();
+    const a = new CustodyChainAdapter(withTransactionalFake(base), 't1');
+    const { artifact: orig } = makeArtifact({ payload: 'orig-bytes' });
+    const { artifact: targetA } = makeArtifact({ payload: 'target-a-bytes' });
+    const { artifact: targetB } = makeArtifact({ payload: 'target-b-bytes' });
+    await a.saveArtifact(orig);
+    await a.saveArtifact(targetA);
+    await a.saveArtifact(targetB);
+
+    // Missing replacement target → replacement_not_found
+    const missingTarget = await a.markReplacedTx(orig.id, '0'.repeat(64), '2026-05-11T12:00:00Z');
+    expect(missingTarget).toEqual({ ok: false, reason: 'replacement_not_found' });
+
+    // Concurrent race → exactly one succeeds, the other gets already_replaced
+    const [r1, r2] = await Promise.all([
+      a.markReplacedTx(orig.id, targetA.id, '2026-05-11T12:00:00Z'),
+      a.markReplacedTx(orig.id, targetB.id, '2026-05-11T12:00:01Z'),
+    ]);
+    expect([r1.ok, r2.ok].sort()).toEqual([false, true]);
+    const loser = r1.ok ? r2 : r1;
+    expect(loser).toEqual({ ok: false, reason: 'already_replaced' });
+    const winnerHash = r1.ok ? targetA.id : targetB.id;
+    const got = await a.getArtifact(orig.id);
+    expect(got?.replacedByHash).toBe(winnerHash);
   });
 
   it('listArtifactsForNode filtra por linkedNodeId', async () => {

@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 //
-// P2 VIDA/offline — Firestore SnapshotMetadata.fromCache surface.
-// The hook must not discard QuerySnapshot.metadata: critical lists need to show
-// "possibly stale" when Firestore serves cached data in a low-signal faena.
+// P2 VIDA/offline + P80-01 — Firestore SnapshotMetadata.fromCache surface and
+// cross-project stale-data clearing on `collectionPath` switch.
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,5 +89,37 @@ describe("useFirestoreCollection — SnapshotMetadata", () => {
     expect(result.current.data).toEqual([]);
     expect(result.current.fromCache).toBe(false);
     expect(result.current.hasPendingWrites).toBe(false);
+  });
+
+  it("P80-01: clears previous project data, cache flags and error immediately when collectionPath switches", async () => {
+    const { result, rerender } = renderHook(
+      ({ path }: { path: string }) =>
+        useFirestoreCollection<{ id: string; name: string }>(path),
+      { initialProps: { path: "projects/proj-1/workers" } },
+    );
+
+    act(() => {
+      snapshotCb?.({
+        metadata: { fromCache: true, hasPendingWrites: true },
+        docs: [{ id: "w-1", data: () => ({ name: "Ana Faena 1" }) }],
+      });
+    });
+    await waitFor(() => expect(result.current.data).toHaveLength(1));
+
+    // Switch to project 2 — stale proj-1 rows MUST be cleared immediately.
+    rerender({ path: "projects/proj-2/workers" });
+    await waitFor(() => expect(result.current.data).toEqual([]));
+    expect(result.current.loading).toBe(true);
+    expect(result.current.fromCache).toBe(false);
+    expect(result.current.hasPendingWrites).toBe(false);
+    expect(result.current.error).toBeNull();
+
+    // If project 2 fails to read, data stays empty (no proj-1 leak) and error surfaces.
+    act(() => {
+      snapshotErr?.(new Error("permission-denied"));
+    });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.data).toEqual([]);
+    expect(result.current.error).toBeInstanceOf(Error);
   });
 });

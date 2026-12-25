@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { Process } from '../../types/organic';
 
-// â”€â”€â”€ Mocks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Mocks ─────────────────────────────────────────────────────────────────
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_k: string, fb?: string) => fb ?? _k }),
@@ -33,6 +33,9 @@ vi.mock('framer-motion', () => {
 });
 
 import { CloseProcessModal, computeAutoCompliance } from './CloseProcessModal';
+
+const UUID_OR_FALLBACK_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|fallback-.+)$/i;
 
 const baseProcess: Process = {
   id: 'proc-1',
@@ -114,5 +117,40 @@ describe('CloseProcessModal', () => {
     expect(computeAutoCompliance({ incidentsDuringProcess: 10, alertsResponded: 0 })).toBe(50);
     expect(computeAutoCompliance({ incidentsDuringProcess: 30, alertsResponded: 0 })).toBe(0); // clamp
     expect(computeAutoCompliance({ incidentsDuringProcess: 0, alertsResponded: 50 })).toBe(100); // clamp top
+  });
+
+  it('sends Idempotency-Key, reuses it on retry after error, and rotates after reopen', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({ error: 'unavailable' }) } as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ xpAwarded: 110 }) } as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ xpAwarded: 110 }) } as any);
+    globalThis.fetch = fetchMock;
+
+    const { rerender } = render(
+      <CloseProcessModal isOpen={true} process={baseProcess} onClose={() => {}} />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /cerrar y celebrar/i }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+
+    // Retry after 503 — same key.
+    fireEvent.click(screen.getByRole('button', { name: /cerrar y celebrar/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    const key1 = (fetchMock.mock.calls[0]![1] as any).headers['Idempotency-Key'];
+    const key2 = (fetchMock.mock.calls[1]![1] as any).headers['Idempotency-Key'];
+    expect(key1).toMatch(UUID_OR_FALLBACK_RE);
+    expect(key2).toBe(key1);
+
+    // Reopen for a new attempt — fresh key.
+    rerender(<CloseProcessModal isOpen={false} process={baseProcess} onClose={() => {}} />);
+    rerender(<CloseProcessModal isOpen={true} process={baseProcess} onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /cerrar y celebrar/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+
+    const key3 = (fetchMock.mock.calls[2]![1] as any).headers['Idempotency-Key'];
+    expect(key3).toMatch(UUID_OR_FALLBACK_RE);
+    expect(key3).not.toBe(key1);
   });
 });

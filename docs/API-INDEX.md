@@ -8,7 +8,7 @@ ficticia → no cablear contra ella. Generado de `server.ts` (mounts `app.use`) 
 `src/server/routes/*`. Para el detalle curado de auth/audit/idempotency de las rutas
 clave ver `docs/api-routes.md`.
 
-**209 routers montados · 766 rutas detectadas.**
+**210 routers montados · 768 rutas detectadas.**
 
 ### `src/server/routes/audit.ts` → `/api`
 - `POST /api/audit-log`
@@ -166,6 +166,10 @@ clave ver `docs/api-routes.md`.
 
 ### `src/server/routes/complianceEmit.ts` → `/api/compliance/emit`
 - `POST /api/compliance/emit/:type`
+
+### `src/server/routes/digitalTwin.ts` → `/api/digitalTwin`
+- `GET /api/digitalTwin/access/:projectId`
+- `GET /api/digitalTwin/polygons/:projectId`
 
 ### `src/server/routes/dte.ts` → `/api/dte`
 - `POST /api/dte/create`

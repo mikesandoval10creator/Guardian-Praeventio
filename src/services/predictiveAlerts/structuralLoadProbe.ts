@@ -122,8 +122,9 @@ function stepForecast(
  *
  * Returns `null` when:
  *   • any required input is non-finite or ≤ 0, or
- *   • the forecast has no finite, non-negative wind samples.
- * In both cases the honest answer is "no Bernoulli probe", never a fake.
+ *   • `id` is empty/whitespace-only, or
+ *   • the forecast has no usable wind samples.
+ * In all cases the honest answer is "no Bernoulli probe", never a fake.
  */
 export function buildStructuralLoadProbe(
   inputs: StructuralLoadInputs,
@@ -132,7 +133,8 @@ export function buildStructuralLoadProbe(
   minutesPerStep: number = FORECAST_MINUTES_PER_STEP,
 ): GeneratorProbe | null {
   const { id, areaM2, pressureCoefficient, maxForceN } = inputs;
-  if (typeof id !== 'string' || id.length === 0) return null;
+  if (typeof id !== 'string' || id.trim().length === 0) return null;
+  const elementId = id.trim();
   if (!Number.isFinite(areaM2) || areaM2 <= 0) return null;
   if (!Number.isFinite(maxForceN) || maxForceN <= 0) return null;
   if (!Number.isFinite(pressureCoefficient)) return null;
@@ -142,16 +144,7 @@ export function buildStructuralLoadProbe(
   if (cpMagnitude <= 0) return null;
 
   // [Hy3-audit] Resolves [Audit-2026-08-31] StructuralLoadProbe —
-  // forecast inválido comprime el horizonte temporal. The legacy
-  // `forecastWindKmh.filter(Number.isFinite)` silently removed
-  // invalid samples and reindexed the remaining ones — so
-  // `[30, NaN, 110]` became `[30, 110]` and the scheduler treated
-  // the +180min prediction as if it were the +120min prediction,
-  // reporting a lead time 60min shorter than reality. We now
-  // reject the forecast ENTIRELY if ANY sample is non-finite or
-  // negative — the scheduler gets an honest no-probe rather than
-  // a compressed-horizon probe that could fire late. Empty
-  // forecasts are also rejected (no usable samples = no probe).
+  // forecast inválido comprime el horizonte temporal.
   if (forecastWindKmh.length === 0) return null;
   if (
     !forecastWindKmh.every(
@@ -175,10 +168,10 @@ export function buildStructuralLoadProbe(
   const forceForecast = forecastWindKmh.map(forceForWindKmh);
 
   return {
-    // Reuse the canonical generator id so analytics + RECOMMENDED_ACTIONS_ES
-    // (AlertSchedulerMount GENERATOR_TO_RISK_CLASS / windowedTrigger) map it
-    // to 'structural-wind' -> 'mechanical' with the right Spanish action.
-    id: 'structural-wind',
+    // Prefix 'structural-wind' preserves the 'mechanical' risk class via
+    // AlertSchedulerMount.riskClassFor, while the `:${elementId}` suffix gives
+    // each structural element a unique alertKey and risk_id (no cross-element dedupe).
+    id: `structural-wind:${elementId}`,
     threshold: maxForceN,
     currentValue,
     forecast: stepForecast(forceForecast, minutesPerStep),

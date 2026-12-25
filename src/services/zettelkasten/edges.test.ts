@@ -116,6 +116,11 @@ describe('buildEdge', () => {
       'documented_by',
       'regulates',
       'derived_from',
+      // Reconciliados con ZETTELKASTEN_V2_SPEC §3 (2026-12-23): estaban en la
+      // spec, faltaban en EDGE_TYPES. Ver la REGLA DE EVOLUCIÓN en edges.ts.
+      'instance_of',
+      'precedes',
+      'physical_proximity',
     ] as EdgeType[]) {
       const e = buildEdge({
         fromNodeId: 'a',

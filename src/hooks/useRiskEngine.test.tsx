@@ -228,15 +228,36 @@ describe('useRiskEngine — mutators (offline queue)', () => {
     expect(h.sync.enqueueSet).not.toHaveBeenCalled();
   });
 
-  it('addConnection links both nodes (bidirectional)', async () => {
+  it('P158-01: addNode aborts (returns null) when nodeData.projectId differs from selectedProject.id (never overwrites into B)', async () => {
+    h.project = { id: 'pB' };
+    const { result } = renderHook(() => useRiskEngine());
+    emitSnapshot([]);
+    let out: unknown = 'sentinel';
+    await act(async () => {
+      out = await result.current.addNode({
+        type: NodeType.TASK,
+        title: 'Tarea de A',
+        description: 'Pertenece a pA',
+        projectId: 'pA',
+        tags: [],
+        connections: [],
+      } as never);
+    });
+    expect(out).toBeNull();
+    expect(h.sync.enqueueSet).not.toHaveBeenCalled();
+  });
+
+  it('addConnection links both nodes (bidirectional) and returns true', async () => {
     const { result } = renderHook(() => useRiskEngine());
     emitSnapshot([
       docOf('a', { title: 'A', connections: [], tags: [], updatedAt: '2' }),
       docOf('b', { title: 'B', connections: [], tags: [], updatedAt: '1' }),
     ]);
+    let linked = false;
     await act(async () => {
-      await result.current.addConnection('a', 'b');
+      linked = await result.current.addConnection('a', 'b');
     });
+    expect(linked).toBe(true);
     expect(h.connectGraphNodes).toHaveBeenCalledWith('a', 'b', 'p1');
     expect(h.sync.enqueueUpdate).not.toHaveBeenCalled();
   });
@@ -247,11 +268,43 @@ describe('useRiskEngine — mutators (offline queue)', () => {
       docOf('a', { title: 'A', connections: [], tags: [], updatedAt: '2' }),
       docOf('b', { title: 'B', connections: [], tags: [], updatedAt: '1' }),
     ]);
+    let linked = false;
     await act(async () => {
-      await result.current.addConnection('a', 'b', 'mitigates');
+      linked = await result.current.addConnection('a', 'b', 'mitigates');
     });
+    expect(linked).toBe(true);
     expect(h.connectGraphNodes).toHaveBeenCalledWith('a', 'b', 'p1', 'mitigates');
     expect(h.sync.enqueueUpdate).not.toHaveBeenCalled();
+  });
+
+  it('P158-01: addConnection returns false when nodes belong to project A and active context is project B', async () => {
+    h.project = { id: 'pB' };
+    const { result } = renderHook(() => useRiskEngine());
+    emitSnapshot([
+      docOf('a', { projectId: 'pA', title: 'A', connections: [], tags: [], updatedAt: '2' }),
+      docOf('b', { projectId: 'pA', title: 'B', connections: [], tags: [], updatedAt: '1' }),
+    ]);
+    let linked = true;
+    await act(async () => {
+      linked = await result.current.addConnection('a', 'b');
+    });
+    expect(linked).toBe(false);
+    expect(h.connectGraphNodes).not.toHaveBeenCalled();
+  });
+
+  it('P158-01: addConnection returns false when connectGraphNodes rejects', async () => {
+    h.connectGraphNodes.mockRejectedValueOnce(new Error('network_error'));
+    const { result } = renderHook(() => useRiskEngine());
+    emitSnapshot([
+      docOf('a', { title: 'A', connections: [], tags: [], updatedAt: '2' }),
+      docOf('b', { title: 'B', connections: [], tags: [], updatedAt: '1' }),
+    ]);
+    let linked = true;
+    await act(async () => {
+      linked = await result.current.addConnection('a', 'b');
+    });
+    expect(linked).toBe(false);
+    expect(h.handleFirestoreError).toHaveBeenCalled();
   });
 
   it('deleteNode cascades: scrubs the id from neighbors then enqueues the delete', async () => {

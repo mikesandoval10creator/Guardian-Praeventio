@@ -6,15 +6,9 @@
 // the engine + UI can be exercised end-to-end without a physical device.
 // Each tab acts as one "peer" identified by its `peerId`.
 //
-// Wire model on BroadcastChannel('praeventio-mesh-{projectId}'):
-//   { kind: 'hello',     peerId, rssi }      — peer joined / heartbeat
-//   { kind: 'bye',       peerId }             — peer leaving
-//   { kind: 'packet',    fromPeerId, packet } — relayed mesh packet
-//
-// This is NOT real BLE. It is enough to test the engine wire (see
-// transportFacade.ts and its tests). Native BLE implementations live in
-// the Android and iOS plugin files; this remains a multi-tab simulator and
-// is not a substitute for physical radio validation.
+// This is NOT real BLE. Native BLE implementations live in the Android and
+// iOS plugin files; this remains a multi-tab simulator and never reports
+// `deliveryConfidence: 'confirmed'`.
 
 import { WebPlugin } from '@capacitor/core';
 
@@ -22,6 +16,7 @@ import type {
   MeshPlugin,
   MeshSendResult,
   MeshStartOptions,
+  MeshStartResult,
   MeshState,
 } from './definitions';
 import type { MeshPacket } from '../../../src/services/mesh/meshPacket';
@@ -38,10 +33,6 @@ interface WireBye {
 interface WirePacket {
   kind: 'packet';
   fromPeerId: string;
-  /**
-   * Optional — narrows fan-out to a single peer. Omitted = broadcast to
-   * everyone listening on the channel.
-   */
   toPeerId?: string;
   packet: MeshPacket;
 }
@@ -56,10 +47,6 @@ interface KnownPeer {
   lastSeenMs: number;
 }
 
-/**
- * Indirection point so tests can swap in a fake `BroadcastChannel` even
- * in a Node environment that does not ship one.
- */
 type ChannelFactory = (name: string) => BroadcastChannelLike;
 
 export interface BroadcastChannelLike {
@@ -70,10 +57,6 @@ export interface BroadcastChannelLike {
 
 let channelFactory: ChannelFactory | null = null;
 
-/**
- * Tests inject a fake channel factory before instantiating MeshWeb.
- * Calling with `null` restores the default `globalThis.BroadcastChannel`.
- */
 export function __setChannelFactoryForTests(
   factory: ChannelFactory | null,
 ): void {
@@ -81,8 +64,6 @@ export function __setChannelFactoryForTests(
 }
 
 function defaultChannelFactory(name: string): BroadcastChannelLike {
-  // We accept `any` here because BroadcastChannel may not exist in older
-  // node test runtimes; the factory injection covers that path.
   const Ctor = (globalThis as unknown as { BroadcastChannel?: new (n: string) => BroadcastChannelLike })
     .BroadcastChannel;
   if (!Ctor) {
@@ -103,25 +84,32 @@ export class MeshWeb extends WebPlugin implements MeshPlugin {
   private readonly peers: Map<string, KnownPeer> = new Map();
   private packetsRelayed = 0;
 
-  async start(opts: MeshStartOptions): Promise<{ ok: true }> {
+  async start(opts: MeshStartOptions): Promise<MeshStartResult> {
     if (this.active) {
-      // Idempotent restart: tear down before re-arming so projectId
-      // changes (e.g. project switch) take effect immediately.
       await this.stop();
     }
-    this.peerId = opts.peerId;
-    this.projectId = opts.projectId;
-    const factory = channelFactory ?? defaultChannelFactory;
-    this.channel = factory(`praeventio-mesh-${opts.projectId}`);
-    this.channel.onmessage = (ev: { data: unknown }) =>
-      this.handleWire(ev.data as WireMsg);
-    this.active = true;
-    this.announce();
-    this.heartbeatTimer = setInterval(() => {
+    try {
+      const factory = channelFactory ?? defaultChannelFactory;
+      const ch = factory(`praeventio-mesh-${opts.projectId}`);
+      this.peerId = opts.peerId;
+      this.projectId = opts.projectId;
+      this.channel = ch;
+      this.channel.onmessage = (ev: { data: unknown }) =>
+        this.handleWire(ev.data as WireMsg);
+      this.active = true;
       this.announce();
-      this.reapStalePeers();
-    }, HEARTBEAT_INTERVAL_MS);
-    return { ok: true };
+      this.heartbeatTimer = setInterval(() => {
+        this.announce();
+        this.reapStalePeers();
+      }, HEARTBEAT_INTERVAL_MS);
+      return { ok: true };
+    } catch {
+      this.channel = null;
+      this.active = false;
+      this.peerId = null;
+      this.projectId = null;
+      return { ok: false, reason: 'unknown' };
+    }
   }
 
   async stop(): Promise<{ ok: true }> {
@@ -152,11 +140,11 @@ export class MeshWeb extends WebPlugin implements MeshPlugin {
 
   async send(packet: MeshPacket): Promise<MeshSendResult> {
     if (!this.active || !this.channel || !this.peerId) {
-      return { deliveredTo: [], queued: [] };
+      return { deliveredTo: [], queued: [], deliveryConfidence: 'unknown' };
     }
     const peerIds = Array.from(this.peers.keys());
     if (peerIds.length === 0) {
-      return { deliveredTo: [], queued: [] };
+      return { deliveredTo: [], queued: [], deliveryConfidence: 'queued' };
     }
     this.channel.postMessage({
       kind: 'packet',
@@ -164,10 +152,13 @@ export class MeshWeb extends WebPlugin implements MeshPlugin {
       packet,
     } satisfies WirePacket);
     this.packetsRelayed += 1;
-    // BroadcastChannel is best-effort fan-out; we report all known peers
-    // as "delivered" for the simulator. The native side will track real
-    // GATT WRITE_NO_RESPONSE acks.
-    return { deliveredTo: peerIds, queued: [] };
+    // BroadcastChannel is best-effort fan-out; never claim 'confirmed' without
+    // a real ACK from the receiving peer.
+    return {
+      deliveredTo: peerIds,
+      queued: [],
+      deliveryConfidence: 'believed',
+    };
   }
 
   async getState(): Promise<MeshState> {
@@ -188,7 +179,6 @@ export class MeshWeb extends WebPlugin implements MeshPlugin {
     const msg: WireHello = {
       kind: 'hello',
       peerId: this.peerId,
-      // Synthetic RSSI — fixed to a plausible value for the simulator.
       rssi: -55,
     };
     this.channel.postMessage(msg);
@@ -199,7 +189,7 @@ export class MeshWeb extends WebPlugin implements MeshPlugin {
     if (!this.active || !this.peerId) return;
     switch (msg.kind) {
       case 'hello':
-        if (msg.peerId === this.peerId) return; // ignore own heartbeat
+        if (msg.peerId === this.peerId) return;
         this.upsertPeer(msg.peerId, msg.rssi);
         return;
       case 'bye':
@@ -210,7 +200,6 @@ export class MeshWeb extends WebPlugin implements MeshPlugin {
       case 'packet':
         if (msg.fromPeerId === this.peerId) return;
         if (msg.toPeerId && msg.toPeerId !== this.peerId) return;
-        // Mark the sender as alive too (acts as an implicit heartbeat).
         this.upsertPeer(msg.fromPeerId, -55);
         this.notifyListeners('mesh:packet', msg.packet);
         return;

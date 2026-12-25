@@ -8,14 +8,16 @@
 //   3. Renders score + level + recommendations when data arrives.
 //   4. Error surfaces in the UI.
 //   5. Offline chip when isOnline=false.
+//   6. P56-03: local calendar date + shift selectors forwarded to `usePreShiftRisk`.
 //
 // The page mocks `usePreShiftRisk`, `useProject`, and `useOnlineStatus`
 // so the test is hermetic — no Firestore, no fetch.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import { PreShiftRisk } from './PreShiftRisk';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { PreShiftRisk, deriveShift, localIsoDate } from './PreShiftRisk';
 import type { ShiftRiskReport } from '../services/shiftRiskPanel/preShiftRiskComposer';
+import type { PreShiftRiskOptions } from '../hooks/usePreShiftRisk';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -52,6 +54,9 @@ let mockResp: {
   loading: boolean;
   error: Error | null;
 };
+const usePreShiftRiskSpy = vi.fn(
+  (_projectId: string | null, _opts?: PreShiftRiskOptions) => mockResp,
+);
 
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
@@ -60,7 +65,8 @@ vi.mock('../hooks/useOnlineStatus', () => ({
   useOnlineStatus: () => mockIsOnline,
 }));
 vi.mock('../hooks/usePreShiftRisk', () => ({
-  usePreShiftRisk: () => mockResp,
+  usePreShiftRisk: (projectId: string | null, opts?: PreShiftRiskOptions) =>
+    usePreShiftRiskSpy(projectId, opts),
 }));
 // F.21 added a `useUniversalKnowledge()` read in the page (weather → WBGT heat
 // stress protocol). These hermetic smoke tests don't exercise the thermal card,
@@ -76,6 +82,11 @@ beforeEach(() => {
   mockSelectedProject = null;
   mockIsOnline = true;
   mockResp = { data: null, loading: false, error: null };
+  usePreShiftRiskSpy.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function makePanel(overrides: Partial<ShiftRiskReport> = {}): ShiftRiskReport {
@@ -269,5 +280,85 @@ describe('<PreShiftRisk /> page wrapper (Fase F.21)', () => {
     const personnel = screen.getByTestId('pre-shift-risk-personnel');
     expect(personnel.textContent).toContain('sin dato de fatiga');
     expect(personnel.textContent).toContain('sin fecha de ingreso');
+  });
+});
+
+describe('<PreShiftRisk /> — P56-03 selector de turno y fecha local', () => {
+  it('pasa { date, shift: "night" } a usePreShiftRisk al cambiar el selector de turno', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockResp = { data: completeData(), loading: false, error: null };
+    render(<PreShiftRisk />);
+
+    fireEvent.change(screen.getByTestId('pre-shift-risk-shift'), {
+      target: { value: 'night' },
+    });
+
+    const lastCall = usePreShiftRiskSpy.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe('p-1');
+    expect(lastCall?.[1]).toMatchObject({
+      date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      shift: 'night',
+    });
+  });
+
+  it('pasa la nueva fecha YYYY-MM-DD a usePreShiftRisk al cambiar el input de fecha', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockResp = { data: completeData(), loading: false, error: null };
+    render(<PreShiftRisk />);
+
+    fireEvent.change(screen.getByTestId('pre-shift-risk-date'), {
+      target: { value: '2026-06-20' },
+    });
+
+    const lastCall = usePreShiftRiskSpy.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe('p-1');
+    expect(lastCall?.[1]?.date).toBe('2026-06-20');
+  });
+
+  it('deriva la fecha local y turno nocturno a las 22:30 locales sin usar el día UTC siguiente', () => {
+    vi.useFakeTimers();
+    // Local wall-clock 2026-06-15 22:30 in the runtime's local timezone.
+    vi.setSystemTime(new Date(2026, 5, 15, 22, 30, 0));
+
+    // Also verify localIsoDate ignores UTC rollover when local getters say June 15
+    // while toISOString() is already June 16 (Chile UTC-4 at 22:30).
+    const chileLateEvening = {
+      getFullYear: () => 2026,
+      getMonth: () => 5,
+      getDate: () => 15,
+      toISOString: () => '2026-06-16T02:30:00.000Z',
+    } as unknown as Date;
+    expect(localIsoDate(chileLateEvening)).toBe('2026-06-15');
+
+    expect(deriveShift(new Date(2026, 5, 15, 8, 0, 0))).toBe('day');
+    expect(deriveShift(new Date(2026, 5, 15, 16, 0, 0))).toBe('evening');
+    expect(deriveShift(new Date(2026, 5, 15, 22, 30, 0))).toBe('night');
+
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockResp = { data: completeData(), loading: false, error: null };
+    render(<PreShiftRisk />);
+
+    const firstCall = usePreShiftRiskSpy.mock.calls[0];
+    expect(firstCall?.[1]).toEqual({ date: '2026-06-15', shift: 'night' });
+  });
+
+  it('conserva date y shift elegidos al cambiar de proyecto y consulta con el nuevo projectId', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockResp = { data: completeData(), loading: false, error: null };
+    const { rerender } = render(<PreShiftRisk />);
+
+    fireEvent.change(screen.getByTestId('pre-shift-risk-shift'), {
+      target: { value: 'evening' },
+    });
+    fireEvent.change(screen.getByTestId('pre-shift-risk-date'), {
+      target: { value: '2026-07-04' },
+    });
+
+    mockSelectedProject = { id: 'p-2', name: 'Faena Sur' };
+    rerender(<PreShiftRisk />);
+
+    const lastCall = usePreShiftRiskSpy.mock.calls.at(-1);
+    expect(lastCall?.[0]).toBe('p-2');
+    expect(lastCall?.[1]).toEqual({ date: '2026-07-04', shift: 'evening' });
   });
 });

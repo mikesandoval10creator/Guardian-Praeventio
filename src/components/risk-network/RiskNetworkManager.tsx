@@ -40,6 +40,10 @@ export const EDGE_TYPE_LABELS: Record<EdgeType, string> = {
   documented_by: 'Documentado por',
   regulates: 'Regula',
   derived_from: 'Derivado de',
+  // Reconciliados con ZETTELKASTEN_V2_SPEC §3 (2026-12-23).
+  instance_of: 'Instancia de',
+  precedes: 'Precede',
+  physical_proximity: 'Cercanía física',
 };
 
 const EDGE_VIA_LABELS: Record<EdgeType | InverseEdgeType, string> = {
@@ -54,6 +58,9 @@ const EDGE_VIA_LABELS: Record<EdgeType | InverseEdgeType, string> = {
   documents: 'Documenta',
   regulated_by: 'Regulado por',
   leads_to: 'Conduce a',
+  has_instance: 'Tiene instancia',
+  succeeds: 'Sucede a',
+  physical_proximity_of: 'Cercano a',
 };
 
 interface BacklinksResponse {

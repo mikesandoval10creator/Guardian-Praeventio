@@ -7,7 +7,7 @@
 // `hallazgos` collection filtered by processId (best-effort; no schema
 // migration required — empty when none exist).
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, PauseCircle, PlayCircle, ShieldCheck, ListTodo, Search } from 'lucide-react';
 import {
@@ -23,6 +23,7 @@ import { analytics } from '../../services/analytics';
 import { apiAuthHeader } from '../../lib/apiAuth';
 import { humanErrorFromBody } from '../../lib/humanError';
 import { humanErrorMessage } from '../../lib/humanError';
+import { randomId } from '../../utils/randomId';
 
 
 export interface ProcessDetailModalProps {
@@ -54,6 +55,15 @@ export function ProcessDetailModal({ isOpen, process, onClose, onStatusChanged }
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [busy, setBusy] = useState<'pause' | 'resume' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Audit-2026-12-22: one Idempotency-Key per status-change attempt, preserved
+  // across retries for the same target status and cleared on success/close.
+  const statusAttemptKeyRef = useRef<{ target: 'paused' | 'active'; key: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      statusAttemptKeyRef.current = null;
+    }
+  }, [isOpen, process?.id]);
 
   // Subscribe to tasks
   useEffect(() => {
@@ -110,10 +120,15 @@ export function ProcessDetailModal({ isOpen, process, onClose, onStatusChanged }
         setBusy(null);
         return;
       }
+      if (!statusAttemptKeyRef.current || statusAttemptKeyRef.current.target !== next) {
+        statusAttemptKeyRef.current = { target: next, key: randomId() };
+      }
+      const idempotencyKey = statusAttemptKeyRef.current.key;
       const res = await fetch(`/api/processes/${process.id}/status`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
           ...(authHeader ? { 'Authorization': authHeader } : {}),
         },
         body: JSON.stringify({ status: next }),
@@ -122,6 +137,7 @@ export function ProcessDetailModal({ isOpen, process, onClose, onStatusChanged }
         const j = await res.json().catch(() => ({}));
         setError(humanErrorFromBody(j, res.status));
       } else {
+        statusAttemptKeyRef.current = null;
         // 13th wave analytics: a `paused` transition is the canonical
         // tarea/proceso escalation signal — the worker can't progress
         // and is asking for supervisor attention. The `resume` path is

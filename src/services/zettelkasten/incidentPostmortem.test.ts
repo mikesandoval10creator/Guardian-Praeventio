@@ -3,6 +3,7 @@
 // Sprint 34 — incidentPostmortem coverage.
 
 import { describe, it, expect, vi } from 'vitest';
+import { EDGE_TYPES } from './edges';
 import {
   writeIncidentPostmortemNode,
   shouldWritePostmortem,
@@ -138,7 +139,8 @@ describe('writeIncidentPostmortemNode', () => {
 
     expect(edgeWrite!.data.fromNodeId).toBe('incident-inc-001-postmortem');
     expect(edgeWrite!.data.toNodeId).toBe('norma-DS-594');
-    expect(edgeWrite!.data.label).toBe('derives_from_norm');
+    expect(edgeWrite!.data.label).toBe('derived_from');
+    expect(EDGE_TYPES).toContain(edgeWrite!.data.label);
 
     expect(auditWrite!.data.action).toBe('zettelkasten.incident_postmortem_written');
   });

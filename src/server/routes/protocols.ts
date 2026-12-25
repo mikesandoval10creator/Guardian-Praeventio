@@ -7,29 +7,11 @@
 //   POST /:projectId/protocols/tmert     { input }    → TmertResult
 //   POST /:projectId/protocols/planesi   { input }    → PlanesiResult
 //
-// Pure compute — no Firestore writes. Canonical Chilean health protocols:
-// - IPER 5×5 risk matrix (probability × severity)
-// - PREXOR auditory exposure (DS 594 — exchange rate 3 dB)
-// - TMERT musculoskeletal disorders (Protocolo MINSAL 2012)
-// - PLANESI respirable crystalline silica (DS 594 Art. 66 + protocolo
-//   sílice MINSAL Res. Ex. 268/2015 — see src/services/protocols/planesi.ts
-//   for the verified legal sources)
-//
-// Persistence surface (B-protocols — "TMERT/PREXOR invisibles": engines had
-// no persistence/UI). Mirrors the ergonomic_assessments append-only
-// semantics, but writes happen SERVER-SIDE via the Admin SDK (the
-// `protocol_assessments` collection is default-denied for clients — see
-// firestore.rules + security_spec.md):
-//
+// Persistence surface (B-protocols):
 //   POST /:projectId/protocols/tmert/assessments   { input, taskName, workerId? }
 //   POST /:projectId/protocols/prexor/assessments  { measurements, taskName, workerId? }
 //   POST /:projectId/protocols/planesi/assessments { input, taskName, workerId? }
 //   GET  /:projectId/protocols/assessments[?protocol=TMERT|PREXOR|PLANESI]
-//
-// The persisted `result` is ALWAYS recomputed server-side from the raw
-// inputs — a client-supplied verdict is never trusted — and
-// `metadata.author` is stamped from the verified token (F3
-// identity-from-token). Every write emits an audit_logs row.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -50,6 +32,7 @@ import {
 } from '../../services/protocols/iper.js';
 import {
   calculatePrexor,
+  PREXOR_MAX_SHIFT_HOURS,
   type PrexorMeasurement,
 } from '../../services/protocols/prexor.js';
 import {
@@ -118,14 +101,25 @@ router.post(
 );
 
 // ────────────────────────────────────────────────────────────────────────
-// 2. prexor
+// 2. prexor (P180-01: positive duration > 0, at least 1 measurement, shift ≤ 24h)
 // ────────────────────────────────────────────────────────────────────────
 
+const prexorMeasurementsSchema = z
+  .array(
+    z.object({
+      durationHours: z.number().positive().max(PREXOR_MAX_SHIFT_HOURS),
+      levelDbA: z.number().min(0).max(200),
+    }),
+  )
+  .min(1)
+  .max(1000)
+  .refine(
+    (list) => list.reduce((sum, m) => sum + m.durationHours, 0) <= PREXOR_MAX_SHIFT_HOURS,
+    { message: `PREXOR: total durationHours cannot exceed ${PREXOR_MAX_SHIFT_HOURS} hours` },
+  ) as unknown as z.ZodType<PrexorMeasurement[]>;
+
 const prexorSchema = z.object({
-  measurements: z.array(z.object({
-    durationHours: z.number().min(0).max(24),
-    levelDbA: z.number().min(0).max(200),
-  })).max(1000) as unknown as z.ZodType<PrexorMeasurement[]>,
+  measurements: prexorMeasurementsSchema,
 });
 
 router.post(
@@ -243,10 +237,6 @@ const ASSESSMENTS_COLLECTION = 'protocol_assessments';
 const PROTOCOL_KINDS = ['TMERT', 'PREXOR', 'PLANESI'] as const;
 type ProtocolKind = (typeof PROTOCOL_KINDS)[number];
 
-// Shared metadata for a persisted assessment. `taskName` is the puesto de
-// trabajo / tarea evaluada (the unit the MINSAL protocols evaluate);
-// `workerId` is optional because both protocols can evaluate a GES (grupo de
-// exposición similar) rather than a single worker.
 const assessmentMetaShape = {
   taskName: z.string().min(1).max(200),
   workerId: z.string().min(1).max(128).optional(),
@@ -264,15 +254,7 @@ const tmertAssessmentSchema = z.object({
 });
 
 const prexorAssessmentSchema = z.object({
-  measurements: z
-    .array(
-      z.object({
-        durationHours: z.number().min(0).max(24),
-        levelDbA: z.number().min(0).max(200),
-      }),
-    )
-    .min(1)
-    .max(1000) as unknown as z.ZodType<PrexorMeasurement[]>,
+  measurements: prexorMeasurementsSchema,
   ...assessmentMetaShape,
 });
 
@@ -306,8 +288,6 @@ async function persistAssessment({
   result,
   auditSummary,
 }: PersistArgs) {
-  // Server-stamped fields: author comes from the verified token, computedAt
-  // from the server clock. Nothing client-supplied can spoof either.
   const docBody = {
     projectId,
     protocol,
@@ -325,9 +305,6 @@ async function persistAssessment({
     .collection(ASSESSMENTS_COLLECTION)
     .add(docBody);
 
-  // Audit-log invariant (CLAUDE.md #3/#14): awaited; the helper swallows
-  // Firestore failures internally (logs at ERROR + returns false) so an
-  // audit hiccup can never 5xx the already-persisted assessment.
   await auditServerEvent(
     req,
     `protocols.${protocol.toLowerCase()}.assessment_recorded`,

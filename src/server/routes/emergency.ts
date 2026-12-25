@@ -1,26 +1,12 @@
 // Praeventio Guard — Sprint 14.
 //
-// POST /api/emergency/sos — worker-initiated SOS alert. The mobile client
-// (SOSButton with 3s long-press confirmation) calls this endpoint with an
-// optional GPS fix and the active project. The server:
-//
-//   1. Authenticates via verifyAuth.
-//   2. Asserts project membership (cross-tenant SOS would be a privacy leak —
-//      a worker on project A could spam supervisors of project B otherwise).
-//   3. Writes the alert to `tenants/{tenantId}/emergency_alerts/{alertId}`
-//      with `{type, uid, projectId, geo, createdAt}`.
-//   4. Multicasts an FCM payload to all supervisor/gerente/prevencionista
-//      role members of the project that have an `fcmToken` in their
-//      project-member doc (mirrors the existing /api/emergency/notify-brigada
-//      pattern in server.ts).
-//
-// Tenancy: each project belongs to a tenant. We resolve `tenantId` from the
-// `projects/{projectId}.tenantId` field; if absent (legacy projects) we
-// fall back to `projectId` itself so the write still lands in a per-project
-// namespace and tests can assert against a deterministic path.
-//
-// Rate limit: 10 SOS per minute per uid. Honest workers don't spam SOS;
-// this caps a compromised token / runaway script from filling Firestore.
+// POST /api/emergency/sos — worker-initiated SOS alert.
+// POST /api/emergency/notify-brigada — supervisor-initiated brigade activation
+//   (P130-01: supports `simulation: true` dry-run without FCM fan-out and
+//    enforces SUPERVISOR_ROLES on real alerts).
+// POST /api/emergency/delivery — authoritative ACK for check-in, triage and
+//   project emergency lifecycle packets.
+// POST /api/emergency/dispatch-summary — server-side audit for dispatch summary.
 
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -38,15 +24,7 @@ import { sendMulticastChunked } from '../utils/fcmMulticast.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
 
-// Sprint 22 Bucket AA — request-scoped tracing on the SOS path. Emergency
-// notifications are CRITICAL to correlate end-to-end (push fan-out
-// failures, missing tokens, Firestore lag).
 import { tracedAsync } from '../../services/observability/tracing.js';
-// Sprint 22 Bucket Y — email fallback when FCM push fails or no
-// supervisor has a registered token. Resend service is constructed
-// lazily from env so dev environments without RESEND_API_KEY still
-// boot; `EmailService.fromEnv()` returns null in that case and we
-// silently skip the email step.
 import { EmailService } from '../../services/email/resendService.js';
 import { sosBackupTemplate } from '../../services/email/templates.js';
 
@@ -62,11 +40,6 @@ export const sosLimiter = rateLimit({
   windowMs: 60_000,
   max: 10,
   keyGenerator: sosLimiterKey,
-  // E2E harness: a full-stack spec (and its Playwright retries) legitimately
-  // fires the real SOS several times, and the prod 10/min guard must not turn
-  // that into a 429 that masks the actual alert write. Bypass ONLY under
-  // E2E_MODE (never production — verifyAuth already fatals on
-  // NODE_ENV=production && E2E_MODE=1). Prod rate-limiting is unchanged.
   skip: () => process.env.E2E_MODE === '1' && process.env.NODE_ENV !== 'production',
   standardHeaders: true,
   legacyHeaders: false,
@@ -75,40 +48,13 @@ export const sosLimiter = rateLimit({
 
 const SUPERVISOR_ROLES = new Set(['supervisor', 'gerente', 'prevencionista', 'admin']);
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Sprint 27 P0 H7 — cross-collection FCM token cache.
-//
-// Background: `push.ts` writes registered tokens to `users/{uid}.fcmTokens`
-// (an array, via arrayUnion). The legacy SOS fan-out path read
-// `projects/{id}/members/{uid}.fcmToken` (singular). Nobody synchronized
-// the two, so `notified` was always 0 — the brigade's phones never rang.
-//
-// Fix (option 1 / single source of truth): for each project member,
-// resolve their tokens cross-collection from `users/{memberUid}.fcmTokens`
-// and union them with any legacy `members/{uid}.fcmToken` value still on
-// the member doc. Dedupe via Set before sending.
-//
-// Cache: TTL 5 min keyed by uid. SOS bursts (e.g. a brigade leader hitting
-// the button repeatedly during an active incident) shouldn't hammer
-// `users/*` reads. The cache is process-local — no Redis needed; pods
-// rotate often enough that staleness is bounded.
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
 const USER_TOKEN_CACHE_TTL_MS = 5 * 60_000; // 5 minutes
 const userTokenCache = new Map<string, { tokens: string[]; expiresAt: number }>();
 
-/** Test-only: clear the in-process cache between cases. Not exported via
- *  the default router export; tests `import { __clearUserTokenCache }`. */
 export function __clearUserTokenCache(): void {
   userTokenCache.clear();
 }
 
-/**
- * Read `users/{uid}.fcmTokens` (array) with a TTL cache. Returns `[]` when
- * the doc doesn't exist or the field is missing/empty. Errors are swallowed
- * to a `[]` return — a single user-doc read failing must never block the
- * SOS fan-out.
- */
 async function getUserTokensCached(
   uid: string,
   db: FirebaseFirestore.Firestore,
@@ -128,10 +74,6 @@ async function getUserTokensCached(
       }
     }
   } catch (err: any) {
-    // A transient read failure MUST NOT poison the cache: memoizing [] here
-    // would silently exclude this supervisor from the fan-out for the whole
-    // TTL, in the middle of an emergency. Degrade to [] for THIS call only and
-    // let the next SOS re-read.
     logger.warn('sos_user_token_lookup_failed', { uid, message: err?.message });
     return [];
   }
@@ -157,38 +99,14 @@ function validateGeo(g: unknown): GeoPoint | null {
   return { lat, lng };
 }
 
-/**
- * Send an FCM payload to every member of `projectId` whose role is in
- * `SUPERVISOR_ROLES`. Mirrors the existing `notify-brigada` pattern: reads
- * `projects/{projectId}/members` and forwards via `sendEachForMulticast`.
- *
- * Exported separately so a future generic `sendToProjectRole(projectId,
- * role, payload)` helper can adopt this same shape without churning the
- * call sites.
- */
 type EmergencyPushPayload = {
   title: string;
   body: string;
   data?: Record<string, string>;
 };
 
-/**
- * The Android notification channel that surfaces critical alerts (SOS,
- * manDown, evacuation, gas-alert) as 911-grade alarms even when the screen
- * is off. The channel itself is declared in
- * `android/app/src/main/AndroidManifest.xml` (IMPORTANCE_HIGH). Without this
- * `notification.channel_id`, FCM falls back to the default channel and the
- * alarm does not surface — closing the vida-safety gap noted in the
- * Android Launch Triage audit (Notion id 3ccaa66d-73fe-81e2-8efe-d24072b0da74)
- * and the v1.0.0 master plan §3.1 + §3.4.
- */
 export const PRAEVENTIO_EMERGENCY_CHANNEL_ID = 'praeventio_emergency';
 
-/**
- * Build the exact cross-platform message passed to Firebase Admin.
- * Keeping construction pure makes the life-safety delivery contract
- * executable without mocking Firestore membership traversal.
- */
 export function buildEmergencyMulticastMessage(
   tokens: string[],
   payload: EmergencyPushPayload,
@@ -230,17 +148,6 @@ export async function sendToProjectSupervisors(
   const tokenSet = new Set<string>();
   const supervisorEmails: string[] = [];
 
-  // Sprint 27 P0 H7 — cross-collection lookup. The canonical token store
-  // is `users/{uid}.fcmTokens` (array, written by /api/push/register-token
-  // via arrayUnion). For each supervisor member of the project we union
-  // those tokens with any legacy `members/{uid}.fcmToken` (singular) that
-  // a not-yet-migrated installation may still carry. The Set deduplicates
-  // across both sources so a single device with a token in both locations
-  // is notified exactly once.
-  // First pass (sync): filter supervisor members, collect the legacy
-  // members/{uid}.fcmToken + email, and capture the uids whose canonical
-  // users/{uid}.fcmTokens we must read. The legacy fallback keeps not-yet-
-  // migrated installations working; canonical tokens are unioned on top below.
   const supervisorUids: string[] = [];
   for (const memberDoc of membersSnap.docs) {
     const data = memberDoc.data();
@@ -252,16 +159,9 @@ export async function sendToProjectSupervisors(
     if (typeof data?.email === 'string' && data.email) {
       supervisorEmails.push(data.email);
     }
-    // memberDoc.id is the member uid in `projects/{id}/members/{uid}`.
     supervisorUids.push(memberDoc.id);
   }
 
-  // Second pass (parallel): the canonical users/{uid}.fcmTokens reads are
-  // independent — fan them out CONCURRENTLY so the emergency push isn't gated
-  // on N serial Firestore round-trips (this runs on the /sos and /notify-
-  // brigada critical path). getUserTokensCached swallows per-uid read failures
-  // to [], so one slow/failed read can't reject the batch; the Set union is
-  // order-independent, so dedup is unaffected by completion order.
   const perMemberTokens = await Promise.all(
     supervisorUids.map((uid) => getUserTokensCached(uid, db)),
   );
@@ -275,13 +175,6 @@ export async function sendToProjectSupervisors(
   if (tokens.length === 0) {
     return { notified: 0, failed: 0, supervisorEmails };
   }
-  // [P0][VIDA-SAFETY] Hy3-audit 3c2aa66d-73fe-8185-b3da-e8ae82132720
-  // (reabierto 2026-08-24): sendEachForMulticast rechaza batches >500
-  // tokens. Proyectos grandes con brigada amplia recibían 0
-  // notificaciones de emergencia — SOS/alertas críticas perdidas
-  // sin reintento. sendMulticastChunked parte el array en chunks
-  // de FCM_MULTICAST_MAX_TOKENS, agrega results, y registra
-  // chunks fallidos via logger.warn.
   const result = await sendMulticastChunked(
     messaging,
     tokens,
@@ -296,15 +189,7 @@ export async function sendToProjectSupervisors(
 
 const router = Router();
 
-// Audit 2026-07-02 §3.1 #5 (VIDA): server-side idempotency. A retried SOS
-// whose first POST reached the server but whose response was lost (flaky
-// mobile network) replays the recorded response instead of creating a second
-// emergency_alerts doc and re-firing the FCM/email fan-out. Semantics
-// (idempotencyKey middleware, Stripe pattern): header absent → passes through
-// (legacy clients keep working); cache-read failure → handler runs anyway
-// (fail-open: a SOS must never be blocked by its own safety net); only 2xx
-// responses are cached (a 500 stays retryable against fresh state).
-// sosLimiter stays BEFORE the middleware per its concurrency contract.
+// Worker-initiated SOS — untouched by P130-01 role gate (any project member can SOS).
 router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) => {
   const callerUid = req.user!.uid;
   const callerEmail: string | null = req.user!.email ?? null;
@@ -361,9 +246,6 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
         clientTimestamp: timestamp ?? null,
         createdAt: FieldValue.serverTimestamp(),
       });
-    // Directive #14: audit failure is SEVERE but non-blocking. A Firestore
-    // outage on this write must NOT abort the fan-out — the worker's SOS still
-    // has to reach a responder. Log + capture, then carry on.
     try {
       await db.collection('audit_logs').add({
         action: 'emergency.sos',
@@ -396,7 +278,7 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
         () => sendToProjectSupervisors(
           projectId,
           {
-            title: 'ðŸ†˜ SOS recibido',
+            title: '🆘 SOS recibido',
             body: `Trabajador solicita ayuda en proyecto ${projectId}`,
             data: {
               projectId,
@@ -413,8 +295,6 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
       pushFailed = result.failed;
       supervisorEmails = result.supervisorEmails;
     } catch (fcmErr: any) {
-      // FCM fan-out failure must NOT fail the SOS write — the worker still
-      // needs the audit row + alert doc so a human dispatcher can pick up.
       logger.error('sos_fcm_fanout_failed', {
         uid: callerUid,
         projectId,
@@ -422,10 +302,6 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
       });
     }
 
-    // Sprint 22 Bucket Y — email fallback when push delivery is partial
-    // (some tokens failed) OR zero (no registered devices). Best-effort:
-    // failure to email never bubbles up; the SOS Firestore row is the
-    // authoritative artifact.
     let emailedSupervisors = 0;
     const shouldEmailFallback =
       supervisorEmails.length > 0 && (notified === 0 || pushFailed > 0);
@@ -450,7 +326,7 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
           const batch = await emailService.sendBatch(
             supervisorEmails.map((email) => ({
               to: email,
-              subject: `ðŸš¨ SOS — ${workerName} en ${projectName}`,
+              subject: `🚨 SOS — ${workerName} en ${projectName}`,
               html,
               tag: 'sos-backup',
             })),
@@ -472,11 +348,6 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
       }
     }
 
-    // `delivered` = the SOS actually REACHED a responder (a push landed OR a
-    // backup email was sent). The Firestore row is always written (ok:true), but
-    // when nobody was reached the client MUST NOT show a "supervisores
-    // notificados" success — it falls through to the tel: deeplink + offline
-    // retry instead. Surface the zero-reach case in logs so ops can see it.
     const delivered = notified > 0 || emailedSupervisors > 0;
     if (!delivered) {
       logger.warn('sos_zero_reach', {
@@ -509,23 +380,6 @@ router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) =
   }
 });
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// POST /api/emergency/notify-brigada — supervisor-initiated brigade
-// activation. Sprint 32 audit P0: previously inlined in server.ts:691 with
-// a bug regression of H7 (only read `members/{uid}.fcmToken` singular,
-// missing the canonical `users/{uid}.fcmTokens` array). Migrated here so
-// it reuses `sendToProjectSupervisors` (cross-collection lookup + cache).
-// Distinct from /sos: callable by supervisor/admin to notify the BRIGADE
-// of a project-wide event, regardless of who dispatched it.
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// 2026-05-16 (Codex fix #275 follow-up): agregamos tipos de emergencia
-// que faltaban en el enum y que vidas dependen de poder reportar:
-//   - tsunami: CoastalEmergencyMap dispara el botón emite-alerta (Sprint D)
-//   - flood: inundación urbana/rural separada de tsunami
-//   - earthquake: sismo (puede ir como 'collapse' pero merece su propio bucket)
-//   - volcanic: ceniza/lava/lahar — VolcanicEruptionMap
-//   - storm: viento blanco / temporales severos
-// El enum sigue cerrado: backend rechaza valores arbitrarios.
 const NotifyBrigadaSchema = z.object({
   projectId: z.string().min(1).max(128),
   emergencyType: z.enum([
@@ -543,6 +397,8 @@ const NotifyBrigadaSchema = z.object({
     'other',
   ]),
   message: z.string().max(500).optional(),
+  /** P130-01: dry-run drill mode — logs without firing any real FCM push. */
+  simulation: z.boolean().optional(),
 });
 
 router.post(
@@ -551,7 +407,7 @@ router.post(
   idempotencyKey(),
   validate(NotifyBrigadaSchema),
   async (req, res) => {
-    const { projectId, emergencyType, message } = req.body as z.infer<
+    const { projectId, emergencyType, message, simulation } = req.body as z.infer<
       typeof NotifyBrigadaSchema
     >;
     const callerUid = req.user!.uid;
@@ -559,8 +415,6 @@ router.post(
     const db = getFirestore();
 
     try {
-      // Membership gate: caller must belong to the project. Prevents a
-      // compromised token on tenant A from spamming tenant B brigades.
       await assertProjectMember(callerUid, projectId, db);
     } catch (err) {
       if (err instanceof ProjectMembershipError) {
@@ -578,6 +432,60 @@ router.post(
       });
     }
 
+    // P130-01: simulation / dry-run path — never fans out real FCM pushes.
+    if (simulation === true) {
+      logger.info('notify_brigada_simulation', {
+        uid: callerUid,
+        projectId,
+        emergencyType,
+      });
+      return res.json({
+        ok: true,
+        simulated: true,
+        delivered: false,
+        notified: 0,
+        failed: 0,
+        message: 'simulacro — no se envió ningún push',
+      });
+    }
+
+    // P130-01: real brigade fan-out requires supervisor/admin role (mirrors
+    // `/delivery` resolution role check; worker-initiated `/sos` stays open).
+    try {
+      const tokenRole = req.user?.role as string | undefined;
+      const isTokenAdmin = Boolean((req.user as { admin?: boolean } | undefined)?.admin);
+      let hasSupervisorRole =
+        isTokenAdmin || (typeof tokenRole === 'string' && SUPERVISOR_ROLES.has(tokenRole));
+      if (!hasSupervisorRole) {
+        const memberSnap = await db
+          .collection('projects')
+          .doc(projectId)
+          .collection('members')
+          .doc(callerUid)
+          .get();
+        const memberRole = memberSnap.exists
+          ? (memberSnap.data() as { role?: string } | undefined)?.role
+          : undefined;
+        hasSupervisorRole =
+          typeof memberRole === 'string' && SUPERVISOR_ROLES.has(memberRole);
+      }
+      if (!hasSupervisorRole) {
+        logger.warn('notify_brigada_forbidden_role', {
+          uid: callerUid,
+          projectId,
+          role: tokenRole ?? null,
+        });
+        return res.status(403).json({ error: 'forbidden' });
+      }
+    } catch (roleErr: any) {
+      logger.error('notify_brigada_role_check_failed', {
+        uid: callerUid,
+        projectId,
+        message: roleErr?.message,
+      });
+      return res.status(500).json({ error: 'notify_brigada_failed' });
+    }
+
     try {
       const result = await tracedAsync(
         'emergency.notify_brigada.handler',
@@ -585,7 +493,7 @@ router.post(
         () => sendToProjectSupervisors(
           projectId,
           {
-            title: `ðŸš¨ Emergencia: ${emergencyType}`,
+            title: `🚨 Emergencia: ${emergencyType}`,
             body: message ?? `Activación de brigada requerida en proyecto ${projectId}`,
             data: {
               projectId,
@@ -598,10 +506,6 @@ router.post(
         ),
       );
 
-      // Audit trail — same shape as /sos so dashboards can union the streams.
-      // Directive #14: the push already fired above; a failed audit write must
-      // NOT turn this into a 500 that the client retries — that would re-fan-out
-      // to the whole brigade. Log + capture, then still return success.
       try {
         await db.collection('audit_logs').add({
           action: 'emergency.notify_brigada',
@@ -629,9 +533,6 @@ router.post(
         captureRouteError(auditErr, 'emergency.notify_brigada.audit', { projectId });
       }
 
-      // `delivered` mirrors /sos: true only if a push actually landed. When zero
-      // supervisors were reached the client MUST NOT show a "brigada notificada"
-      // success — surface it so ops (and the caller) can escalate manually.
       const delivered = result.notified > 0;
       if (!delivered) {
         logger.warn('notify_brigada_zero_reach', {
@@ -724,11 +625,6 @@ async function deliverEmergencyFanout(
   }
 }
 
-// POST /api/emergency/delivery — authoritative ACK for check-in, triage and
-// project emergency lifecycle packets. The client outbox retries this endpoint
-// with the same Idempotency-Key until the server confirms persistence. Writes
-// use deterministic document ids so the endpoint remains safe even when a
-// response is lost after the Admin SDK commit.
 router.post(
   '/delivery',
   verifyAuth,
@@ -976,13 +872,6 @@ router.post(
   },
 );
 
-// POST /api/emergency/dispatch-summary — server-side audit for the
-// human-in-the-loop dispatch summary. The client builds the text locally
-// (it includes consented medical fields and must not be persisted), but the
-// FACT that a supervisor generated it for a call belongs in audit_logs.
-//
-// The body contains only structured, non-secret metadata. The summary text
-// and medical field values are deliberately NOT accepted.
 const dispatchSummaryAuditSchema = z.object({
   projectId: z.string().min(1).max(200),
   eventType: z.enum([
@@ -1025,21 +914,15 @@ router.post(
       'medical_emergency_dispatch',
       'emergency',
       {
-        // No workerUid here: the client does not know the affected worker and
-        // an unverified uid in an audit row would be a false assertion. The
-        // actor (caller) is stamped from the token by auditServerEvent.
         eventType: input.eventType,
         regionCode: input.regionCode,
         includedMedicalFields: input.includedMedicalFields,
         summaryLength: input.summaryLength,
         generatedAt: input.generatedAt ?? null,
-        // NEVER store the summary or any medical value.
       },
       { projectId: input.projectId },
     );
 
-    // Audit failure must not block the emergency UI (the helper logs and
-    // captures it). The caller can see `audited:false` for observability.
     return res.json({ accepted: true, audited });
   },
 );
