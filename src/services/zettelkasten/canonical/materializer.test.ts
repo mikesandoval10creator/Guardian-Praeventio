@@ -3,6 +3,7 @@ import {
   materializeNode,
   dematerializeNode,
   bernoulliTypeToCanonicalNodeType,
+  resolveCanonicalKind,
   canonicalNodePath,
   parseCanonicalNodePath,
   materializeBatch,
@@ -372,5 +373,64 @@ describe('materializeBatch', () => {
       { zkNodeId: 'zk-unknown', reason: 'invalid_type' },
       { zkNodeId: 'zk-nan', reason: 'invalid_metadata' },
     ]);
+  });
+});
+
+describe('PR 1A-2 — canonicalKind y flowStage', () => {
+  it('canonicalKind se calcula y NO pisa sourceType ni el round-trip', () => {
+    const node = materializeNode({
+      zkNodeId: 'zk-canon-1',
+      payload: samplePayload({ type: 'incident-reported' }),
+      projectId: 'proj-1',
+      tenantId: 'tenant-A',
+      now: NOW,
+    });
+    expect(node.metadata.canonicalKind).toBe('incident-reported');
+    expect(node.metadata.sourceType).toBe('incident-reported');
+    const back = dematerializeNode(node);
+    expect(back.type).toBe('incident-reported');
+  });
+
+  it('canonicalKind resuelve los 2 alias homologados', () => {
+    expect(resolveCanonicalKind('investigation-opened')).toBe('incident-investigation-opened');
+    expect(resolveCanonicalKind('lesson-published')).toBe('lessons-learned-published');
+    expect(resolveCanonicalKind('incident-reported')).toBe('incident-reported');
+  });
+
+  it('no confunde claves de Object.prototype con un id del catálogo', () => {
+    expect(resolveCanonicalKind('toString')).toBe('toString');
+    expect(resolveCanonicalKind('constructor')).toBe('constructor');
+  });
+
+  it('flowStage preserva la etapa EPP sin ensuciar canonicalKind (caso testigo)', () => {
+    // Las 7 etapas EPP viajan con payload.type='safety-learning' y la etapa real
+    // en metadata.sourceType. Antes esa etapa se perdia (sourceType se sobrescribia).
+    const node = materializeNode({
+      zkNodeId: 'zk-epp-1',
+      payload: samplePayload({
+        type: 'safety-learning',
+        metadata: { sourceType: 'epp-inspection-event', inspectionId: 'insp-1' },
+      }),
+      projectId: 'proj-1',
+      tenantId: 'tenant-A',
+      now: NOW,
+    });
+    expect(node.metadata.canonicalKind).toBe('safety-learning');
+    expect(node.metadata.flowStage).toBe('epp-inspection-event');
+    expect(node.metadata.sourceType).toBe('safety-learning');
+    // y el round-trip sigue intacto
+    expect(dematerializeNode(node).type).toBe('safety-learning');
+  });
+
+  it('flowStage NO se escribe cuando coincide con payload.type', () => {
+    const node = materializeNode({
+      zkNodeId: 'zk-canon-2',
+      payload: samplePayload({ type: 'incident-reported' }),
+      projectId: 'proj-1',
+      tenantId: 'tenant-A',
+      now: NOW,
+    });
+    expect(node.metadata.flowStage).toBeUndefined();
+    expect(Object.hasOwn(node.metadata, 'flowStage')).toBe(false);
   });
 });
