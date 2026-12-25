@@ -1,8 +1,7 @@
 // Real-router supertest for §69-71 Driving Safety (critical routes + driver
-// fitness). 6 endpoints. Relevant to "accidente de trayecto" + the directive
-// that we RECOMMEND (canOperate/blockers) rather than block. Mounted via
-// fakeFirestore; computeDriverScore mocked. (Sibling drivingSafety.test.ts
-// covers the pure service; this covers the actual router.)
+// fitness). Mounted via fakeFirestore; computeDriverScore mocked.
+// Audit-2026-08-31: verifies role gate policy on route create & alert resolve,
+// while keeping alert raise open to any project member.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -21,7 +20,10 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
   verifyAuth: (req: Request, res: Response, next: NextFunction) => {
     const uid = req.header('x-test-uid');
     if (!uid) return void res.status(401).json({ error: 'unauthorized' });
-    (req as Request & { user: { uid: string } }).user = { uid };
+    const role = req.header('x-test-role');
+    (req as Request & { user: { uid: string; role?: string } }).user = role
+      ? { uid, role }
+      : { uid };
     next();
   },
 }));
@@ -53,6 +55,16 @@ function buildApp() {
 const ROUTES = 'tenants/t1/projects/p1/driving_routes';
 const DRIVERS = 'tenants/t1/projects/p1/driving_drivers';
 const uid = (u = 'u1') => ({ 'x-test-uid': u });
+const roleUid = (role: string, u = 'u1') => ({
+  'x-test-uid': u,
+  'x-test-role': role,
+});
+
+function auditActions(): string[] {
+  return [...H.db!._store.entries()]
+    .filter(([k]) => k.startsWith('audit_logs/'))
+    .map(([, v]) => String((v as { action?: unknown }).action ?? ''));
+}
 
 beforeEach(() => {
   vi.mocked(assertProjectMember).mockReset().mockResolvedValue(undefined as never);
@@ -81,7 +93,7 @@ describe('driving routes', () => {
   it('POST routes creates a route (201) and sanitizes hazards', async () => {
     const res = await request(buildApp())
       .post('/api/sprint-k/p1/driving/routes')
-      .set(uid())
+      .set(roleUid('supervisor'))
       .send({ name: 'R', origin: 'A', destination: 'B', distanceKm: 12, criticality: 'high', hazards: ['cliff', 'BOGUS'] });
     expect(res.status).toBe(201);
     expect(res.body.route.hazards).toEqual(['cliff']); // BOGUS dropped
@@ -98,8 +110,9 @@ describe('driving routes', () => {
 
     const resolve = await request(buildApp())
       .post('/api/sprint-k/p1/driving/routes/r1/alert')
-      .set(uid())
+      .set(roleUid('supervisor'))
       .send({ kind: 'icy', resolve: true });
+    expect(resolve.status).toBe(200);
     expect(resolve.body.activeAlert).toBeNull();
 
     const missing = await request(buildApp())
@@ -108,6 +121,111 @@ describe('driving routes', () => {
       .send({ kind: 'fog' });
     expect(missing.status).toBe(404);
   });
+
+  describe('role gate policy (Audit-2026-08-31)', () => {
+    const routeBody = {
+      name: 'Cuesta Sur',
+      origin: 'Base',
+      destination: 'Faena',
+      distanceKm: 22,
+      criticality: 'extreme',
+      hazards: ['cliff'],
+    };
+
+    it('POST routes as supervisor returns 201, persists route and audits drivingSafety.route.create', async () => {
+      const res = await request(buildApp())
+        .post('/api/sprint-k/p1/driving/routes')
+        .set(roleUid('supervisor', 'sup-1'))
+        .send(routeBody);
+      expect(res.status).toBe(201);
+      expect(res.body.ok).toBe(true);
+      const storedRoutes = [...H.db!._store.keys()].filter((k) => k.startsWith(`${ROUTES}/`));
+      expect(storedRoutes).toHaveLength(1);
+      expect(auditActions()).toContain('drivingSafety.route.create');
+    });
+
+    it('POST routes as admin returns 201', async () => {
+      const res = await request(buildApp())
+        .post('/api/sprint-k/p1/driving/routes')
+        .set(roleUid('admin', 'adm-1'))
+        .send(routeBody);
+      expect(res.status).toBe(201);
+      expect(res.body.ok).toBe(true);
+    });
+
+    it('POST routes as non-supervisor (worker) returns 403, writes nothing and audits unauthorized', async () => {
+      const res = await request(buildApp())
+        .post('/api/sprint-k/p1/driving/routes')
+        .set(roleUid('worker', 'w-1'))
+        .send(routeBody);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('forbidden_role');
+      const storedRoutes = [...H.db!._store.keys()].filter((k) => k.startsWith(`${ROUTES}/`));
+      expect(storedRoutes).toHaveLength(0);
+      expect(auditActions()).toContain('drivingSafety.route.create.unauthorized');
+    });
+
+    it('POST alert raise as non-supervisor (worker) succeeds (200) and audits drivingSafety.route.alert.raise', async () => {
+      H.db!._seed(`${ROUTES}/r1`, { name: 'R', criticality: 'high', activeAlert: null, alertHistory: [] });
+      const res = await request(buildApp())
+        .post('/api/sprint-k/p1/driving/routes/r1/alert')
+        .set(roleUid('worker', 'w-1'))
+        .send({ kind: 'accident_reported', note: 'vehículo detenido en curva' });
+      expect(res.status).toBe(200);
+      expect(res.body.activeAlert.kind).toBe('accident_reported');
+      expect(auditActions()).toContain('drivingSafety.route.alert.raise');
+    });
+
+    it('POST alert resolve as non-supervisor (worker) returns 403, keeps alert active and audits unauthorized', async () => {
+      const activeAlert = {
+        kind: 'debris',
+        note: 'rocas en calzada',
+        flaggedAt: '2026-12-22T10:00:00.000Z',
+        flaggedBy: 'w-1',
+        resolvedAt: null,
+      };
+      H.db!._seed(`${ROUTES}/r1`, {
+        name: 'R',
+        criticality: 'high',
+        activeAlert,
+        alertHistory: [],
+      });
+
+      const res = await request(buildApp())
+        .post('/api/sprint-k/p1/driving/routes/r1/alert')
+        .set(roleUid('worker', 'w-2'))
+        .send({ kind: 'debris', resolve: true });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('forbidden_role');
+
+      const routeAfter = H.db!._store.get(`${ROUTES}/r1`) as { activeAlert?: unknown } | undefined;
+      expect(routeAfter?.activeAlert).toEqual(activeAlert);
+      expect(auditActions()).toContain('drivingSafety.route.alert.resolve.unauthorized');
+    });
+
+    it('POST alert resolve as supervisor returns 200, clears activeAlert and audits drivingSafety.route.alert.resolve', async () => {
+      H.db!._seed(`${ROUTES}/r1`, {
+        name: 'R',
+        criticality: 'high',
+        activeAlert: {
+          kind: 'fog',
+          note: 'niebla densa',
+          flaggedAt: '2026-12-22T10:00:00.000Z',
+          flaggedBy: 'w-1',
+          resolvedAt: null,
+        },
+        alertHistory: [],
+      });
+
+      const res = await request(buildApp())
+        .post('/api/sprint-k/p1/driving/routes/r1/alert')
+        .set(roleUid('supervisor', 'sup-1'))
+        .send({ kind: 'fog', resolve: true });
+      expect(res.status).toBe(200);
+      expect(res.body.activeAlert).toBeNull();
+      expect(auditActions()).toContain('drivingSafety.route.alert.resolve');
+    });
+  });
 });
 
 describe('drivers + ranking', () => {
@@ -115,15 +233,6 @@ describe('drivers + ranking', () => {
     H.db!._seed(`${DRIVERS}/w1`, { hoursThisWeek: 5, licenseClass: 'B' });
     const res = await request(buildApp())
       .post('/api/sprint-k/p1/driving/drivers/w1/journey')
-      // [Hy3-audit] Resolves [Audit-2026-08-31] DrivingSafety journey —
-      // cualquier miembro puede mutar el perfil de otro uid. The
-      // previous test used uid() (default 'u1') to hit the journey
-      // endpoint for target 'w1', which was the bug in production
-      // form: a different uid could mutate w1's profile. The fix
-      // requires caller === target (self-service) OR supervisor/
-      // admin role. The test was enshrining the cross-member bug;
-      // updated to use self-service (caller=w1) so the happy path
-      // exercises the contract.
       .set(uid('w1'))
       .send({ action: 'end', journeyId: 'j1', hours: 3 });
     expect(res.status).toBe(200);
@@ -132,24 +241,14 @@ describe('drivers + ranking', () => {
     expect(journeyKeys.length).toBe(1);
   });
 
-  // [Hy3-audit] Adversarial: caller !== target and caller has no
-  // supervisor/admin role MUST be rejected with 403. Resolves
-  // [Audit-2026-08-31] DrivingSafety journey — cualquier miembro
-  // puede mutar el perfil de otro uid.
   it('POST journey with caller !== target and non-supervisor role returns 403', async () => {
     H.db!._seed(`${DRIVERS}/w1`, { hoursThisWeek: 5, licenseClass: 'B' });
-    // caller = u1 (default), target = w1 — different uids, caller has
-    // no special role.
     const res = await request(buildApp())
       .post('/api/sprint-k/p1/driving/drivers/w1/journey')
       .set(uid())
       .send({ action: 'end', journeyId: 'j1', hours: 3 });
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('cross_member_write_not_permitted');
-    // hoursThisWeek MUST NOT have changed — the write is rejected
-    // before reaching the Firestore adapter. _seed spreads the
-    // object directly into the store, so `_store.get(path)`
-    // returns the doc shape (no `.data` wrapper).
     const driverAfter = H.db!._store.get(`${DRIVERS}/w1`);
     expect(driverAfter?.hoursThisWeek).toBe(5);
   });
@@ -222,7 +321,6 @@ describe('drivers + ranking', () => {
     expect(fatigado.blockers.some((b) => /Fatiga crítica/i.test(b))).toBe(true);
     expect(sano.canOperate).toBe(true);
 
-    // Exact parity between GET /driving/ranking and direct computeDriverScore (DriverScoreCard path).
     const direct = actual.computeDriverScore({
       workerUid: 'fatigado',
       licenseClass: 'A4',
@@ -253,24 +351,10 @@ describe('drivers + ranking', () => {
     expect(res.body.ranking[0].fatigueScore).toBe(0);
   });
 
-  // [Hy3-audit] Adversarial probes — fail-closed read degradation.
-  // Resolves [Audit-2026-08-31] DrivingSafety — error de lectura Firestore
-  // se convierte en 200 vacío. Before this fix, a backend outage was
-  // indistinguishable from a project with no routes/drivers (UI shows
-  // "No hay rutas/conductores"). For a SAFETY feature, a silent outage
-  // that masks real drivers is worse than a 503 — the operator must know
-  // the data they are about to act on is missing because the backend is
-  // down, not because there is genuinely nothing to see.
   describe('fail-closed on read degradation', () => {
     it('GET ranking: 503 + Retry-After when Firestore reads fail (NOT 200 with empty list)', async () => {
-      // Scope the failure to the driving_drivers collection only — guard()
-      // must succeed so we exercise the actual handler behavior, not the
-      // membership guard's own error handling.
       H.db!._failReads('driving_drivers');
       const res = await request(buildApp()).get('/api/sprint-k/p1/driving/ranking').set(uid());
-      // The previous bug was 200 + ranking:[] — operator sees "no drivers"
-      // and concludes there are no safety risks. After fix: 503 with body
-      // describing the degraded state and a Retry-After hint.
       expect(res.status).toBe(503);
       expect(res.body.error).toMatch(/driving\.read\.failed|degraded|unavailable/i);
       expect(res.headers['retry-after']).toBeDefined();
@@ -285,8 +369,6 @@ describe('drivers + ranking', () => {
     });
 
     it('happy path: 200 + empty arrays on a project with NO docs (not a read failure)', async () => {
-      // Sanity check: an EMPTY project must still return 200 with empty
-      // arrays — that's a legitimate state, not an outage.
       const res = await request(buildApp()).get('/api/sprint-k/p1/driving/ranking').set(uid());
       expect(res.status).toBe(200);
       expect(res.body.ranking).toEqual([]);

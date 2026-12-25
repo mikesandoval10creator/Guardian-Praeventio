@@ -1,24 +1,9 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — D2 slice 2 + P0 [VIDA] dead emergency buttons fix:
+// Praeventio Guard — D2 slice 2 + P0 [VIDA] dead emergency buttons fix + P28-03:
 // SafeDriving incident report goes through the audited server endpoint,
-// and both emergency buttons ("Adjuntar Foto" + "Llamar a Central de Emergencias")
-// are wired to real actions.
-//
-// Pins that `<SafeDriving />`:
-//   1. POSTs the report to /api/sprint-k/:projectId/driving/incidents with
-//      the Authorization + Idempotency-Key headers (NO client-side Firestore
-//      write anymore — the old addDoc bypassed the audit-log invariant).
-//   2. Sends only { type, description, location } — identity is server-stamped.
-//   3. On success: shows the "Reportado" confirmation and clears the form.
-//   4. On HTTP error: shows the es-CL error banner and KEEPS the description
-//      (no silent drop).
-//   5. On network failure (offline en ruta): shows the offline es-CL banner
-//      and KEEPS the description.
-//   6. "Adjuntar Foto" triggers the hidden file input (`accept="image/*"`) and
-//      shows an honest local preview/filename when a photo is selected.
-//   7. "Llamar a Central de Emergencias" mounts the geo-aware
-//      `EmergencyAuthorityCallPanel` with the project's country numbers (>= 3 tel: links).
+// binds draft + Idempotency-Key per project, rotates key on edit, and avoids
+// claiming "NO fue enviado" when a network response is lost.
 //
 // Hermetic: maps, contexts and auth are mocked. Pattern mirrors
 // `OfflineInspection.test.tsx`.
@@ -26,6 +11,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { SafeDriving } from './SafeDriving';
+
+const H = vi.hoisted(() => ({
+  selectedProject: {
+    id: 'proj-1',
+    name: 'Faena Norte',
+    country: 'CL',
+    coordinates: { lat: -33.4489, lng: -70.6693 },
+  } as { id: string; name: string; country: string; coordinates: { lat: number; lng: number } } | null,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -51,12 +45,7 @@ vi.mock('@react-google-maps/api', () => ({
 vi.mock('../components/maps/mapConfig', () => ({ getMapLoaderConfig: () => ({}) }));
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({
-    selectedProject: {
-      id: 'proj-1',
-      name: 'Faena Norte',
-      country: 'CL',
-      coordinates: { lat: -33.4489, lng: -70.6693 },
-    },
+    selectedProject: H.selectedProject,
   }),
 }));
 vi.mock('../lib/apiAuth', () => ({ apiAuthHeader: vi.fn(async () => 'Bearer test-token') }));
@@ -67,6 +56,13 @@ vi.mock('../utils/logger', () => ({
 const fetchMock = vi.fn();
 
 beforeEach(() => {
+  localStorage.clear();
+  H.selectedProject = {
+    id: 'proj-1',
+    name: 'Faena Norte',
+    country: 'CL',
+    coordinates: { lat: -33.4489, lng: -70.6693 },
+  };
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
   // jsdom has no geolocation — the page degrades to 'Ubicación no disponible'.
@@ -84,13 +80,14 @@ afterEach(() => {
 });
 
 async function fillAndSubmit() {
-  render(<SafeDriving />);
+  const view = render(<SafeDriving />);
   fireEvent.click(screen.getByText('Reportar Incidente'));
   fireEvent.click(screen.getByText('Accidente'));
   fireEvent.change(screen.getByPlaceholderText('Describa brevemente la situación...'), {
     target: { value: 'Volcamiento parcial en curva km 12' },
   });
   fireEvent.click(screen.getByText('Enviar Reporte'));
+  return view;
 }
 
 describe('SafeDriving — incident report via audited endpoint', () => {
@@ -140,16 +137,123 @@ describe('SafeDriving — incident report via audited endpoint', () => {
     expect(screen.getByText('Enviar Reporte')).toBeTruthy();
   });
 
-  it('shows the offline es-CL banner and keeps the form on a network failure', async () => {
+  it('shows an honest unconfirmed banner (never "NO fue enviado") and keeps the form on a network failure', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
 
     await fillAndSubmit();
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
-    expect(screen.getByRole('alert').textContent).toContain('Sin conexión');
+    const alertText = screen.getByRole('alert').textContent ?? '';
+    expect(alertText).toContain('No se pudo confirmar');
+    expect(alertText).not.toMatch(/NO fue enviado/i);
     expect(
       (screen.getByPlaceholderText('Describa brevemente la situación...') as HTMLTextAreaElement).value,
     ).toBe('Volcamiento parcial en curva km 12');
+  });
+});
+
+describe('SafeDriving — P28-03 project isolation, key rotation & durable draft', () => {
+  it('clears form, resets reported state, and rotates Idempotency-Key when switching from project A to B', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, incident: { id: 'i1' }, nodeId: 'n1' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, incident: { id: 'i2' }, nodeId: 'n2' }),
+      });
+
+    const view = await fillAndSubmit();
+    await waitFor(() => expect(screen.getByText('Reportado')).toBeTruthy());
+
+    // Switch to project B: `reported` must reset so B is not blocked and draft is empty.
+    H.selectedProject = {
+      id: 'proj-2',
+      name: 'Faena Sur',
+      country: 'CL',
+      coordinates: { lat: -36.8, lng: -73.0 },
+    };
+    view.rerender(<SafeDriving />);
+
+    expect(screen.queryByText('Reportado')).toBeNull();
+    expect(
+      (screen.getByPlaceholderText('Describa brevemente la situación...') as HTMLTextAreaElement).value,
+    ).toBe('');
+
+    // Submitting a new report in project B uses proj-2 URL and a fresh key.
+    fireEvent.click(screen.getByText('Falla Mecánica'));
+    fireEvent.change(screen.getByPlaceholderText('Describa brevemente la situación...'), {
+      target: { value: 'Fuga hidráulica en rampa' },
+    });
+    fireEvent.click(screen.getByText('Enviar Reporte'));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/sprint-k/proj-2/driving/incidents');
+    const firstKey = ((fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+    const secondKey = ((fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+    expect(secondKey).toMatch(/^drv-/);
+    expect(secondKey).not.toBe(firstKey);
+  });
+
+  it('reuses the same Idempotency-Key when retrying without editing, and rotates it when description is edited', async () => {
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ok: true, incident: { id: 'i3' }, nodeId: 'n3' }),
+      });
+
+    await fillAndSubmit();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+
+    // Retry WITHOUT editing → MUST reuse exact same Idempotency-Key.
+    fireEvent.click(screen.getByText('Enviar Reporte'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+
+    const key1 = ((fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+    const key2 = ((fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+    expect(key2).toBe(key1);
+
+    // Edit description after error → MUST rotate Idempotency-Key to avoid 422 fingerprint mismatch.
+    fireEvent.change(screen.getByPlaceholderText('Describa brevemente la situación...'), {
+      target: { value: 'Volcamiento parcial en curva km 12 — sin lesionados' },
+    });
+    fireEvent.click(screen.getByText('Enviar Reporte'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+
+    const key3 = ((fetchMock.mock.calls[2][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+    expect(key3).toMatch(/^drv-/);
+    expect(key3).not.toBe(key1);
+  });
+
+  it('persists draft per project across remount in localStorage and clears it after 201', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const view = await fillAndSubmit();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const originalKey = ((fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+
+    view.unmount();
+
+    // Remount on same project → draft + key restored.
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ok: true, incident: { id: 'i4' }, nodeId: 'n4' }),
+    });
+    render(<SafeDriving />);
+    fireEvent.click(screen.getByText('Reportar Incidente'));
+    expect(
+      (screen.getByPlaceholderText('Describa brevemente la situación...') as HTMLTextAreaElement).value,
+    ).toBe('Volcamiento parcial en curva km 12');
+
+    fireEvent.click(screen.getByText('Enviar Reporte'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    const restoredKey = ((fetchMock.mock.calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'];
+    expect(restoredKey).toBe(originalKey);
+    await waitFor(() => expect(screen.getByText('Reportado')).toBeTruthy());
+    expect(localStorage.getItem('praeventio:safeDriving:draft:proj-1')).toBeNull();
   });
 });
 

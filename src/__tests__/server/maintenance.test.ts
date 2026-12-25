@@ -47,6 +47,9 @@ const H = vi.hoisted(() => ({
   resolveProjectMemberTokens: vi.fn(),
   sendMulticastChunked: vi.fn(),
   captureRouteError: vi.fn(),
+  // Ticket 3cdaa66d-73fe-813d-acc0-c492f677ee16: el housekeeping ahora audita
+  // la expiracion de work permits con actor de sistema.
+  auditServerEvent: vi.fn(),
 }));
 
 // ── firebase-admin mock ───────────────────────────────────────────────────────
@@ -86,6 +89,10 @@ vi.mock("../../server/middleware/verifySchedulerToken.js", () => ({
 
 vi.mock("../../server/middleware/captureRouteError.js", () => ({
   captureRouteError: (...args: unknown[]) => H.captureRouteError(...args),
+}));
+
+vi.mock("../../server/middleware/auditLog.js", () => ({
+  auditServerEvent: (...args: unknown[]) => H.auditServerEvent(...args),
 }));
 
 vi.mock("../../utils/logger.js", () => ({
@@ -300,6 +307,7 @@ beforeEach(() => {
     errors: 0,
   });
   H.iterateAllProjects.mockResolvedValue(0);
+  H.auditServerEvent.mockResolvedValue(true);
   H.resolveProjectMemberTokens.mockResolvedValue({
     tokens: ["tkn-1"],
     emails: [],
@@ -1634,5 +1642,107 @@ describe("POST /api/maintenance/run-daily-housekeeping", () => {
     expect(res.body.ok).toBe(false);
     expect(res.body.error).toBe("internal_error");
     expect(res.body.message).toBe("daily-housekeeping failed");
+  });
+
+  it("200 — work_permits auto-expire writes in-app notification via notifyExpired and audits with system actor", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-audit",
+          data: () => ({ tenantId: "tenant-wp" }),
+        });
+        return 1;
+      },
+    );
+    H.runWorkPermitAutoExpire.mockImplementationOnce(
+      async (deps: {
+        notifyExpired?: (
+          docId: string,
+          doc: { workerUid?: string; kind?: string; validUntil?: string },
+        ) => Promise<void>;
+      }) => {
+        await deps.notifyExpired?.("wp-99", {
+          workerUid: "worker-7",
+          kind: "altura",
+          validUntil: "2026-05-10T00:00:00Z",
+        });
+        return { scanned: 3, expired: 1, errors: 0 };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.auditServerEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      "work_permits.auto_expired",
+      "workPermits",
+      expect.objectContaining({
+        projectId: "proj-wp-audit",
+        tenantId: "tenant-wp",
+        collectionPath: "tenants/tenant-wp/projects/proj-wp-audit/work_permits",
+        scanned: 3,
+        expired: 1,
+        errors: 0,
+        source: "housekeeping-cron",
+      }),
+      {
+        projectId: "proj-wp-audit",
+        actorOverride: {
+          uid: "system:work-permit-auto-expire",
+          email: null,
+        },
+      },
+    );
+
+    const notifEntries = [...H.db!._store.entries()].filter(([k]) =>
+      k.startsWith("projects/proj-wp-audit/notifications/"),
+    );
+    expect(notifEntries).toHaveLength(1);
+    expect(notifEntries[0][1]).toMatchObject({
+      kind: "work_permit.expired",
+      read: false,
+      permitId: "wp-99",
+      workerUid: "worker-7",
+    });
+  });
+
+  it("200 — work_permits auto-expire with expired === 0 does NOT emit work_permits.auto_expired audit", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-zero",
+          data: () => ({ tenantId: "tenant-wp" }),
+        });
+        return 1;
+      },
+    );
+    H.runWorkPermitAutoExpire.mockResolvedValueOnce({
+      scanned: 2,
+      expired: 0,
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    const wpAudits = H.auditServerEvent.mock.calls.filter(
+      (call) => call[1] === "work_permits.auto_expired",
+    );
+    expect(wpAudits).toHaveLength(0);
   });
 });

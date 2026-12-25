@@ -1,28 +1,12 @@
 // Praeventio Guard — §69-71 Conducción Segura + Rutas Críticas + Alertas Ruta.
 //
 // Endpoints dedicados para `/api/sprint-k/:projectId/driving/*`.
-// Migrado del monolito `sprintK.ts` (2026-05-18) — directiva Sprint K
-// reformulation (docs/SPRINT_K_REFORMULATED.md).
 //
-// REIMPLEMENTACIÓN — el bloque original en el monolito estaba severamente
-// corrupto (handlers interleaved con §244-250 Apprentices, multiple `const
-// body` declarations duplicadas, schemas referenciados antes de declaración).
-// Este router reconstruye el contrato completo desde el hook
-// (`useDrivingSafety.ts`) + el servicio `drivingSafetyService.ts`.
-//
-// 7 endpoints (matching hook + D2 slice 2):
-//   GET  /:projectId/driving/routes[?status=active|critical|all]
-//   POST /:projectId/driving/routes
-//   POST /:projectId/driving/routes/:id/alert
-//   GET  /:projectId/driving/drivers
-//   POST /:projectId/driving/drivers/:uid/journey
-//   GET  /:projectId/driving/ranking
-//   POST /:projectId/driving/incidents      (SafeDriving on-route report)
-//
-// Storage:
-//   tenants/{tid}/projects/{pid}/driving_routes/{id}
-//   tenants/{tid}/projects/{pid}/driving_drivers/{workerUid}
-//   projects/{pid}/driving_incidents/{id}   (legacy path SafeDriving used)
+// Audit-2026-08-31 role policy (routes & alerts):
+//   - POST /:projectId/driving/routes            → supervisor/admin only (403 + audit)
+//   - POST /:projectId/driving/routes/:id/alert:
+//       - raise (`resolve` absent/false)         → any project member (frictionless report)
+//       - resolve (`resolve: true`)              → supervisor/admin only (403 + audit)
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -256,18 +240,6 @@ router.get(
         try {
           return await fn();
         } catch (err) {
-          // [Hy3-audit] Log the failure but DO NOT swallow the error.
-          // Resolves [Audit-2026-08-31] DrivingSafety — error de lectura
-          // Firestore se convierte en 200 vacío. The previous behavior
-          // returned `[]` here, which the endpoint then serialized as
-          // 200 OK with empty arrays — indistinguishable from a project
-          // that genuinely has no data. For a SAFETY feature, that is
-          // worse than a 503: an operator looking at "no routes" might
-          // conclude "no risks" when in reality the backend is down and
-          // the data is missing. Re-throw (wrapped) so the outer route
-          // handler can surface a fail-closed response with a degraded
-          // header. The wrapper preserves the original `cause` for
-          // logging and Sentry breadcrumbs.
           logger.error?.(`drivingSafety.read.${label}.failed`, err);
           const wrapped = new Error(`drivingSafety.read.${label}.failed`) as Error & {
             cause?: unknown;
@@ -305,10 +277,6 @@ router.get(
 
       return res.json({ routes });
     } catch (err) {
-      // Fail-closed: distinguish read-degradation (503, degraded header) from
-      // unexpected internal errors (500). Operators MUST be able to tell the
-      // difference between "this project has no routes" (200 + empty) and
-      // "we couldn't read the routes" (503 + Retry-After).
       if (err instanceof Error && /drivingSafety\.[a-z.]+\.failed$/.test(err.message)) {
         logger.error?.('drivingSafety.routes.list.read_degraded', err);
         res.setHeader('x-praeventio-data-source', 'degraded');
@@ -338,6 +306,29 @@ router.post(
     const body = req.body as z.infer<typeof drivingRouteCreateSchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+
+    // Audit-2026-08-31: creating a critical driving route requires supervisor/admin role.
+    const callerRole =
+      (req.user as { role?: string } | undefined)?.role ?? null;
+    if (!isSupervisorRole(callerRole) && !isAdminRole(callerRole)) {
+      try {
+        await auditServerEvent(
+          req,
+          'drivingSafety.route.create.unauthorized',
+          'drivingSafety',
+          {
+            actorUid: callerUid,
+            actorRole: callerRole,
+            criticality: body.criticality,
+          },
+          { projectId },
+        );
+      } catch (auditErr) {
+        logger.warn?.('drivingSafety.route.create.audit_failed', auditErr);
+      }
+      return res.status(403).json({ error: 'forbidden_role' });
+    }
+
     try {
       const db = getFirestore();
       const now = new Date().toISOString();
@@ -392,6 +383,32 @@ router.post(
     const body = req.body as z.infer<typeof drivingRouteAlertSchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
+
+    // Audit-2026-08-31: resolving an alert closes warnings for everyone → supervisor/admin only.
+    // Raising an alert (resolve absent/false) stays open to any project member.
+    if (body.resolve === true) {
+      const callerRole =
+        (req.user as { role?: string } | undefined)?.role ?? null;
+      if (!isSupervisorRole(callerRole) && !isAdminRole(callerRole)) {
+        try {
+          await auditServerEvent(
+            req,
+            'drivingSafety.route.alert.resolve.unauthorized',
+            'drivingSafety',
+            {
+              actorUid: callerUid,
+              actorRole: callerRole,
+              routeId: id,
+            },
+            { projectId },
+          );
+        } catch (auditErr) {
+          logger.warn?.('drivingSafety.route.alert.resolve.audit_failed', auditErr);
+        }
+        return res.status(403).json({ error: 'forbidden_role' });
+      }
+    }
+
     try {
       const db = getFirestore();
       const docRef = db
@@ -407,7 +424,6 @@ router.post(
       const now = new Date().toISOString();
 
       if (body.resolve === true) {
-        // Resolve current active alert
         if (!existing.activeAlert) {
           return res.status(200).json({ ok: true, activeAlert: null });
         }
@@ -490,8 +506,6 @@ router.get(
         try {
           return await fn();
         } catch (err) {
-          // See routes endpoint for the full rationale (fail-closed on
-          // read degradation).
           logger.error?.(`drivingSafety.drivers.${label}.failed`, err);
           const wrapped = new Error(`drivingSafety.drivers.${label}.failed`) as Error & {
             cause?: unknown;
@@ -549,15 +563,6 @@ router.post(
     const body = req.body as z.infer<typeof drivingJourneySchema>;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
-    // [Hy3-audit] Resolves [Audit-2026-08-31] DrivingSafety journey —
-    // cualquier miembro puede mutar el perfil de otro uid. The
-    // previous handler accepted any project member as caller and any
-    // :uid as target, so worker A could mutate worker B's profile
-    // (hoursThisWeek, lastJourneyAt, fatigueScore, etc.). Authorization
-    // is now enforced: caller MUST equal :uid (self-service) OR have
-    // supervisor/admin role. The legacy `guard()` above only verified
-    // caller's project membership — it never checked the relationship
-    // between caller and target uid.
     const callerRole =
       (req.user as { role?: string } | undefined)?.role ?? null;
     const isSelfService = uid === callerUid;
@@ -566,10 +571,6 @@ router.post(
       isSupervisorRole(callerRole) ||
       isAdminRole(callerRole);
     if (!isAuthorized) {
-      // 403, not 404: the resource exists; the caller simply lacks
-      // cross-member write authority. Audit log captures both actor
-      // and target for forensics (which caller tried to mutate which
-      // uid, and was blocked).
       try {
         await auditServerEvent(
           req,
@@ -612,8 +613,6 @@ router.post(
             lastJourneyAt: null,
             updatedAt: now,
           } as Omit<StoredDrivingDriver, 'workerUid'>);
-      // action: 'start' arranca un viaje (registra lastJourneyAt);
-      // action: 'end' lo cierra y suma `hours` a hoursThisWeek.
       const update: Partial<StoredDrivingDriver> = {
         lastJourneyAt: now,
         updatedAt: now,
@@ -632,7 +631,6 @@ router.post(
         hours: body.hours ?? null,
       }, { projectId });
 
-      // Audit log entry — journey-level history para forensics.
       try {
         await db
           .collection(
@@ -686,8 +684,6 @@ router.get(
         try {
           return await fn();
         } catch (err) {
-          // See routes endpoint for the full rationale (fail-closed on
-          // read degradation).
           logger.error?.(`drivingSafety.ranking.read.${label}.failed`, err);
           const wrapped = new Error(`drivingSafety.ranking.read.${label}.failed`) as Error & {
             cause?: unknown;
@@ -761,25 +757,6 @@ router.get(
 );
 
 // ── POST /:projectId/driving/incidents ────────────────────────────────
-//
-// D2 slice 2 — server endpoint for SafeDriving's on-route incident report.
-// Previously `SafeDriving.tsx` wrote client-side straight into
-// `projects/{pid}/driving_incidents`, bypassing the audit-log invariant
-// (CLAUDE.md #3) and carrying no creator identity. This endpoint:
-//   • stamps reportedByUid / reportedByEmail / reportedAt from the VERIFIED
-//     token — nothing in the body can spoof the actor,
-//   • persists to the SAME legacy path `projects/{pid}/driving_incidents`
-//     the UI already used, so any existing data/readers stay coherent.
-//     NOTE: deliberately NOT `guard()` — that helper 404s projects without
-//     a tenantId, but this collection is project-scoped (no tenant prefix)
-//     and an on-route incident report is life-relevant: a legacy project
-//     must still be able to report,
-//   • ports the previous client-side RiskNetwork node (NodeType.INCIDENT)
-//     to the canonical server-side ZK tri-write (`serverWriteNodes`:
-//     legacy zettelkasten_nodes + canonical nodes + its own audit row),
-//   • writes the drivingSafety audit row (awaited — CLAUDE.md #14),
-//   • honours `Idempotency-Key` (same Stripe-pattern as
-//     POST /api/incidents/report) so offline re-taps never duplicate.
 
 const drivingIncidentSchema = z.object({
   type: z.enum(['Accidente', 'Falla Mecánica']),
@@ -796,8 +773,6 @@ router.post(
     const callerUid = req.user!.uid;
     const callerEmail: string | null = req.user!.email ?? null;
     const { projectId } = scalarRouteParams(req.params);
-    // req.validated (not req.body): zod-parsed payload with unknown keys
-    // stripped — a body-supplied `reportedByUid` never reaches the handler.
     const body = req.validated as z.infer<typeof drivingIncidentSchema>;
     try {
       await assertProjectMember(callerUid, projectId, getFirestore());
@@ -811,7 +786,6 @@ router.post(
       const db = getFirestore();
       const now = new Date().toISOString();
       const location = body.location ?? 'Ubicación no disponible';
-      // Identity fields are server-stamped from the verified token.
       const incident = {
         type: body.type,
         description: body.description,
@@ -830,9 +804,6 @@ router.post(
           createdAt: FieldValue.serverTimestamp(),
         });
 
-      // RiskNetwork node — ports the old client `addNode({ type:
-      // NodeType.INCIDENT, ... })` server-side. Best-effort: the incident
-      // doc is already persisted; a node failure must never lose the report.
       let nodeId: string | null = null;
       try {
         const nodePayload: RiskNodePayload = {
@@ -869,9 +840,6 @@ router.post(
           { projectId },
         );
       } catch (err) {
-        // auditServerEvent already swallows internally; defensive wrap per
-        // CLAUDE.md #14 — audit failure is severe but must not fail the
-        // worker's report.
         logger.error?.('drivingSafety.incident.audit_failed', err);
       }
 

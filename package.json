@@ -39,6 +39,7 @@
     "test:mcp-traversal": "node --test scripts/mcp-traversal.test.mjs",
     "test:health-vault-retired-routes": "node --test scripts/health-vault-retired-routes.test.mjs",
     "lint": "eslint . && node scripts/check-open-reads-ratchet.cjs && node scripts/check-user-facing-errors.cjs && node scripts/check-pgp-disclosure-ratchet.cjs && node scripts/check-honesty-gate.cjs",
+    "lint:gates": "node scripts/check-convention-guard.cjs && node scripts/validate-i18n.cjs && node scripts/check-any-ratchet.cjs && node scripts/check-connectivity-ratchet.cjs && node scripts/check-render-ratchet.cjs && node scripts/check-router-test-ratchet.cjs && node scripts/precommit-allowbackup-guard.cjs && node scripts/gen-measured-state.cjs",
     "lint:fix": "eslint . --fix && eslint firestore.rules --fix",
     "lint:rules": "node scripts/check-open-reads-ratchet.cjs",
     "lint:rules:raw": "eslint firestore.rules",

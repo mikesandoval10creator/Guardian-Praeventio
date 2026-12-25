@@ -38,20 +38,61 @@ export interface LaggingIndicators {
   regulatoryFindings: number;
 }
 
+/**
+ * Conformidad P168-02: banderas honest-empty por señal leading.
+ * `true` indica ausencia de fuente real o plan no capturado; esa señal se
+ * excluye del promedio en lugar de castigar el score como un 0 fantasma.
+ */
+export interface LeadingHonestyFlags {
+  preTaskChecklistCompletion?: boolean;
+  dailyTalksDeliveryRate?: boolean;
+  trainingCurrencyRate?: boolean;
+  plannedInspectionsRate?: boolean;
+  nearMissReportingRate?: boolean;
+  positiveObservationsRate?: boolean;
+}
+
+/**
+ * Conformidad P168-02: banderas honest-empty por señal lagging.
+ * `true` indica señal no medida (p. ej. `regulatoryFindings` sin colección
+ * capturada en plataforma); se excluye para no ponderar la ausencia como 0
+ * (penalización 0 → puntaje 100 fabricado).
+ */
+export interface LaggingHonestyFlags {
+  trir?: boolean;
+  ltifr?: boolean;
+  lostDays?: boolean;
+  severityRate?: boolean;
+  regulatoryFindings?: boolean;
+}
+
+export interface SpiHonestyOptions {
+  leading?: LeadingHonestyFlags;
+  lagging?: LaggingHonestyFlags;
+}
+
 // ────────────────────────────────────────────────────────────────────────
 // Score computation
 // ────────────────────────────────────────────────────────────────────────
 
 export interface SafetyPerformanceReport {
-  /** Score 0-100 (mayor = mejor desempeño). */
-  spiScore: number;
-  /** Componente leading 0-100. */
-  leadingScore: number;
-  /** Componente lagging 0-100. */
-  laggingScore: number;
-  level: 'critical' | 'poor' | 'fair' | 'good' | 'excellent';
-  /** Top 3 mejoras sugeridas. */
+  /** Score 0-100 (mayor = mejor desempeño), o `null` si falta toda la mitad leading o lagging. */
+  spiScore: number | null;
+  /** Componente leading 0-100, o `null` si todas las señales leading son honest-empty. */
+  leadingScore: number | null;
+  /** Componente lagging 0-100, o `null` si todas las señales lagging son honest-empty. */
+  laggingScore: number | null;
+  level: 'critical' | 'poor' | 'fair' | 'good' | 'excellent' | 'insufficient_data';
+  /** Top 3 mejoras sugeridas (solo sobre señales leading con dato real). */
   improvementFocusAreas: string[];
+  /** True cuando al menos una señal leading o lagging fue excluida por honest-empty. */
+  partial?: boolean;
+  /** Señales leading excluidas del promedio por ser honest-empty. */
+  excludedLeading?: Array<keyof LeadingIndicators>;
+  /** Señales lagging excluidas del promedio por ser honest-empty. */
+  excludedLagging?: Array<keyof LaggingIndicators>;
+  /** Banderas de honest-empty aplicadas en el cálculo (expuestas explícitamente). */
+  honesty?: SpiHonestyOptions;
 }
 
 function normalizeRate(value: number): number {
@@ -67,53 +108,122 @@ function laggingPenalty(value: number, scaleMax: number): number {
 export function computeSafetyPerformance(
   leading: LeadingIndicators,
   lagging: LaggingIndicators,
+  honesty?: SpiHonestyOptions,
 ): SafetyPerformanceReport {
-  // Leading: avg de 6 métricas normalizadas
-  const leadingValues = [
-    normalizeRate(leading.preTaskChecklistCompletion),
-    normalizeRate(leading.dailyTalksDeliveryRate),
-    normalizeRate(leading.trainingCurrencyRate),
-    normalizeRate(leading.plannedInspectionsRate),
-    normalizeRate(Math.min(1, leading.nearMissReportingRate / 10)),
-    normalizeRate(Math.min(1, leading.positiveObservationsRate / 10)),
+  // Leading: promedio solo sobre señales con dato real (excluye honest-empty)
+  const leadingEntries: Array<{
+    key: keyof LeadingIndicators;
+    name: string;
+    score: number;
+    honestEmpty: boolean;
+  }> = [
+    {
+      key: 'preTaskChecklistCompletion',
+      name: 'Checklists pre-tarea',
+      score: normalizeRate(leading.preTaskChecklistCompletion),
+      honestEmpty: honesty?.leading?.preTaskChecklistCompletion === true,
+    },
+    {
+      key: 'dailyTalksDeliveryRate',
+      name: 'Charlas diarias',
+      score: normalizeRate(leading.dailyTalksDeliveryRate),
+      honestEmpty: honesty?.leading?.dailyTalksDeliveryRate === true,
+    },
+    {
+      key: 'trainingCurrencyRate',
+      name: 'Capacitaciones vigentes',
+      score: normalizeRate(leading.trainingCurrencyRate),
+      honestEmpty: honesty?.leading?.trainingCurrencyRate === true,
+    },
+    {
+      key: 'plannedInspectionsRate',
+      name: 'Inspecciones planificadas',
+      score: normalizeRate(leading.plannedInspectionsRate),
+      honestEmpty: honesty?.leading?.plannedInspectionsRate === true,
+    },
+    {
+      key: 'nearMissReportingRate',
+      name: 'Reportes near-miss',
+      score: normalizeRate(Math.min(1, leading.nearMissReportingRate / 10)),
+      honestEmpty: honesty?.leading?.nearMissReportingRate === true,
+    },
+    {
+      key: 'positiveObservationsRate',
+      name: 'Observaciones positivas',
+      score: normalizeRate(Math.min(1, leading.positiveObservationsRate / 10)),
+      honestEmpty: honesty?.leading?.positiveObservationsRate === true,
+    },
   ];
-  const leadingScore = Math.round(leadingValues.reduce((s, v) => s + v, 0) / leadingValues.length);
 
-  // Lagging: penalty inverso (TRIR 5+ malo, LTIFR 10+ malo, etc.)
-  const laggingComponents = [
-    laggingPenalty(lagging.trir, 5),
-    laggingPenalty(lagging.ltifr, 10),
-    laggingPenalty(lagging.lostDays, 100),
-    laggingPenalty(lagging.severityRate, 1000),
-    laggingPenalty(lagging.regulatoryFindings, 10),
+  const realLeading = leadingEntries.filter((e) => !e.honestEmpty);
+  const excludedLeading = leadingEntries.filter((e) => e.honestEmpty).map((e) => e.key);
+  const leadingScore =
+    realLeading.length > 0
+      ? Math.round(realLeading.reduce((s, e) => s + e.score, 0) / realLeading.length)
+      : null;
+
+  // Lagging: penalty inverso (TRIR 5+ malo, LTIFR 10+ malo, etc.), excluyendo señales honest-empty
+  const laggingEntries: Array<{
+    key: keyof LaggingIndicators;
+    score: number;
+    honestEmpty: boolean;
+  }> = [
+    {
+      key: 'trir',
+      score: laggingPenalty(lagging.trir, 5),
+      honestEmpty: honesty?.lagging?.trir === true,
+    },
+    {
+      key: 'ltifr',
+      score: laggingPenalty(lagging.ltifr, 10),
+      honestEmpty: honesty?.lagging?.ltifr === true,
+    },
+    {
+      key: 'lostDays',
+      score: laggingPenalty(lagging.lostDays, 100),
+      honestEmpty: honesty?.lagging?.lostDays === true,
+    },
+    {
+      key: 'severityRate',
+      score: laggingPenalty(lagging.severityRate, 1000),
+      honestEmpty: honesty?.lagging?.severityRate === true,
+    },
+    {
+      key: 'regulatoryFindings',
+      score: laggingPenalty(lagging.regulatoryFindings, 10),
+      honestEmpty: honesty?.lagging?.regulatoryFindings === true,
+    },
   ];
-  const laggingScore = Math.round(
-    laggingComponents.reduce((s, v) => s + v, 0) / laggingComponents.length,
-  );
 
-  // SPI: pondera leading 40% + lagging 60% (lagging pesa más por consecuencias reales)
-  const spiScore = Math.round(leadingScore * 0.4 + laggingScore * 0.6);
+  const realLagging = laggingEntries.filter((e) => !e.honestEmpty);
+  const excludedLagging = laggingEntries.filter((e) => e.honestEmpty).map((e) => e.key);
+  const laggingScore =
+    realLagging.length > 0
+      ? Math.round(realLagging.reduce((s, e) => s + e.score, 0) / realLagging.length)
+      : null;
+
+  // SPI: pondera leading 40% + lagging 60% (lagging pesa más por consecuencias reales).
+  // Si falta toda la mitad leading o toda la mitad lagging, no se inventa un score compuesto.
+  const spiScore =
+    leadingScore !== null && laggingScore !== null
+      ? Math.round(leadingScore * 0.4 + laggingScore * 0.6)
+      : null;
 
   let level: SafetyPerformanceReport['level'];
-  if (spiScore >= 90) level = 'excellent';
+  if (spiScore === null) level = 'insufficient_data';
+  else if (spiScore >= 90) level = 'excellent';
   else if (spiScore >= 75) level = 'good';
   else if (spiScore >= 60) level = 'fair';
   else if (spiScore >= 40) level = 'poor';
   else level = 'critical';
 
-  // Improvement focus: peor componente leading
-  const labels = [
-    { name: 'Checklists pre-tarea', score: leadingValues[0] },
-    { name: 'Charlas diarias', score: leadingValues[1] },
-    { name: 'Capacitaciones vigentes', score: leadingValues[2] },
-    { name: 'Inspecciones planificadas', score: leadingValues[3] },
-    { name: 'Reportes near-miss', score: leadingValues[4] },
-    { name: 'Observaciones positivas', score: leadingValues[5] },
-  ];
-  const improvementFocusAreas = labels
+  // Improvement focus: peor componente leading (solo sobre señales con dato real)
+  const improvementFocusAreas = [...realLeading]
     .sort((a, b) => a.score - b.score)
     .slice(0, 3)
     .map((l) => `${l.name} (${l.score}/100)`);
+
+  const partial = excludedLeading.length > 0 || excludedLagging.length > 0;
 
   return {
     spiScore,
@@ -121,6 +231,10 @@ export function computeSafetyPerformance(
     laggingScore,
     level,
     improvementFocusAreas,
+    partial,
+    excludedLeading,
+    excludedLagging,
+    ...(honesty ? { honesty } : {}),
   };
 }
 

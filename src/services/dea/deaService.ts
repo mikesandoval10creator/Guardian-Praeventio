@@ -13,11 +13,13 @@
 
 /**
  * Estado operativo de un DEA. Se calcula determinísticamente desde
- * las fechas de vencimiento — no se setea manualmente.
+ * las fechas de vencimiento y el resultado de inspección — no se setea manualmente.
  *
- *   - operational: ambos consumibles vigentes con holgura (>30 días)
- *   - warning:    al menos uno vence en ≤30 días
- *   - critical:   al menos uno vencido O última revisión >90 días atrás
+ *   - operational: ambos consumibles vigentes con holgura (>30 días),
+ *                  inspección real vigente y sin criticalOverride
+ *   - warning:    al menos uno vence en ≤30 días (o revisión 60-90 días)
+ *   - critical:   criticalOverride activo, al menos uno vencido, sin inspección
+ *                 real (lastCheck vacío/inválido) o última revisión >90 días atrás
  */
 export type DeaStatus = 'operational' | 'warning' | 'critical';
 
@@ -35,8 +37,10 @@ export interface Dea {
   batteryExpiry: string;
   /** Fecha vencimiento parches (electrodos) (ISO YYYY-MM-DD). */
   padsExpiry: string;
-  /** Última inspección registrada (ISO YYYY-MM-DD). */
+  /** Última inspección registrada (ISO YYYY-MM-DD), o '' si aún no tiene inspección real. */
   lastCheck: string;
+  /** P132-02: true cuando la última inspección falló algún ítem del checklist. */
+  criticalOverride?: boolean;
   /** UID del responsable asignado (obligación de mantenimiento). */
   assignedToUid: string;
   /** Nombre display del responsable (cacheado para no requerir join). */
@@ -104,11 +108,12 @@ export function daysUntil(
 }
 
 /**
- * Calcula el status operativo del DEA en base a sus fechas.
+ * Calcula el status operativo del DEA en base a sus fechas e inspección real.
  *
  * Reglas Ley 21.156 + criterio operativo Praeventio:
- *   - Si batería vencida O parches vencidos O última inspección
- *     >90 días: CRITICAL.
+ *   - P132-02: si `criticalOverride === true` (última inspección fallida): CRITICAL.
+ *   - Si batería vencida O parches vencidos O sin inspección real (`lastCheck`
+ *     vacío/inválido) O última inspección >90 días: CRITICAL.
  *   - Si batería vence en ≤30d O parches vencen en ≤30d O última
  *     inspección entre 60-90 días: WARNING.
  *   - En cualquier otro caso: OPERATIONAL.
@@ -117,9 +122,11 @@ export function daysUntil(
  * un DEA sin info confiable no se puede contar como operativo).
  */
 export function computeDeaStatus(
-  dea: Pick<Dea, 'batteryExpiry' | 'padsExpiry' | 'lastCheck'>,
+  dea: Pick<Dea, 'batteryExpiry' | 'padsExpiry' | 'lastCheck' | 'criticalOverride'>,
   nowIso: string = new Date().toISOString(),
 ): DeaStatus {
+  if (dea.criticalOverride === true) return 'critical';
+
   const battDays = daysUntil(dea.batteryExpiry, nowIso);
   const padsDays = daysUntil(dea.padsExpiry, nowIso);
   const checkAgeDays = -daysUntil(dea.lastCheck, nowIso); // antiguedad = -daysUntil

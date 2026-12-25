@@ -28,6 +28,9 @@ export interface PlanVsExecuted {
     plannedInspectionsRate: boolean;
     dailyTalksDeliveryRate: boolean;
     trainingCurrencyRate: boolean;
+    preTaskChecklistCompletion?: boolean;
+    positiveObservationsRate?: boolean;
+    nearMissReportingRate?: boolean;
     /**
      * True when no man-hours are captured for the period, so TRIR/LTIFR
      * collapse to 0 and the lagging score would read as a fabricated-perfect
@@ -56,11 +59,40 @@ const LEVEL_CLASS: Record<SafetyPerformanceReport['level'], string> = {
   fair: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40',
   good: 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30',
   excellent: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40',
+  insufficient_data: 'bg-zinc-500/10 text-zinc-700 dark:text-zinc-300 border-zinc-500/30',
 };
 
 export function SpiDashboard({ leading, lagging, planVsExecuted }: SpiDashboardProps) {
   const { t } = useTranslation();
-  const report = useMemo(() => computeSafetyPerformance(leading, lagging), [leading, lagging]);
+  const report = useMemo(
+    () =>
+      computeSafetyPerformance(
+        leading,
+        lagging,
+        planVsExecuted
+          ? {
+              leading: {
+                preTaskChecklistCompletion: planVsExecuted.honesty.preTaskChecklistCompletion,
+                dailyTalksDeliveryRate: planVsExecuted.honesty.dailyTalksDeliveryRate,
+                trainingCurrencyRate: planVsExecuted.honesty.trainingCurrencyRate,
+                plannedInspectionsRate: planVsExecuted.honesty.plannedInspectionsRate,
+                nearMissReportingRate: planVsExecuted.honesty.nearMissReportingRate,
+                positiveObservationsRate: planVsExecuted.honesty.positiveObservationsRate,
+              },
+              lagging: planVsExecuted.honesty.laggingEmpty
+                ? {
+                    trir: true,
+                    ltifr: true,
+                    lostDays: true,
+                    severityRate: true,
+                    regulatoryFindings: true,
+                  }
+                : undefined,
+            }
+          : undefined,
+      ),
+    [leading, lagging, planVsExecuted],
+  );
 
   // No man-hours captured → TRIR/LTIFR are 0, which the engine scores as a
   // perfect lagging (~100). That is absence, not excellence — present it as
@@ -79,7 +111,7 @@ export function SpiDashboard({ leading, lagging, planVsExecuted }: SpiDashboardP
           {t('spi.title', 'Safety Performance Index')}
         </h2>
         <span className="ml-auto text-3xl font-black tabular-nums" data-testid="spi-score">
-          {report.spiScore}
+          {report.spiScore ?? '—'}
         </span>
       </header>
 
@@ -103,13 +135,13 @@ export function SpiDashboard({ leading, lagging, planVsExecuted }: SpiDashboardP
         <div className="rounded-lg p-2 bg-current/10">
           <p className="text-[10px] uppercase opacity-70">{t('spi.leading', 'Leading (prev.)')}</p>
           <p className="text-2xl font-black tabular-nums" data-testid="spi-leading">
-            {report.leadingScore}
+            {report.leadingScore ?? '—'}
           </p>
           <p className="text-[10px] opacity-60">{t('spi.weight40', '40% del SPI')}</p>
         </div>
         <div className="rounded-lg p-2 bg-current/10">
           <p className="text-[10px] uppercase opacity-70">{t('spi.lagging', 'Lagging (react.)')}</p>
-          {laggingEmpty ? (
+          {laggingEmpty || report.laggingScore === null ? (
             <p
               className="text-sm font-semibold italic opacity-70"
               data-testid="spi-lagging-empty"

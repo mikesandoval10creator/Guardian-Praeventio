@@ -7,6 +7,7 @@ import { OperationalChanges } from './OperationalChanges';
 const runtime = vi.hoisted(() => ({
   project: { id: 'A', name: 'Alpha' } as { id: string; name: string } | null,
   user: { uid: 'hse', customClaims: { role: 'prevencionista' } } as { uid: string; customClaims?: { role: string } } | null,
+  userRole: 'prevencionista' as string | undefined,
   changesByProject: {} as Record<string, any[]>,
 }));
 const api = vi.hoisted(() => ({
@@ -23,7 +24,9 @@ const api = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, fallback: unknown) => typeof fallback === 'string' ? fallback : ((fallback as { defaultValue?: string } | undefined)?.defaultValue ?? key) }),
 }));
-vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: runtime.user, userRole: 'prevencionista' }) }));
+vi.mock('../contexts/FirebaseContext', () => ({
+  useFirebase: () => ({ user: runtime.user, userRole: runtime.userRole }),
+}));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: runtime.project }) }));
 vi.mock('../services/changeMgmt/operationalChangeApi', () => ({
   listChangesApi: api.list,
@@ -44,6 +47,7 @@ function fixture() {
 beforeEach(() => {
   runtime.project = { id: 'A', name: 'Alpha' };
   runtime.user = { uid: 'hse', customClaims: { role: 'prevencionista' } };
+  runtime.userRole = 'prevencionista';
   runtime.changesByProject = {};
   api.list.mockReset().mockImplementation(async (projectId: string) => ({
     items: runtime.changesByProject[projectId] ?? [],
@@ -130,5 +134,43 @@ describe('OperationalChanges project scope', () => {
     expect(api.decide).not.toHaveBeenCalled();
     expect(api.revert).not.toHaveBeenCalled();
     expect(api.verify).not.toHaveBeenCalled();
+  });
+});
+
+describe('OperationalChanges role derivation (Audit-2026-09-30)', () => {
+  it.each(['prevencionista', 'supervisor', 'gerente', 'admin'] as const)(
+    'shows Aprobar button when FirebaseContext userRole="%s" and user has NO customClaims',
+    async (role) => {
+      runtime.user = { uid: 'hse' };
+      runtime.userRole = role;
+      runtime.changesByProject = { A: [fixture()] };
+
+      const view = render(<OperationalChanges />);
+      const approveBtn = await screen.findByRole('button', { name: 'Aprobar' });
+      expect(approveBtn).toBeTruthy();
+      view.unmount();
+    },
+  );
+
+  it('falls back to operador (hides Aprobar) when userRole is empty/undefined and user has no customClaims', async () => {
+    runtime.user = { uid: 'op-1' };
+    runtime.userRole = '';
+    runtime.changesByProject = { A: [fixture()] };
+
+    const view = render(<OperationalChanges />);
+    await screen.findByText('Cambiar procedimiento de izaje');
+    expect(screen.queryByRole('button', { name: 'Aprobar' })).toBeNull();
+    view.unmount();
+  });
+
+  it('preserves fallback to user.customClaims.role when context userRole is empty', async () => {
+    runtime.user = { uid: 'sup-legacy', customClaims: { role: 'supervisor' } };
+    runtime.userRole = '';
+    runtime.changesByProject = { A: [fixture()] };
+
+    const view = render(<OperationalChanges />);
+    const approveBtn = await screen.findByRole('button', { name: 'Aprobar' });
+    expect(approveBtn).toBeTruthy();
+    view.unmount();
   });
 });

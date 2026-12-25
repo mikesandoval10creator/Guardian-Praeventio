@@ -233,6 +233,30 @@ describe('GET /environment/forecast', () => {
       available: false,
     });
   });
+
+  // P146-02 (Daniel, 2026-12-24): a national park is a PLACE, not a project.
+  // A signed-in user with no project must still get the forecast.
+  it('200 with explicit park lat/lng and NO projectId, without any membership', async () => {
+    const res = await request(buildApp())
+      .get('/api/environment/forecast?lat=-51&lng=-73&days=2')
+      .set('x-test-uid', 'no-projects-user');
+    expect(res.status).toBe(200);
+    expect(res.body.source).toMatchObject({
+      projectId: null,
+      coordinates: { lat: -51, lng: -73 },
+      available: true,
+    });
+    expect(vi.mocked(getForecast)).toHaveBeenCalledWith(2, { lat: -51, lng: -73 });
+  });
+
+  it('400 when neither a projectId nor a valid lat/lng pair is supplied', async () => {
+    const res = await request(buildApp())
+      .get('/api/environment/forecast?lat=999&lng=-73')
+      .set('x-test-uid', 'no-projects-user');
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('project_id_required');
+    expect(vi.mocked(getForecast)).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /erp/sync', () => {

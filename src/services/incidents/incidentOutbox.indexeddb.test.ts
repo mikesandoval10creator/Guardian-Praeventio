@@ -9,6 +9,7 @@ import {
   GenericOutboxEngine,
   type OutboxEntry,
 } from "../sync/genericOutboxEngine";
+import { StorageQuotaError } from "../offline/quotaManager";
 
 vi.mock("../../lib/apiAuth", () => ({ apiAuthHeader: vi.fn() }));
 vi.mock("../../utils/logger", () => ({ logger: { warn: vi.fn() } }));
@@ -99,13 +100,20 @@ describe("incident outbox with real idb-keyval and simulated IndexedDB transacti
   it("rejects a failed write, retains earlier reports, and recovers", async () => {
     const adapter = createIndexedDbIncidentAdapter();
     await adapter.saveEntry(entry("retained"));
-    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+    // Quota guard (Audit-2026-12-15): saveEntry runs under tier `vital` and
+    // retries ONCE after evicting disposable stores. The injected quota
+    // failure must therefore persist for both attempts — otherwise the retry
+    // succeeds and the report is written (which is the desired production
+    // behaviour, covered by incidentOutbox.quota.test.ts). Pre-existing
+    // non-quota write failures are NOT retried and still surface verbatim.
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
       throw new DOMException("Injected quota failure", "QuotaExceededError");
     });
     await expect(adapter.saveEntry(entry("new-report"))).rejects.toThrow(
-      "Injected quota failure",
+      StorageQuotaError,
     );
     await expect(adapter.listEntries()).resolves.toEqual([entry("retained")]);
+    vi.restoreAllMocks();
     await adapter.saveEntry(entry("recovered"));
     expect(
       (await adapter.listEntries())

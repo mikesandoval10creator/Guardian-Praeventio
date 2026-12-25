@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   collection,
   query,
@@ -20,16 +20,30 @@ export function useFirestoreCollection<T = DocumentData>(
   const [fromCache, setFromCache] = useState(false);
   const [hasPendingWrites, setHasPendingWrites] = useState(false);
 
+  // P80-01: track previous path so changing projects/collections immediately
+  // clears stale rows, errors and cache flags instead of showing the old list.
+  const prevPathRef = useRef<string | null | undefined>(collectionPath);
+
   // Only fetch pending actions if we have a valid collection path
   const pendingActions = usePendingActions(collectionPath || "");
 
   useEffect(() => {
     if (!collectionPath) {
+      prevPathRef.current = collectionPath;
       setFetchedData([]);
+      setError(null);
       setFromCache(false);
       setHasPendingWrites(false);
       setLoading(false);
       return undefined;
+    }
+
+    if (prevPathRef.current !== collectionPath) {
+      prevPathRef.current = collectionPath;
+      setFetchedData([]);
+      setError(null);
+      setFromCache(false);
+      setHasPendingWrites(false);
     }
 
     setLoading(true);
@@ -39,6 +53,7 @@ export function useFirestoreCollection<T = DocumentData>(
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
+        setError(null);
         setFromCache(snapshot.metadata?.fromCache ?? false);
         setHasPendingWrites(snapshot.metadata?.hasPendingWrites ?? false);
         const items = snapshot.docs.map((doc) => {

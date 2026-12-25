@@ -79,6 +79,14 @@ vi.mock('../../hooks/useDrivingSafety', () => ({
   recordJourney: vi.fn(),
 }));
 
+// DriverScoringTabs now reads the caller role to mirror the server-side gate
+// (Audit-2026-08-31). The component renders without a FirebaseProvider here, so
+// the hook is mocked; default = worker (no route management).
+const firebaseMock = vi.hoisted(() => ({ isAdmin: false, userRole: 'worker' as string }));
+vi.mock('../../contexts/FirebaseContext', () => ({
+  useFirebase: () => firebaseMock,
+}));
+
 import { DriverScoringTabs } from './DriverScoringTabs';
 
 afterEach(() => {
@@ -106,5 +114,31 @@ describe('DriverScoringTabs canAssignDriverToRoute advisory recommendation', () 
     // Advisory only — never disables the operational button
     const journeyBtn = screen.getByTestId('driving-safety-driver-journey-drv-fair') as HTMLButtonElement;
     expect(journeyBtn.disabled).toBe(false);
+  });
+});
+
+describe('DriverScoringTabs route management visibility by role (Audit-2026-08-31)', () => {
+  afterEach(() => {
+    firebaseMock.isAdmin = false;
+    firebaseMock.userRole = 'worker';
+  });
+
+  it('hides "Nueva ruta" for a worker but keeps the per-route flag button (reportar)', () => {
+    render(<DriverScoringTabs projectId="p-1" tab="rutas" />);
+    expect(screen.queryByTestId('driving-safety-new-route-button')).toBeNull();
+    // Reporting a hazard stays available to every member.
+    expect(screen.getByTestId('driving-safety-route-flag-r-extreme')).toBeTruthy();
+  });
+
+  it('shows "Nueva ruta" for a supervisor', () => {
+    firebaseMock.userRole = 'supervisor';
+    render(<DriverScoringTabs projectId="p-1" tab="rutas" />);
+    expect(screen.getByTestId('driving-safety-new-route-button')).toBeTruthy();
+  });
+
+  it('shows "Nueva ruta" for an admin', () => {
+    firebaseMock.isAdmin = true;
+    render(<DriverScoringTabs projectId="p-1" tab="rutas" />);
+    expect(screen.getByTestId('driving-safety-new-route-button')).toBeTruthy();
   });
 });

@@ -43,6 +43,10 @@ export const KNOWLEDGE_GRAPH_EDGE_STYLE: Record<EdgeType, { color: string; label
   documented_by: { color: '#64748b', label: 'Documentado por' },
   regulates: { color: '#eab308', label: 'Regula' },
   derived_from: { color: '#14b8a6', label: 'Derivado de' },
+  // Reconciliados con ZETTELKASTEN_V2_SPEC §3 (2026-12-23).
+  instance_of: { color: '#f97316', label: 'Instancia de' },
+  precedes: { color: '#0ea5e9', label: 'Precede' },
+  physical_proximity: { color: '#84cc16', label: 'Cercanía física' },
 };
 
 const OTHER_TYPED_EDGE_COLOR = '#a1a1aa';

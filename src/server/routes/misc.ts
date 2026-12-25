@@ -103,15 +103,71 @@ const router = Router();
 // Sprint 27 (audit P0 H15) — gate behind verifyAuth + share the
 // per-uid erpSyncLimiter so a logged-in attacker can't burn the
 // upstream OpenWeather quota in a tight loop.
+// P146-02 (Daniel, 2026-12-24): a national park is a PLACE, not a project.
+// A signed-in user with NO project must still be able to read the forecast —
+// the park page is public-interest safety information. So an explicit,
+// validated lat/lng pair is accepted when no projectId is supplied; the
+// projectId path (membership + Firestore coordinates authoritative) is
+// unchanged. A request carrying NEITHER still gets 400 — never a silent
+// fallback to some other city.
+function parseCoordinate(value: unknown, min: number, max: number): number | null {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
 router.get('/environment/forecast', verifyAuth, erpSyncLimiter, async (req, res) => {
   const days = Math.min(5, Math.max(1, parseInt(String(req.query.days ?? '3'), 10) || 3));
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId.trim() : '';
-  if (!projectId) {
+  const queryLat = parseCoordinate(req.query.lat, -90, 90);
+  const queryLng = parseCoordinate(req.query.lng, -180, 180);
+  const parkCoordinates =
+    queryLat !== null && queryLng !== null ? { lat: queryLat, lng: queryLng } : null;
+  if (!projectId && !parkCoordinates) {
     return res.status(400).json({ error: 'project_id_required', forecast: [] });
   }
 
   const db = getFirestore();
   try {
+    // Park coordinates need no membership check: they are a public place, and
+    // no project data is read. Project coordinates stay authoritative for the
+    // project path below.
+    if (!projectId && parkCoordinates) {
+      const fetchedAt = new Date().toISOString();
+      try {
+        const mod = (await import('../../services/environmentBackend.js')) as Record<string, unknown>;
+        const getParkForecast = mod.getForecast as
+          | ((d: number, loc: { lat: number; lng: number }) => Promise<unknown[]>)
+          | undefined;
+        if (typeof getParkForecast !== 'function') {
+          return res.json({
+            forecast: [],
+            source: { projectId: null, coordinates: parkCoordinates, fetchedAt, available: false },
+          });
+        }
+        const forecast = await getParkForecast(days, parkCoordinates);
+        return res.json({
+          forecast,
+          source: {
+            projectId: null,
+            coordinates: parkCoordinates,
+            fetchedAt,
+            available: forecast.length > 0,
+          },
+        });
+      } catch (error: any) {
+        logger.warn('environment_forecast_park_failed', {
+          days,
+          message: error?.message,
+        });
+        return res.json({
+          forecast: [],
+          source: { projectId: null, coordinates: parkCoordinates, fetchedAt, available: false },
+        });
+      }
+    }
+
     await assertProjectMember(req.user!.uid, projectId, db);
     const projectSnap = await db.collection('projects').doc(projectId).get();
     const raw = projectSnap.data()?.coordinates as

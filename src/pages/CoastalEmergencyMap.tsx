@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from 'react-i18next';
 import { motion } from "framer-motion";
 import {
   Waves,
   Map,
   AlertTriangle,
-  Navigation,
   ShieldAlert,
   Users,
   ArrowUpRight,
@@ -38,23 +37,62 @@ const containerStyle = {
 const facilityLocation = { lat: -33.045, lng: -71.620 }; // Near the coast
 const safeZoneLocation = { lat: -33.050, lng: -71.610 }; // Higher ground
 
+const SUPERVISOR_ROLES = new Set(['supervisor', 'gerente', 'prevencionista', 'admin']);
+
+type NotifyStatus =
+  | 'idle'
+  | 'sending'
+  | 'sent'
+  | 'partial'
+  | 'simulated'
+  | 'error'
+  | 'cancelled_in_flight';
+
+interface StableIdempotencyEntry {
+  key: string;
+  projectId: string;
+  body: string;
+}
+
 export function CoastalEmergencyMap() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
-  const { user } = useFirebase();
+  const { user, isAdmin, userRole } = useFirebase();
   const [isTsunamiWarning, setIsTsunamiWarning] = useState(false);
   const [evacuationProgress, setEvacuationProgress] = useState(0);
-  // 2026-05-16 (Sprint D): handleTriggerWarning antes solo contaba
-  // progress local sin contactar a nadie. Ahora llama al endpoint
-  // real `/api/emergency/notify-brigada` que dispara FCM a TODOS los
-  // supervisores del proyecto + audit log. Estos states cubren el
-  // round-trip al servidor.
-  const [notifyStatus, setNotifyStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
+  // P130-01: explicit two-step confirmation + dry-run simulation mode toggle.
+  const [simulationMode, setSimulationMode] = useState(false);
+  const [awaitingConfirm, setAwaitingConfirm] = useState(false);
+
+  const [notifyStatus, setNotifyStatus] = useState<NotifyStatus>('idle');
   const [notifiedCount, setNotifiedCount] = useState<number>(0);
+  const [failedCount, setFailedCount] = useState<number>(0);
   const [notifyError, setNotifyError] = useState<string | null>(null);
+  const [dismissedAfterSent, setDismissedAfterSent] = useState(false);
+
+  const canTriggerRealAlert =
+    isAdmin === true ||
+    (typeof userRole === 'string' && SUPERVISOR_ROLES.has(userRole));
+
+  // P130-02: real AbortController + in-flight guard + stable Idempotency-Key per alert.
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef(false);
+  const idempotencyKeyRef = useRef<StableIdempotencyEntry | null>(null);
+  const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+      if (progressIntervalRef.current !== null) {
+        clearInterval(progressIntervalRef.current);
+        progressIntervalRef.current = null;
+      }
+    };
+  }, []);
 
   // Sprint 39 J4b — EONET layer (eventos marítimos en zona).
-  // Layer toggle ON por defecto. Click en marker → tooltip tranquilo.
   const [externalEvents, setExternalEvents] = useState<EonetEvent[]>([]);
   const [externalLayerOn, setExternalLayerOn] = useState(true);
   const [hoveredEvent, setHoveredEvent] = useState<EonetEvent | null>(null);
@@ -88,7 +126,16 @@ export function CoastalEmergencyMap() {
 
   const { isLoaded } = useJsApiLoader(getMapLoaderConfig());
 
+  const clearProgressInterval = () => {
+    if (progressIntervalRef.current !== null) {
+      clearInterval(progressIntervalRef.current);
+      progressIntervalRef.current = null;
+    }
+  };
+
   const handleTriggerWarning = async () => {
+    if (inFlightRef.current || notifyStatus === 'sending') return;
+
     if (!selectedProject || !user) {
       setNotifyError(
         t(
@@ -98,72 +145,142 @@ export function CoastalEmergencyMap() {
       );
       return;
     }
+
+    if (!simulationMode && !canTriggerRealAlert) {
+      setAwaitingConfirm(false);
+      setIsTsunamiWarning(true);
+      setNotifyStatus('error');
+      setNotifyError(
+        'Solo supervisores o administradores pueden enviar una alerta real de tsunami. Activa el modo simulacro para practicar sin enviar push.',
+      );
+      return;
+    }
+
+    const projectId = selectedProject.id;
+    const isSimulation = simulationMode;
+    const body = JSON.stringify({
+      projectId,
+      emergencyType: 'tsunami',
+      message: t(
+        'coastalEmergency.fcmMessage',
+        'Alerta tsunami: evacuación inmediata a zona segura (cota alta). Sigue las rutas señalizadas.',
+      ),
+      ...(isSimulation ? { simulation: true } : {}),
+    });
+
+    // P130-02: reuse the same deterministic Idempotency-Key across retries of
+    // the same alert (same project + payload); rotate after cancel or success.
+    let keyEntry = idempotencyKeyRef.current;
+    if (
+      !keyEntry ||
+      keyEntry.projectId !== projectId ||
+      keyEntry.body !== body
+    ) {
+      keyEntry = {
+        key: `tsunami-${projectId}-${crypto.randomUUID()}`,
+        projectId,
+        body,
+      };
+      idempotencyKeyRef.current = keyEntry;
+    }
+
+    clearProgressInterval();
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    inFlightRef.current = true;
+
+    setAwaitingConfirm(false);
+    setDismissedAfterSent(false);
     setIsTsunamiWarning(true);
     setNotifyStatus('sending');
     setNotifyError(null);
+    setNotifiedCount(0);
+    setFailedCount(0);
     setEvacuationProgress(0);
 
     try {
-      // Llamada REAL al endpoint que dispara FCM a todos los supervisores
-      // del proyecto + escribe audit_log. Esto reemplaza el setInterval
-      // fake que solo simulaba progreso sin contactar a nadie.
-      // §2.20 (2026-05-23) — apiAuthHeader unified.
       const authHeader = await apiAuthHeader();
+      if (controller.signal.aborted) return;
+
       const res = await fetch('/api/emergency/notify-brigada', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...(authHeader ? { 'Authorization': authHeader } : {}),
-          'X-Idempotency-Key': `tsunami-${selectedProject.id}-${Date.now()}`,
+          'Idempotency-Key': keyEntry.key,
         },
-        body: JSON.stringify({
-          projectId: selectedProject.id,
-          emergencyType: 'tsunami',
-          message: t(
-            'coastalEmergency.fcmMessage',
-            'Alerta tsunami: evacuación inmediata a zona segura (cota alta). Sigue las rutas señalizadas.',
-          ),
-        }),
+        body,
       });
+      if (controller.signal.aborted) return;
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: 'network' }));
+        if (controller.signal.aborted) return;
+        if (res.status === 403) {
+          setNotifyStatus('error');
+          setNotifyError(
+            'No tienes rol de supervisor o administrador para activar alertas reales de brigada.',
+          );
+          return;
+        }
         throw new Error(err.error ?? `HTTP ${res.status}`);
       }
 
-      const body = (await res.json()) as { notified?: number; failed?: number };
-      const notified = body.notified ?? 0;
-      setNotifiedCount(notified);
+      const payload = (await res.json()) as {
+        simulated?: boolean;
+        delivered?: boolean;
+        notified?: number;
+        failed?: number;
+      };
+      if (controller.signal.aborted) return;
 
-      // Codex fix: `notified: 0` (sin supervisores con FCM tokens
-      // disponibles) NO es éxito — el operador estaría creyendo que
-      // alertó a alguien cuando NADIE recibió la notificación push.
-      // Lo tratamos como error con mensaje claro de fallback (teléfono
-      // de emergencia). HTTP 200 + notified 0 = "endpoint corrió pero
-      // nadie escuchó".
-      if (notified === 0) {
+      // P130-01: explicit simulation response — no push was sent.
+      if (payload.simulated === true) {
+        idempotencyKeyRef.current = null;
+        setNotifiedCount(0);
+        setFailedCount(0);
+        setNotifyStatus('simulated');
+        return;
+      }
+
+      const notified = typeof payload.notified === 'number' ? payload.notified : 0;
+      const failed = typeof payload.failed === 'number' ? payload.failed : 0;
+      const delivered =
+        typeof payload.delivered === 'boolean' ? payload.delivered : notified > 0;
+      setNotifiedCount(notified);
+      setFailedCount(failed);
+
+      if (!delivered || notified === 0) {
         setNotifyStatus('error');
         setNotifyError(
-          t(
-            'coastalEmergency.notifyNoone',
-            'El servidor respondió OK pero ningún supervisor del proyecto tiene FCM token registrado — NADIE recibió la alerta. Llama directo al teléfono de emergencia (CITSU/ONEMI 137) Y verifica con tu admin que los supervisores tengan la app instalada.',
-          ) as string,
+          failed > 0
+            ? `No se entregó ningún aviso push (${failed} envíos fallidos). Llama directo al teléfono de emergencia (CITSU/ONEMI 137) o usa radio.`
+            : (t(
+                'coastalEmergency.notifyNoone',
+                'El servidor respondió OK pero ningún dispositivo tiene token FCM registrado — NADIE recibió la alerta. Llama directo al teléfono de emergencia (CITSU/ONEMI 137) y verifica la configuración.',
+              ) as string),
         );
         return;
       }
 
-      setNotifyStatus('sent');
+      idempotencyKeyRef.current = null;
 
-      // Animación de progreso ahora es FEEDBACK VISUAL post-notificación
-      // exitosa (no la fuente de verdad). Se rueda en 5s para indicar
-      // que el flujo está activo.
+      if (failed > 0) {
+        setNotifyStatus('partial');
+      } else {
+        setNotifyStatus('sent');
+      }
+
       let progress = 0;
-      const interval = setInterval(() => {
+      progressIntervalRef.current = setInterval(() => {
         progress += 5;
         setEvacuationProgress(progress);
-        if (progress >= 100) clearInterval(interval);
+        if (progress >= 100) clearProgressInterval();
       }, 250);
     } catch (err) {
+      if (controller.signal.aborted) return;
       logger.error('CoastalEmergency: notify-brigada fallback', err);
       setNotifyStatus('error');
       setNotifyError(
@@ -172,14 +289,42 @@ export function CoastalEmergencyMap() {
           'No pudimos contactar a la brigada vía FCM. Llama directo al teléfono de emergencia y reintenta.',
         ) as string,
       );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      inFlightRef.current = false;
     }
   };
 
   const handleCancelWarning = () => {
+    clearProgressInterval();
+    const wasSending = inFlightRef.current || notifyStatus === 'sending';
+    const wasDelivered = notifyStatus === 'sent' || notifyStatus === 'partial';
+
+    abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightRef.current = false;
+    idempotencyKeyRef.current = null;
+
+    setAwaitingConfirm(false);
     setIsTsunamiWarning(false);
     setEvacuationProgress(0);
+
+    if (wasDelivered) {
+      setDismissedAfterSent(true);
+      return;
+    }
+
+    if (wasSending) {
+      setNotifyStatus('cancelled_in_flight');
+      setNotifyError(null);
+      return;
+    }
+
     setNotifyStatus('idle');
     setNotifiedCount(0);
+    setFailedCount(0);
     setNotifyError(null);
   };
 
@@ -191,6 +336,16 @@ export function CoastalEmergencyMap() {
     { lat: -33.045, lng: -71.615 },
     { lat: -33.030, lng: -71.620 },
   ];
+
+  const isDeliveredState = notifyStatus === 'sent' || notifyStatus === 'partial';
+  const showStatusBanner =
+    isTsunamiWarning ||
+    notifyStatus === 'cancelled_in_flight' ||
+    (isDeliveredState && dismissedAfterSent);
+
+  const isAmberBanner =
+    notifyStatus === 'cancelled_in_flight' || notifyStatus === 'partial';
+  const isSimulatedBanner = notifyStatus === 'simulated';
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8">
@@ -204,7 +359,22 @@ export function CoastalEmergencyMap() {
             {t('coastalEmergency.subtitle', 'Cálculo de Cotas de Inundación y Evacuación Vertical')}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {!isTsunamiWarning && (
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-secondary-token cursor-pointer select-none px-3 py-2 rounded-xl border border-default-token bg-surface">
+              <input
+                type="checkbox"
+                checked={simulationMode}
+                onChange={(e) => {
+                  setSimulationMode(e.target.checked);
+                  setAwaitingConfirm(false);
+                }}
+                data-testid="coastal-tsunami-simulation-toggle"
+                className="w-4 h-4 rounded border-zinc-500 text-teal-500"
+              />
+              <span>{'Modo simulacro (no envía push)'}</span>
+            </label>
+          )}
           {isTsunamiWarning ? (
             <Button
               variant="danger"
@@ -214,55 +384,163 @@ export function CoastalEmergencyMap() {
               {t('coastalEmergency.cancelAlert', 'Cancelar Alerta')}
             </Button>
           ) : (
-            <Button variant="danger" onClick={handleTriggerWarning}>
-              Simular Alerta Tsunami
+            <Button
+              variant="danger"
+              onClick={() => setAwaitingConfirm(true)}
+              disabled={notifyStatus === 'sending' || (!simulationMode && !canTriggerRealAlert)}
+              data-testid="coastal-tsunami-trigger-btn"
+            >
+              {simulationMode ? 'Simular Alerta Tsunami (Simulacro)' : 'Simular Alerta Tsunami'}
             </Button>
           )}
         </div>
       </div>
 
-      {isTsunamiWarning && (
+      {/* P130-01: Two-step confirmation bar before any POST to /notify-brigada */}
+      {awaitingConfirm && !isTsunamiWarning && (
+        <div
+          data-testid="coastal-tsunami-confirm-panel"
+          role="dialog"
+          aria-label="Confirmar activación de alerta tsunami"
+          className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+            simulationMode
+              ? 'bg-teal-900/30 border-teal-500/50'
+              : 'bg-rose-900/40 border-rose-500/60'
+          }`}
+        >
+          <div className="space-y-1">
+            <p className="text-sm font-black uppercase tracking-wide text-primary-token">
+              {simulationMode
+                ? 'Confirmar simulacro de tsunami'
+                : 'Confirmar alerta real de tsunami'}
+            </p>
+            <p className="text-xs text-secondary-token">
+              {simulationMode
+                ? 'Se registrará un simulacro en el servidor sin enviar ninguna notificación push a la brigada.'
+                : 'Atención: esto enviará una notificación push REAL a los dispositivos registrados de la brigada.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="secondary"
+              onClick={() => setAwaitingConfirm(false)}
+              data-testid="coastal-tsunami-cancel-confirm"
+            >
+              {'Cancelar'}
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => void handleTriggerWarning()}
+              disabled={notifyStatus === 'sending'}
+              data-testid="coastal-tsunami-confirm-btn"
+            >
+              {simulationMode ? 'Confirmar simulacro' : 'Confirmar alerta real'}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {showStatusBanner && (
         <motion.div
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
+          role={notifyStatus === 'error' ? 'alert' : 'status'}
+          data-testid="coastal-tsunami-status"
+          data-notify-status={notifyStatus}
           className={`p-4 rounded-xl border flex items-start gap-4 ${
             notifyStatus === 'error'
               ? 'bg-rose-900/40 border-rose-500/50'
-              : 'bg-blue-900/40 border-blue-500/50'
+              : isSimulatedBanner
+                ? 'bg-teal-900/40 border-teal-500/50'
+                : isAmberBanner
+                  ? 'bg-amber-900/40 border-amber-500/50'
+                  : 'bg-blue-900/40 border-blue-500/50'
           }`}
         >
           <div
-            className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 animate-pulse ${
-              notifyStatus === 'error' ? 'bg-rose-500/20' : 'bg-blue-500/20'
+            className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 ${
+              notifyStatus === 'sending' ? 'animate-pulse' : ''
+            } ${
+              notifyStatus === 'error'
+                ? 'bg-rose-500/20'
+                : isSimulatedBanner
+                  ? 'bg-teal-500/20'
+                  : isAmberBanner
+                    ? 'bg-amber-500/20'
+                    : 'bg-blue-500/20'
             }`}
           >
             <Waves
-              className={`w-6 h-6 ${notifyStatus === 'error' ? 'text-rose-400' : 'text-blue-400'}`}
+              className={`w-6 h-6 ${
+                notifyStatus === 'error'
+                  ? 'text-rose-400'
+                  : isSimulatedBanner
+                    ? 'text-teal-400'
+                    : isAmberBanner
+                      ? 'text-amber-400'
+                      : 'text-blue-400'
+              }`}
             />
           </div>
           <div className="flex-1">
             <h2
-              className={`text-lg font-bold uppercase tracking-wider ${notifyStatus === 'error' ? 'text-rose-400' : 'text-blue-400'}`}
+              className={`text-lg font-bold uppercase tracking-wider ${
+                notifyStatus === 'error'
+                  ? 'text-rose-400'
+                  : isSimulatedBanner
+                    ? 'text-teal-300'
+                    : isAmberBanner
+                      ? 'text-amber-400'
+                      : 'text-blue-400'
+              }`}
             >
               {notifyStatus === 'sending'
                 ? t('coastalEmergency.notifyingTitle', 'Notificando a la brigada...')
-                : notifyStatus === 'sent'
-                  ? t('coastalEmergency.notifiedTitle', `Brigada notificada (${notifiedCount} supervisores)`)
-                  : notifyStatus === 'error'
-                    ? t('coastalEmergency.errorTitle', 'Error notificando brigada')
-                    : t('coastalEmergency.alertTitle', 'Alerta de Tsunami Emitida (SHOA)')}
+                : notifyStatus === 'simulated'
+                  ? 'Simulacro ejecutado — no se envió ningún push'
+                  : notifyStatus === 'cancelled_in_flight'
+                    ? 'Envío interrumpido en esta pantalla'
+                    : isDeliveredState && dismissedAfterSent
+                      ? failedCount > 0
+                        ? `Aviso ya enviado (${notifiedCount} dispositivos, ${failedCount} fallidos)`
+                        : `Aviso ya enviado (${notifiedCount} dispositivos)`
+                      : notifyStatus === 'partial'
+                        ? `Entrega parcial: ${notifiedCount} push entregados, ${failedCount} fallidos`
+                        : notifyStatus === 'sent'
+                          ? `Notificaciones push entregadas a ${notifiedCount} dispositivos`
+                          : notifyStatus === 'error'
+                            ? t('coastalEmergency.errorTitle', 'Error notificando brigada')
+                            : t('coastalEmergency.alertTitle', 'Alerta de Tsunami Emitida (SHOA)')}
             </h2>
             <p className="text-sm text-blue-300/80 mt-1">
-              {humanErrorMessage(notifyStatus === 'sent'
-                ? t(
-                    'coastalEmergency.alertBody',
-                    'Evacuar inmediatamente a cota 30 (Zona Segura). Tiempo estimado de arribo: 15 minutos. FCM push enviado.',
-                  )
-                : notifyStatus === 'error'
-                  ? notifyError
-                  : t('coastalEmergency.connecting', 'Conectando con servidor de emergencia...'))}
+              {notifyStatus === 'simulated'
+                ? 'Modo simulacro: nadie recibió notificaciones push ni se activó la brigada real.'
+                : notifyStatus === 'cancelled_in_flight'
+                  ? 'Cancelada en esta pantalla; si el envío ya había salido, la brigada igual recibió el aviso.'
+                  : isDeliveredState && dismissedAfterSent
+                    ? `El aviso push ya fue enviado a ${notifiedCount} dispositivos${failedCount > 0 ? ` (${failedCount} fallidos)` : ''}. El sistema no cuenta con retractación automática ni acuse de lectura humano; comunícate directamente con la brigada si fue una falsa alarma.`
+                    : notifyStatus === 'partial'
+                      ? `FCM reportó ${notifiedCount} envíos aceptados y ${failedCount} fallidos. No existe acuse de lectura humano ni confirmación de dispositivo — confirma por teléfono o radio con la brigada.`
+                      : notifyStatus === 'sent'
+                        ? `Evacuar inmediatamente a cota 30 (Zona Segura). Notificaciones push entregadas por FCM a ${notifiedCount} dispositivos (0 fallidos). Sin acuse de lectura humano ni confirmación de dispositivo.`
+                        : humanErrorMessage(
+                            notifyStatus === 'error'
+                              ? notifyError
+                              : t('coastalEmergency.connecting', 'Conectando con servidor de emergencia...'),
+                          )}
             </p>
-            {notifyStatus === 'sent' && (
+            {notifyStatus === 'error' && (
+              <div className="mt-3">
+                <Button
+                  variant="danger"
+                  onClick={() => void handleTriggerWarning()}
+                  data-testid="coastal-tsunami-retry"
+                >
+                  {t('common.retry', 'Reintentar')}
+                </Button>
+              </div>
+            )}
+            {isDeliveredState && !dismissedAfterSent && (
               <div className="mt-4">
                 <div className="flex justify-between text-xs text-blue-300 mb-1">
                   <span>{t('coastalEmergency.progressLabel', 'Progreso de Evacuación')}</span>

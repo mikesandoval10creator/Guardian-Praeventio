@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory as FDBFactory } from 'fake-indexeddb';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   __resetDeviceKekForTests,
   deleteDeviceKek,
@@ -25,6 +25,7 @@ describe('deviceKek', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     __resetDeviceKekForTests();
   });
 
@@ -71,12 +72,46 @@ describe('deviceKek', () => {
       const recovered = await decryptEnvelope(envelope, k2);
       expect(recovered).toBe(plaintext);
     });
+
+    // Audit-2026-12-16: concurrent getOrCreateDeviceKek calls must share a single
+    // in-flight generation so the second never overwrites the first KEK.
+    it('concurrencia real: dos Promise.all(getOrCreateDeviceKek) generan UNA sola KEK', async () => {
+      const genSpy = vi.spyOn(globalThis.crypto.subtle, 'generateKey');
+
+      const [k1, k2] = await Promise.all([
+        getOrCreateDeviceKek('2026-05-14T10:00:00Z'),
+        getOrCreateDeviceKek('2026-05-14T10:00:01Z'),
+      ]);
+
+      expect(genSpy).toHaveBeenCalledTimes(1);
+      expect(k1).toBe(k2);
+
+      // Envelopes encrypted with k1 decrypt cleanly with the persisted KEK.
+      const env = await encryptEnvelope('concurrent-secret', k1);
+      const persisted = await tryGetDeviceKek();
+      expect(persisted).not.toBeNull();
+      expect(await decryptEnvelope(env, persisted!)).toBe('concurrent-secret');
+    });
+
+    it('in-flight se limpia tras un error para no envenenar llamadas posteriores', async () => {
+      const origGenerate = globalThis.crypto.subtle.generateKey.bind(globalThis.crypto.subtle);
+      const genSpy = vi
+        .spyOn(globalThis.crypto.subtle, 'generateKey')
+        .mockRejectedValueOnce(new Error('subtle_transient_error'))
+        .mockImplementation((...args) => origGenerate(...args));
+
+      await expect(getOrCreateDeviceKek()).rejects.toThrow('subtle_transient_error');
+      const recovered = await getOrCreateDeviceKek();
+      expect(recovered.algorithm.name).toBe('AES-GCM');
+      expect(genSpy).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('tryGetDeviceKek', () => {
-    it('sin KEK previa → null', async () => {
+    it('sin KEK previa → null y no persiste ningún record', async () => {
       const k = await tryGetDeviceKek();
       expect(k).toBeNull();
+      expect((await inspectDeviceKek()).exists).toBe(false);
     });
 
     it('con KEK existente → devuelve el key', async () => {
@@ -124,6 +159,16 @@ describe('deviceKek', () => {
       await rotateDeviceKek('2026-05-14T15:00:00Z');
       const info = await inspectDeviceKek();
       expect(info.createdAt).toBe('2026-05-14T15:00:00Z');
+    });
+
+    it('invalida el in-flight de modo que un getOrCreate posterior observa la KEK rotada', async () => {
+      const oldKek = await getOrCreateDeviceKek('2026-05-14T10:00:00Z');
+      const rotated = await rotateDeviceKek('2026-05-14T16:00:00Z');
+      const next = await getOrCreateDeviceKek();
+
+      const env = await encryptEnvelope('after-rotate', rotated);
+      expect(await decryptEnvelope(env, next)).toBe('after-rotate');
+      await expect(decryptEnvelope(env, oldKek)).rejects.toThrow();
     });
   });
 
