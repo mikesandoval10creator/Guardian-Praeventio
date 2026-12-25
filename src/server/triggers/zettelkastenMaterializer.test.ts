@@ -382,7 +382,47 @@ describe('normalizeZkNodeFirestoreDoc', () => {
       type: 'unknown-untrusted-type',
       projectId: 'p1',
     });
-    expect(normalized).toEqual({ ok: false, error: 'unsupported type' });
+    // PR 1A-1 — el error ahora nombra el tipo rechazado (antes: 'unsupported type' a secas).
+    expect(normalized).toEqual({ ok: false, error: 'unsupported type: unknown-untrusted-type' });
+  });
+
+  it('no reintenta cuando el fallo es unsupported type (PR 1A-1)', async () => {
+    let groupNext: ((snapshot: any) => void) | undefined;
+    let topNext: ((snapshot: any) => void) | undefined;
+    let setCalls = 0;
+    const source = () => ({
+      onSnapshot(next: (snapshot: any) => void) {
+        if (!groupNext) groupNext = next;
+        else topNext = next;
+        return () => {};
+      },
+    });
+    const db: any = {
+      collectionGroup: vi.fn(() => source()),
+      collection: vi.fn(() => source()),
+      doc: vi.fn(() => ({
+        set: vi.fn(async () => {
+          setCalls += 1;
+        }),
+      })),
+    };
+    const handle = setupMaterializerListener({
+      db,
+      resolveProjectTenant: async () => 'tA',
+      retryDelayMs: 1,
+      maxRetryAttempts: 3,
+    });
+    const doc = {
+      id: 'zk-bad-type',
+      exists: true,
+      data: () => ({ payload: { ...payload(), type: 'unknown-untrusted-type' }, projectId: 'p1' }),
+      ref: { path: 'tenants/tA/zettelkasten_nodes/zk-bad-type' },
+    };
+    groupNext!({ docChanges: () => [{ type: 'added', doc }] });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Un tipo no soportado NO se reintenta: 0 writes y ningun retry programado.
+    expect(setCalls).toBe(0);
+    handle.unsubscribe();
   });
 
   it.each(['CLIMATE_RISK', 'venturi-warning', 'windload-warning'] as const)(

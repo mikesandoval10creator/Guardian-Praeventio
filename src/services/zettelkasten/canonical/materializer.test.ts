@@ -36,6 +36,22 @@ describe('bernoulliTypeToCanonicalNodeType', () => {
   it('default = Riesgo para tipos desconocidos', () => {
     expect(bernoulliTypeToCanonicalNodeType('unknown-gen-xyz')).toBe('Riesgo');
   });
+
+  // PR 1A-1 — los 11 tipos del allowlist que faltaban en el mapa y caían al
+  // fallback 'Riesgo'. Medido con SUPPORTED_RISK_NODE_TYPES (31) vs el mapa (20).
+  it('los 11 tipos del allowlist que faltaban no caen al fallback Riesgo', () => {
+    expect(bernoulliTypeToCanonicalNodeType('epp_inspection')).toBe('Inspección');
+    expect(bernoulliTypeToCanonicalNodeType('horometro-reading')).toBe('Activo');
+    expect(bernoulliTypeToCanonicalNodeType('maintenance-threshold-reached')).toBe('Hallazgo');
+    expect(bernoulliTypeToCanonicalNodeType('maintenance-task-created')).toBe('Tarea');
+    expect(bernoulliTypeToCanonicalNodeType('maintenance-task-completed')).toBe('Tarea');
+    expect(bernoulliTypeToCanonicalNodeType('investigation-opened')).toBe('Incidente');
+    expect(bernoulliTypeToCanonicalNodeType('root-cause-identified')).toBe('Hallazgo');
+    expect(bernoulliTypeToCanonicalNodeType('lesson-published')).toBe('Lección Aprendida');
+    expect(bernoulliTypeToCanonicalNodeType('microtraining-assigned')).toBe('Capacitación');
+    expect(bernoulliTypeToCanonicalNodeType('microtraining-completed')).toBe('Capacitación');
+    expect(bernoulliTypeToCanonicalNodeType('incident-investigation-closed')).toBe('Incidente');
+  });
   it('mapea incident-reported → Incidente (paridad NodeType.INCIDENT, D2 slice 2)', () => {
     expect(bernoulliTypeToCanonicalNodeType('incident-reported')).toBe('Incidente');
   });
