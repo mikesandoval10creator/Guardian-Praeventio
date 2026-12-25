@@ -6,7 +6,7 @@
 // IDs come from the parent page (via context-aware caller) so the modal
 // stays decoupled from app routing.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { X, Hammer } from 'lucide-react';
@@ -17,6 +17,7 @@ import type { ProcesoTemplate } from '../../services/analytics';
 import { apiAuthHeader } from '../../lib/apiAuth';
 import { humanErrorFromBody } from '../../lib/humanError';
 import { humanErrorMessage } from '../../lib/humanError';
+import { randomId } from '../../utils/randomId';
 
 
 // NOTE: ProcessType values are stable identifiers persisted to Firestore.
@@ -52,6 +53,15 @@ export function StartProcessModal({ isOpen, projectId, crewId, crewName, onClose
   const [plannedEndDate, setPlannedEndDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Audit-2026-12-22: one Idempotency-Key per attempt, preserved across retries
+  // after network/HTTP errors so POST /api/processes replays instead of duplicating.
+  const attemptKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      attemptKeyRef.current = null;
+    }
+  }, [isOpen]);
 
   const processTypeLabel = (value: ProcessType): string => {
     switch (value) {
@@ -87,10 +97,12 @@ export function StartProcessModal({ isOpen, projectId, crewId, crewName, onClose
         setSubmitting(false);
         return;
       }
+      const idempotencyKey = (attemptKeyRef.current ??= randomId());
       const res = await fetch('/api/processes', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
           ...(authHeader ? { 'Authorization': authHeader } : {}),
         },
         body: JSON.stringify({
@@ -109,6 +121,7 @@ export function StartProcessModal({ isOpen, projectId, crewId, crewName, onClose
         return;
       }
       const j = await res.json();
+      attemptKeyRef.current = null;
       // Wave-14 analytics: a freshly-created proceso is the canonical
       // `proceso.created` signal (catalog row 48). The org-domain
       // `ProcessType` is a concrete work class (concreto, fachada, …) —

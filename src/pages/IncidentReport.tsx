@@ -47,7 +47,10 @@ import {
   registerIncidentFlushOnReconnect,
 } from '../services/incidents/incidentOutbox';
 import { humanErrorMessage } from '../lib/humanError';
-
+import {
+  getQuotaPressure,
+  subscribeQuotaPressure,
+} from '../services/offline/quotaManager';
 
 type IncidentEventType = 'near_miss' | 'incident' | 'post_mortem';
 type IncidentSeverity = 'low' | 'med' | 'high' | 'critical';
@@ -122,6 +125,19 @@ export function IncidentReport() {
   // the reconnect re-flush whenever this page is open.
   useEffect(() => {
     registerIncidentFlushOnReconnect();
+  }, []);
+
+  // Audit-2026-12-15 (QuotaExceededError): the offline outboxes are tier `vital`
+  // — when IndexedDB hits its quota the quotaManager evicts disposable stores
+  // (SLM model blobs first), retries once, and if it is STILL full it marks the
+  // pressure as saturated. Surface that honestly instead of letting the report
+  // fail silently.
+  const [quotaSaturated, setQuotaSaturated] = useState<boolean>(
+    () => getQuotaPressure().saturated,
+  );
+  useEffect(() => {
+    setQuotaSaturated(getQuotaPressure().saturated);
+    return subscribeQuotaPressure((state) => setQuotaSaturated(state.saturated));
   }, []);
 
   const canSubmit =
@@ -292,6 +308,25 @@ export function IncidentReport() {
             {t('incident_report.queued_title')}
           </div>
           <p className="text-sm">{t('incident_report.queued_body')}</p>
+        </div>
+      )}
+
+      {quotaSaturated && (
+        <div
+          data-testid="incident-quota-banner"
+          role="alert"
+          className="mb-6 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-900 dark:text-amber-200 text-sm flex items-start gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <div>
+            <p className="font-bold">{t('incident_report.quota_title', 'Almacenamiento lleno')}</p>
+            <p>
+              {t(
+                'incident_report.quota_body',
+                'El almacenamiento del dispositivo está lleno y no se pudo guardar el reporte. Libera espacio e intenta de nuevo.',
+              )}
+            </p>
+          </div>
         </div>
       )}
 

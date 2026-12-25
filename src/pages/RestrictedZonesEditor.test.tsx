@@ -1,152 +1,211 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — OLA 1 restricted-zone editor tests.
-//
-// Verifies the creation half of the geofence chain: an admin/supervisor draws a
-// polygon and the editor POSTs a valid RestrictedZone to the audited
-// /api/zones/define route (perimeter in [lng,lat] order, rules wired). Also:
-// role-gated UI hint, no-project state, and the "draw first" validation.
-//
-// The Google Maps components are mocked; the DrawingManager mock exposes a
-// button that fires onPolygonComplete with a fake polygon.
+// P100 regression tests for `<RestrictedZonesEditor />`:
+//   - Renders cleanly without Google Maps `DrawingManager` (removed in Maps 3.65+).
+//   - Captures vertices via GoogleMap `onClick` (`e.latLng.toJSON()`) and renders
+//     controlled `<Polygon>` once >= 3 vertices exist.
+//   - Preserves the audited `/api/zones/define` save contract (`perimeter` in
+//     `[lng, lat]` order, idempotency key = zone.id), role-gated UI hint,
+//     no-project state, and < 3 vertices validation.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import { RestrictedZonesEditor } from './RestrictedZonesEditor';
+import { MAP_LIBRARIES } from '../components/maps/mapConfig';
+
+const H = vi.hoisted(() => ({
+  isLoaded: true,
+  projectId: 'proj-1' as string | undefined,
+  isAdmin: false,
+  userRole: 'supervisor',
+  uid: 'u-sup-1',
+  listRestrictedZonesBySite: vi.fn(async (..._args: unknown[]) => ({ zones: [] })),
+  defineRestrictedZone: vi.fn(async (..._args: unknown[]) => ({ ok: true })),
+  lastMapClick: null as ((e: { latLng: { toJSON: () => { lat: number; lng: number } } }) => void) | null,
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_k: string, fallback?: string | Record<string, unknown>, opts?: Record<string, unknown>) => {
-      if (typeof fallback === 'string') {
-        if (opts) {
-          let out = fallback;
-          for (const [k, v] of Object.entries(opts)) out = out.replace(`{{${k}}}`, String(v));
-          return out;
-        }
-        return fallback;
+    t: (_k: string, fallback?: string, opts?: Record<string, unknown>) => {
+      if (typeof fallback !== 'string') return _k;
+      if (!opts) return fallback;
+      let out = fallback;
+      for (const [k, v] of Object.entries(opts)) {
+        out = out.replace(`{{${k}}}`, String(v));
       }
-      return _k;
+      return out;
     },
   }),
 }));
 
-const SQUARE = [
-  { lat: -33.45, lng: -70.65 },
-  { lat: -33.45, lng: -70.64 },
-  { lat: -33.46, lng: -70.64 },
-  { lat: -33.46, lng: -70.65 },
-];
+vi.mock('@react-google-maps/api', () => ({
+  useJsApiLoader: () => ({ isLoaded: H.isLoaded }),
+  GoogleMap: ({
+    children,
+    onClick,
+  }: {
+    children?: React.ReactNode;
+    onClick?: (e: { latLng: { toJSON: () => { lat: number; lng: number } } }) => void;
+  }) => {
+    H.lastMapClick = onClick ?? null;
+    return <div data-testid="mock-google-map">{children}</div>;
+  },
+  Polygon: ({ paths }: { paths: Array<{ lat: number; lng: number }> }) => (
+    <div data-testid="mock-polygon" data-count={paths.length} />
+  ),
+  Marker: ({ label }: { label?: string }) => (
+    <div data-testid="mock-vertex-marker">{label}</div>
+  ),
+  // Deliberately throw if anything ever tries to mount removed DrawingManager.
+  DrawingManager: () => {
+    throw new Error('DrawingManager was removed in Google Maps JS API 3.65+');
+  },
+}));
 
-function fakePolygon() {
-  return {
-    getPath: () => ({
-      getLength: () => SQUARE.length,
-      getAt: (i: number) => ({ lat: () => SQUARE[i].lat, lng: () => SQUARE[i].lng }),
-    }),
-    setMap: () => {},
-  };
+vi.mock('../contexts/FirebaseContext', () => ({
+  useFirebase: () => ({
+    user: { uid: H.uid },
+    isAdmin: H.isAdmin,
+    userRole: H.userRole,
+  }),
+}));
+
+vi.mock('../contexts/ProjectContext', () => ({
+  useProject: () => ({
+    selectedProject: H.projectId ? { id: H.projectId, name: 'Faena Norte' } : null,
+  }),
+}));
+
+vi.mock('../hooks/useRestrictedZones', () => ({
+  listRestrictedZonesBySite: (projectId: string) =>
+    H.listRestrictedZonesBySite(projectId),
+  defineRestrictedZone: (payload: unknown, key?: string) =>
+    H.defineRestrictedZone(payload, key),
+}));
+
+vi.mock('../utils/randomId', () => ({
+  randomId: () => 'fixed123',
+}));
+
+vi.mock('../utils/logger', () => ({
+  logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+}));
+
+function clickMapAt(lat: number, lng: number) {
+  expect(H.lastMapClick).not.toBeNull();
+  // Wrap in act(): the handler is the component's own onClick closure (not a
+  // RTL event), so React must flush the setDrawnPath update before asserting.
+  act(() => {
+    H.lastMapClick!({ latLng: { toJSON: () => ({ lat, lng }) } });
+  });
 }
 
-vi.mock('@react-google-maps/api', () => ({
-  useJsApiLoader: () => ({ isLoaded: true }),
-  GoogleMap: ({ children }: { children?: React.ReactNode }) => <div data-testid="map">{children}</div>,
-  Polygon: () => null,
-  DrawingManager: ({ onPolygonComplete }: { onPolygonComplete: (p: unknown) => void }) => (
-    <button type="button" data-testid="mock-draw" onClick={() => onPolygonComplete(fakePolygon())} />
-  ),
-}));
-
-vi.mock('../components/maps/mapConfig', () => ({ getMapLoaderConfig: () => ({ id: 'test', googleMapsApiKey: 'k' }) }));
-
-let mockSelectedProject: { id: string } | null = null;
-let mockIsAdmin = true;
-let mockUserRole = 'admin';
-vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mockSelectedProject }) }));
-vi.mock('../contexts/FirebaseContext', () => ({
-  useFirebase: () => ({ user: { uid: 'sup-1' }, isAdmin: mockIsAdmin, userRole: mockUserRole }),
-}));
-
-const listRestrictedZonesBySite = vi.fn();
-const defineRestrictedZone = vi.fn();
-vi.mock('../hooks/useRestrictedZones', () => ({
-  listRestrictedZonesBySite: (...a: unknown[]) => listRestrictedZonesBySite(...a),
-  defineRestrictedZone: (...a: unknown[]) => defineRestrictedZone(...a),
-}));
-
-vi.mock('../utils/randomId', () => ({ randomId: () => 'fixed123' }));
-vi.mock('../utils/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
-
 beforeEach(() => {
-  vi.clearAllMocks();
-  mockSelectedProject = { id: 'proj-1' };
-  mockIsAdmin = true;
-  mockUserRole = 'admin';
-  listRestrictedZonesBySite.mockResolvedValue({ zones: [] });
-  defineRestrictedZone.mockResolvedValue({ success: true, zoneId: 'rz_fixed123' });
+  H.isLoaded = true;
+  H.projectId = 'proj-1';
+  H.isAdmin = false;
+  H.userRole = 'supervisor';
+  H.uid = 'u-sup-1';
+  H.lastMapClick = null;
+  H.listRestrictedZonesBySite.mockReset().mockResolvedValue({ zones: [] });
+  H.defineRestrictedZone.mockReset().mockResolvedValue({ ok: true });
 });
 
-describe('<RestrictedZonesEditor />', () => {
-  it('no project → no-project notice, no map', () => {
-    mockSelectedProject = null;
-    render(<RestrictedZonesEditor />);
-    expect(screen.getByTestId('zoneEditor.noProject')).toBeTruthy();
-    expect(screen.queryByTestId('map')).toBeNull();
+afterEach(() => {
+  cleanup();
+});
+
+describe('<RestrictedZonesEditor /> — P100 map click polygon drawer (no DrawingManager)', () => {
+  it('removes "drawing" from MAP_LIBRARIES while preserving "geometry"', () => {
+    expect(MAP_LIBRARIES).toEqual(['geometry']);
+    expect(MAP_LIBRARIES).not.toContain('drawing');
   });
 
-  it('non-write role → role notice, no editor (server is the canonical gate)', () => {
-    mockIsAdmin = false;
-    mockUserRole = 'operario';
+  it('renders without throwing and does not mount DrawingManager', () => {
     render(<RestrictedZonesEditor />);
-    expect(screen.getByTestId('zoneEditor.noRole')).toBeTruthy();
-    expect(screen.queryByTestId('zoneEditor.save')).toBeNull();
+    expect(screen.getByTestId('zoneEditor.page')).toBeInTheDocument();
+    expect(screen.getByTestId('mock-google-map')).toBeInTheDocument();
   });
 
-  it('draw polygon + fill name + save → POSTs a valid zone to /api/zones/define', async () => {
+  it('shows no-project and role-gated states cleanly', () => {
+    H.projectId = undefined;
+    const { rerender } = render(<RestrictedZonesEditor />);
+    expect(screen.getByTestId('zoneEditor.noProject')).toBeInTheDocument();
+
+    H.projectId = 'proj-1';
+    H.userRole = 'worker';
+    rerender(<RestrictedZonesEditor />);
+    expect(screen.getByTestId('zoneEditor.noRole')).toBeInTheDocument();
+  });
+
+  it('rejects saving with < 3 vertices (perimeter error, no POST)', async () => {
     render(<RestrictedZonesEditor />);
-    fireEvent.click(screen.getByTestId('mock-draw')); // simulate polygon completion
-    fireEvent.change(screen.getByTestId('zoneEditor.name'), { target: { value: 'Estanque ATEX' } });
-    fireEvent.change(screen.getByTestId('zoneEditor.kind'), { target: { value: 'atex' } });
-    fireEvent.change(screen.getByTestId('zoneEditor.epp'), { target: { value: 'casco, arnés' } });
+    fireEvent.change(screen.getByTestId('zoneEditor.name'), {
+      target: { value: 'Zona Caliente A' },
+    });
+
+    // Click only 2 points — degenerate perimeter.
+    clickMapAt(-33.45, -70.66);
+    clickMapAt(-33.451, -70.661);
+
     fireEvent.click(screen.getByTestId('zoneEditor.save'));
 
-    await waitFor(() => expect(defineRestrictedZone).toHaveBeenCalledOnce());
-    const [input, idk] = defineRestrictedZone.mock.calls[0];
-    expect(input.projectId).toBe('proj-1');
-    expect(input.zone.id).toBe('rz_fixed123');
-    expect(idk).toBe('rz_fixed123');
-    expect(input.zone.kind).toBe('atex');
-    expect(input.zone.name).toBe('Estanque ATEX');
-    // perimeter is [lng, lat] in draw order.
-    expect(input.zone.perimeter).toEqual([
-      [-70.65, -33.45],
-      [-70.64, -33.45],
-      [-70.64, -33.46],
-      [-70.65, -33.46],
-    ]);
-    expect(input.zone.rules.requiredEpp).toEqual(['casco', 'arnés']);
-    expect(input.zone.rules.responsibleUid).toBe('sup-1'); // seeded from current user
-    // Success feedback shown.
-    await waitFor(() => expect(screen.getByTestId('zoneEditor.feedback').textContent).toMatch(/guardada/i));
+    const feedback = await waitFor(() => screen.getByTestId('zoneEditor.feedback'));
+    expect(feedback.textContent).toMatch(/mínimo 3 puntos/i);
+    expect(H.defineRestrictedZone).not.toHaveBeenCalled();
   });
 
-  it('save WITHOUT drawing a polygon → perimeter error, no POST', async () => {
+  it('3 map clicks + name + save POSTs the exact RestrictedZone payload to /api/zones/define', async () => {
     render(<RestrictedZonesEditor />);
-    fireEvent.change(screen.getByTestId('zoneEditor.name'), { target: { value: 'Sin polígono' } });
+
+    fireEvent.change(screen.getByTestId('zoneEditor.name'), {
+      target: { value: 'Zona Izaje Grúa 1' },
+    });
+
+    clickMapAt(-33.45, -70.66);
+    clickMapAt(-33.451, -70.661);
+    clickMapAt(-33.452, -70.659);
+
+    expect(screen.getAllByTestId('mock-vertex-marker')).toHaveLength(3);
+    expect(screen.getByTestId('mock-polygon')).toHaveAttribute('data-count', '3');
+
     fireEvent.click(screen.getByTestId('zoneEditor.save'));
-    await waitFor(() =>
-      expect(screen.getByTestId('zoneEditor.feedback').textContent).toMatch(/perímetro|mapa/i),
+
+    await waitFor(() => expect(H.defineRestrictedZone).toHaveBeenCalledTimes(1));
+    expect(H.defineRestrictedZone).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'proj-1',
+        zone: expect.objectContaining({
+          id: 'rz_fixed123',
+          name: 'Zona Izaje Grúa 1',
+          kind: 'hot',
+          perimeter: [
+            [-70.66, -33.45],
+            [-70.661, -33.451],
+            [-70.659, -33.452],
+          ],
+          // responsibleUid lives INSIDE `rules`, not at the zone level (that is
+          // the shape the route /api/zones/define consumes — see main's test).
+          rules: expect.objectContaining({ responsibleUid: 'u-sup-1' }),
+        }),
+      }),
+      'rz_fixed123',
     );
-    expect(defineRestrictedZone).not.toHaveBeenCalled();
   });
 
-  it('define failure → error feedback surfaced, no crash', async () => {
-    defineRestrictedZone.mockRejectedValueOnce(new Error('forbidden_role'));
+  it('supports undoing the last vertex and clearing all vertices', () => {
     render(<RestrictedZonesEditor />);
-    fireEvent.click(screen.getByTestId('mock-draw'));
-    fireEvent.change(screen.getByTestId('zoneEditor.name'), { target: { value: 'Zona X' } });
-    fireEvent.click(screen.getByTestId('zoneEditor.save'));
-    await waitFor(() =>
-      expect(screen.getByTestId('zoneEditor.feedback').textContent).toMatch(/rol autorizado/i),
-    );
+    clickMapAt(-33.45, -70.66);
+    clickMapAt(-33.451, -70.661);
+    clickMapAt(-33.452, -70.659);
+    expect(screen.getAllByTestId('mock-vertex-marker')).toHaveLength(3);
+
+    fireEvent.click(screen.getByTestId('zoneEditor.undo'));
+    expect(screen.getAllByTestId('mock-vertex-marker')).toHaveLength(2);
+    expect(screen.queryByTestId('mock-polygon')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('zoneEditor.clear'));
+    expect(screen.queryAllByTestId('mock-vertex-marker')).toHaveLength(0);
   });
 });

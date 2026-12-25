@@ -12,14 +12,10 @@
 //   GET  /:projectId/epp-flow/order-pdf/:orderId
 //                                               (admin descarga PDF — no envia)
 //
-// Directiva no-push: NUNCA empujamos al proveedor. El PDF se descarga, la
-// empresa lo envia por sus canales habituales. El campo `pushedToSupplier`
-// en el nodo PDF queda en `false` siempre.
-//
-// Directiva firma biometrica: la firma de OC usa una assertion WebAuthn con
-// purpose `epp_order_signing`. El endpoint sign-order verifica directamente
-// credencial, usuario, challenge single-use, RP ID, origen y metadata ligada
-// a tenant/proyecto/orden antes de persistir cualquier evidencia legal.
+// Audit-2026-12-15 (multi-instance): removed in-memory `signingOrders` Set
+// (the Firestore transactional `claimEppOrderForSigning` lease is the sole
+// cross-instance concurrency authority) and bounded the per-process overlay
+// cache `pendingOrders` to `MAX_PENDING_CACHE = 200` (FIFO eviction).
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -50,7 +46,6 @@ import {
   makeServerCreateNodeOnce,
   makeServerWriteNodes,
 } from '../services/serverZkNodeWriter.js';
-import type { EdgeStore } from '../../services/zettelkasten/edges.js';
 import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
@@ -86,20 +81,6 @@ async function guard(
   return true;
 }
 
-// ────────────────────────────────────────────────────────────────────────
-// Role gate — procurement signing is an ADMIN flow (see header doc lines
-// 7-11: pending-orders / sign-order / order-pdf are all marked "admin").
-// Project membership alone is NOT sufficient: a regular worker who is a
-// project member must NOT be able to sign a purchase order as themselves.
-// Defence in depth: an authorized caller must be BOTH an elevated signer
-// role AND (for sign-order) signing as themselves (signerUid === callerUid).
-// The route docs say "admin" generically (no named signer role) so we use
-// the canonical EPP/brigade signer set. Pattern copied from
-// src/server/routes/emergencyBrigade.ts (callerCanWriteBrigade).
-// NOTE: the routine worker inspection (POST .../inspection) is deliberately
-// NOT gated — the docs mark it as a worker action.
-// ────────────────────────────────────────────────────────────────────────
-
 const EPP_SIGN_ROLES = new Set(['admin', 'prevencionista', 'supervisor']);
 
 function callerCanSignEpp(req: import('express').Request): boolean {
@@ -122,11 +103,6 @@ function callerCanSignEpp(req: import('express').Request): boolean {
   }
   return false;
 }
-
-// ────────────────────────────────────────────────────────────────────────
-// Firestore-backed EdgeStore adapter (DI shape from edges.ts).
-// Per-tenant collection `tenants/{tenantId}/zettelkasten_edges/{edgeId}`.
-// ────────────────────────────────────────────────────────────────────────
 
 // ────────────────────────────────────────────────────────────────────────
 // Schemas
@@ -165,15 +141,10 @@ const supplierEntrySchema = z.object({
 
 const inspectionPostSchema = z.object({
   inspection: inspectionInputSchema,
-  /** Snapshot inicial del inventario por kind (currentStock previo). */
   inventoryByKind: z.record(z.string(), inventoryItemSchema),
-  /** Catalogo de proveedores. */
   supplierCatalog: z.array(supplierEntrySchema).max(1000),
-  /** Lead time por supplier (dias). */
   leadTimeDaysBySupplier: z.record(z.string(), z.number().int().min(0).max(365)),
-  /** Tenant del Firebase Auth claim. */
   tenantId: z.string().min(1).max(200),
-  /** Override del orderId para idempotencia. */
   orderId: z.string().min(1).max(200).optional(),
 });
 
@@ -189,7 +160,6 @@ const webAuthnAssertionSchema = z.object({
 });
 
 const signOrderSchema = z.object({
-  /** Assertion WebAuthn completa; un challengeId aislado nunca es una firma. */
   assertion: webAuthnAssertionSchema,
 });
 
@@ -220,8 +190,8 @@ function matchesEppOrderSigningChallenge(
 }
 
 // ────────────────────────────────────────────────────────────────────────
-// Cache por proceso de OC pendientes. La fuente de verdad son los nodos ZK
-// persistidos en Firestore; todos los límites legales pueden reconstruirla.
+// Bounded per-process overlay cache for OC pendientes.
+// Source of truth: Firestore ZK nodes + transactional `claimEppOrderForSigning`.
 // ────────────────────────────────────────────────────────────────────────
 
 interface PendingOrderRecord {
@@ -240,35 +210,24 @@ interface PendingOrderRecord {
   signedNodeId?: string;
 }
 
+export const MAX_PENDING_CACHE = 200;
+
 const pendingOrders = new Map<string, PendingOrderRecord>();
-const signingOrders = new Set<string>();
 const EPP_SIGNING_LEASE_MS = 5 * 60 * 1000;
 
 function pendingKey(projectId: string, orderId: string): string {
   return `${projectId}:${orderId}`;
 }
 
-// ────────────────────────────────────────────────────────────────────────
-// Firestore-backed read of pending OC. The in-memory `pendingOrders` Map is a
-// per-process MVP cache that is empty on a fresh worker and invisible across
-// the multi-instance Cloud Run deployment — an admin on instance B never sees
-// an OC suggested by a worker's inspection that landed on instance A. The real
-// source of truth is the persisted ZK node `purchase-order-suggested` (legacy
-// `zettelkasten_nodes/{id}`, written by `serverWriteNodes`). We read THAT,
-// reconstruct the `PendingOrderRecord`, and exclude any order that already has
-// a `purchase-order-signed` node (signed → no longer pending). The full draft
-// is recoverable because the inspection handler merge-stamps `metadata.draft`
-// onto the suggested node at write time (see `persistSuggestedOrderDraft`).
-// ────────────────────────────────────────────────────────────────────────
+function cachePendingOrder(key: string, record: PendingOrderRecord): void {
+  pendingOrders.set(key, record);
+  while (pendingOrders.size > MAX_PENDING_CACHE) {
+    const oldestKey = pendingOrders.keys().next().value;
+    if (oldestKey === undefined) break;
+    pendingOrders.delete(oldestKey);
+  }
+}
 
-/**
- * Merge-stamp the full draft + the resolved tenant onto the persisted
- * `purchase-order-suggested` node so a later cross-process GET can rebuild a
- * faithful `PendingOrderRecord` (the pure flow node only carries lineCount /
- * totalClp / deliveryWeekHint, not the line array nor the tenant). Best-effort:
- * the in-memory cache already holds the authoritative copy for this process, so
- * a write failure must NOT break the inspection response.
- */
 async function persistSuggestedOrderDraft(
   suggestedNodeId: string,
   rec: Pick<PendingOrderRecord, 'orderId' | 'tenantId' | 'inspectionId' | 'draft' | 'suggestedAt'>,
@@ -315,13 +274,6 @@ interface SuggestedNodeDoc {
   };
 }
 
-/**
- * Read pending purchase orders for a project from the persisted ZK nodes
- * (cross-process source of truth). Returns ONLY orders that are suggested and
- * NOT yet signed, each rebuilt as a `PendingOrderRecord`. Orders missing the
- * stamped `metadata.draft` (e.g. legacy nodes written before this field) are
- * skipped rather than fabricated — honest empty over invented lines.
- */
 async function readPersistedPendingOrders(
   projectId: string,
 ): Promise<PendingOrderRecord[]> {
@@ -351,8 +303,6 @@ async function readPersistedPendingOrders(
     const meta = data.metadata;
     const orderId = meta?.orderId;
     const draft = meta?.draft;
-    // Skip nodes we can't faithfully rebuild (no orderId / no full draft) and
-    // any order already signed — never fabricate a line array.
     if (!orderId || signedOrderIds.has(orderId)) continue;
     if (!draft || !Array.isArray(draft.lines)) continue;
     out.push({
@@ -380,7 +330,7 @@ async function resolvePendingOrder(
   const persisted = (await readPersistedPendingOrders(projectId)).find(
     (order) => order.orderId === orderId,
   );
-  if (persisted) pendingOrders.set(key, persisted);
+  if (persisted) cachePendingOrder(key, persisted);
   return persisted;
 }
 
@@ -604,17 +554,11 @@ router.post(
     const { projectId } = scalarRouteParams(req.params);
     const body = req.body as z.infer<typeof inspectionPostSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
-    // Cross-tenant guard (#700/#707/#708): the authoritative tenant is the
-    // verified token claim, NOT the client-supplied body.tenantId. A member of
-    // tenant A echoing `tenantId: B` is rejected with 403.
     const tenantId = callerTenantOr403(req, res, body.tenantId);
     if (tenantId === null) return undefined;
 
     try {
       const deps: EppFlowDeps = {
-        // Codex P1 (#650): in the Express runtime the browser `writeNodes`
-        // (relative fetch + IndexedDB) can't persist — use the Admin-SDK
-        // server writer, stamped with the verified actor.
         writeNodes: makeServerWriteNodes({
           createdBy: callerUid,
           createdByEmail: req.user?.email ?? null,
@@ -634,7 +578,7 @@ router.post(
             const snapshots: InventorySnapshot[] = [];
             for (const [kind, failedList] of failedByKind.entries()) {
               const inv = body.inventoryByKind[kind];
-              if (!inv) continue; // kind sin record => no ajuste
+              if (!inv) continue;
               const delta = failedList.length;
               const previousStock = inv.currentStock;
               const newStock = Math.max(0, previousStock - delta);
@@ -648,7 +592,6 @@ router.post(
             return snapshots;
           },
           suggestOrder: async ({ snapshots }) => {
-            // Construye InventoryItem[] desde snapshots + body.inventoryByKind.
             const items: InventoryItem[] = snapshots.map((s) => {
               const inv = body.inventoryByKind[s.kind];
               return {
@@ -669,8 +612,6 @@ router.post(
         },
       );
 
-      // Si genero una OC sugerida, capturamos el nodeId del
-      // 'purchase-order-suggested' para que el sign-order pueda referenciarlo.
       if (result.suggestedOrder) {
         const ocNodeIdx = result.nodes.findIndex(
           (n) => n.metadata.sourceType === 'purchase-order-suggested',
@@ -682,7 +623,7 @@ router.post(
             `oc-${body.inspection.inspectionId}`;
           const suggestedNodeId = result.nodeIds[ocNodeIdx];
           const suggestedAt = result.nodes[ocNodeIdx].metadata.suggestedAt as string;
-          pendingOrders.set(pendingKey(projectId, orderId), {
+          cachePendingOrder(pendingKey(projectId, orderId), {
             orderId,
             projectId,
             tenantId,
@@ -692,9 +633,6 @@ router.post(
             suggestedAt,
             status: 'pending_signature',
           });
-          // Persist the full draft + tenant onto the suggested ZK node so a
-          // cross-process GET (admin on another instance) can rebuild the order
-          // from Firestore, not just from this worker's in-memory cache.
           await persistSuggestedOrderDraft(suggestedNodeId, {
             orderId,
             tenantId,
@@ -737,17 +675,12 @@ router.get(
     }
 
     try {
-      // Cross-process source of truth: the persisted ZK nodes. The in-memory
-      // cache is overlaid on top so an order suggested earlier in THIS process
-      // (whose Firestore write may still be settling, or whose status flipped
-      // to `signed` locally) reflects the freshest state. Keyed by orderId.
       const byOrderId = new Map<string, PendingOrderRecord>();
       const persisted = await readPersistedPendingOrders(projectId);
       for (const o of persisted) byOrderId.set(o.orderId, o);
       for (const o of pendingOrders.values()) {
         if (o.projectId !== projectId) continue;
         if (o.status !== 'pending_signature') {
-          // Locally-signed order supersedes a stale persisted "pending" copy.
           byOrderId.delete(o.orderId);
           continue;
         }
@@ -829,13 +762,10 @@ router.post(
     const { projectId, orderId } = scalarRouteParams(req.params);
     const body = req.body as z.infer<typeof signOrderSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
-    // Procurement signing is an admin flow — project membership is not enough.
     if (!callerCanSignEpp(req)) {
       return res.status(403).json({ error: 'forbidden_role' });
     }
 
-    // Actor and tenant come exclusively from the verified token. Legacy body
-    // fields are stripped by Zod and cannot influence the legal signature.
     const tenantId = callerTenantOr403(req, res, undefined);
     if (tenantId === null) return undefined;
 
@@ -896,131 +826,119 @@ router.post(
         });
       }
 
-      if (signingOrders.has(key)) {
-        return res.status(409).json({ error: 'order_already_signed' });
-      }
-      signingOrders.add(key);
-      try {
-        const claimResult = await claimEppOrderForSigning(
-          projectId,
-          orderId,
-          pending.suggestedNodeId,
-          assertion.challengeId,
-          callerUid,
-        );
-        if (claimResult !== 'claimed') {
-          await auditEppEventNonBlocking(
-            req,
-            'eppFlow.sign-order-conflict',
-            { projectId, orderId, claimResult },
-            projectId,
-            'eppFlow.signOrder.audit-conflict',
-          );
-          return res.status(409).json({ error: 'order_already_signed' });
-        }
-
-        const deps: EppFlowDeps = {
-          // Codex P1 (#650): in the Express runtime the browser `writeNodes`
-          // (relative fetch + IndexedDB) can't persist — use the Admin-SDK
-          // server writer, stamped with the verified actor.
-          writeNodes: makeServerWriteNodes({
-            createdBy: callerUid,
-            createdByEmail: req.user?.email ?? null,
-          }),
-          createNodeOnce: makeServerCreateNodeOnce({
-            createdBy: callerUid,
-            createdByEmail: req.user?.email ?? null,
-          }),
-          edgeStore: buildEdgeStore(getFirestore()),
-          tenantId,
-          createdBy: callerUid,
-        };
-        const signedAt = new Date().toISOString();
-        const signerIdentity = await readSignerIdentity(callerUid);
-
-        let signed: Awaited<ReturnType<typeof persistSignedNode>>;
-        try {
-          signed = await persistSignedNode(
-            {
-              signature: {
-                orderId,
-                signerUid: callerUid,
-                signerRut: signerIdentity.signerRut,
-                signedAt,
-                challengeId: assertion.challengeId,
-              },
-              draftTotalClp: pending.draft.totalClp,
-              suggestedNodeId: pending.suggestedNodeId,
-            },
-            deps,
-            { projectId },
-          );
-        } catch (err) {
-          try {
-            await releaseEppSigningClaim(pending.suggestedNodeId, assertion.challengeId);
-          } catch (releaseErr) {
-            logger.error?.('eppFlow.signing_claim_release_failed', releaseErr);
-            captureRouteError(releaseErr, 'eppFlow.signOrder.releaseClaim');
-          }
-          throw err;
-        }
-
-        if (signed.created === false) {
-          try {
-            await releaseEppSigningClaim(pending.suggestedNodeId, assertion.challengeId);
-          } catch (releaseErr) {
-            logger.error?.('eppFlow.signing_claim_release_failed', releaseErr);
-            captureRouteError(releaseErr, 'eppFlow.signOrder.releaseDuplicateClaim');
-          }
-          await auditEppEventNonBlocking(
-            req,
-            'eppFlow.sign-order-conflict',
-            { projectId, orderId, claimResult: 'artifact_already_created' },
-            projectId,
-            'eppFlow.signOrder.audit-create-conflict',
-          );
-          return res.status(409).json({ error: 'order_already_signed' });
-        }
-
-        pending.status = 'signed';
-        pending.signedAt = signedAt;
-        pending.signerUid = callerUid;
-        pending.signerRut = signerIdentity.signerRut;
-        pending.signerName = signerIdentity.signerName;
-        pending.signedNodeId = signed.nodeId;
-        pendingOrders.set(key, pending);
-
-        try {
-          await markEppOrderSigned(
-            pending.suggestedNodeId,
-            assertion.challengeId,
-            signed.nodeId,
-            signedAt,
-            callerUid,
-          );
-        } catch (markErr) {
-          // The signed node is already authoritative. Keep the user-facing
-          // success and surface the marker repair failure operationally.
-          logger.error?.('eppFlow.signed_marker_failed', markErr);
-          captureRouteError(markErr, 'eppFlow.signOrder.markSigned');
-        }
-
+      // Sole cross-instance concurrency authority: Firestore transactional claim.
+      const claimResult = await claimEppOrderForSigning(
+        projectId,
+        orderId,
+        pending.suggestedNodeId,
+        assertion.challengeId,
+        callerUid,
+      );
+      if (claimResult !== 'claimed') {
         await auditEppEventNonBlocking(
           req,
-          'eppFlow.sign-order',
-          { projectId, orderId },
+          'eppFlow.sign-order-conflict',
+          { projectId, orderId, claimResult },
           projectId,
-          'eppFlow.signOrder.audit',
+          'eppFlow.signOrder.audit-conflict',
         );
-        return res.json({
-          ok: signed.ok,
-          signedNodeId: signed.nodeId,
-          edgeId: signed.edge?.id ?? null,
-          order: pending,
-        });
-      } finally {
-        signingOrders.delete(key);
+        return res.status(409).json({ error: 'order_already_signed' });
       }
+
+      const deps: EppFlowDeps = {
+        writeNodes: makeServerWriteNodes({
+          createdBy: callerUid,
+          createdByEmail: req.user?.email ?? null,
+        }),
+        createNodeOnce: makeServerCreateNodeOnce({
+          createdBy: callerUid,
+          createdByEmail: req.user?.email ?? null,
+        }),
+        edgeStore: buildEdgeStore(getFirestore()),
+        tenantId,
+        createdBy: callerUid,
+      };
+      const signedAt = new Date().toISOString();
+      const signerIdentity = await readSignerIdentity(callerUid);
+
+      let signed: Awaited<ReturnType<typeof persistSignedNode>>;
+      try {
+        signed = await persistSignedNode(
+          {
+            signature: {
+              orderId,
+              signerUid: callerUid,
+              signerRut: signerIdentity.signerRut,
+              signedAt,
+              challengeId: assertion.challengeId,
+            },
+            draftTotalClp: pending.draft.totalClp,
+            suggestedNodeId: pending.suggestedNodeId,
+          },
+          deps,
+          { projectId },
+        );
+      } catch (err) {
+        try {
+          await releaseEppSigningClaim(pending.suggestedNodeId, assertion.challengeId);
+        } catch (releaseErr) {
+          logger.error?.('eppFlow.signing_claim_release_failed', releaseErr);
+          captureRouteError(releaseErr, 'eppFlow.signOrder.releaseClaim');
+        }
+        throw err;
+      }
+
+      if (signed.created === false) {
+        try {
+          await releaseEppSigningClaim(pending.suggestedNodeId, assertion.challengeId);
+        } catch (releaseErr) {
+          logger.error?.('eppFlow.signing_claim_release_failed', releaseErr);
+          captureRouteError(releaseErr, 'eppFlow.signOrder.releaseDuplicateClaim');
+        }
+        await auditEppEventNonBlocking(
+          req,
+          'eppFlow.sign-order-conflict',
+          { projectId, orderId, claimResult: 'artifact_already_created' },
+          projectId,
+          'eppFlow.signOrder.audit-create-conflict',
+        );
+        return res.status(409).json({ error: 'order_already_signed' });
+      }
+
+      pending.status = 'signed';
+      pending.signedAt = signedAt;
+      pending.signerUid = callerUid;
+      pending.signerRut = signerIdentity.signerRut;
+      pending.signerName = signerIdentity.signerName;
+      pending.signedNodeId = signed.nodeId;
+      cachePendingOrder(key, pending);
+
+      try {
+        await markEppOrderSigned(
+          pending.suggestedNodeId,
+          assertion.challengeId,
+          signed.nodeId,
+          signedAt,
+          callerUid,
+        );
+      } catch (markErr) {
+        logger.error?.('eppFlow.signed_marker_failed', markErr);
+        captureRouteError(markErr, 'eppFlow.signOrder.markSigned');
+      }
+
+      await auditEppEventNonBlocking(
+        req,
+        'eppFlow.sign-order',
+        { projectId, orderId },
+        projectId,
+        'eppFlow.signOrder.audit',
+      );
+      return res.json({
+        ok: signed.ok,
+        signedNodeId: signed.nodeId,
+        edgeId: signed.edge?.id ?? null,
+        order: pending,
+      });
     } catch (err) {
       logger.error?.('eppFlow.signOrder.error', err);
       captureRouteError(err, 'eppFlow.signOrder');
@@ -1030,8 +948,7 @@ router.post(
 );
 
 // ────────────────────────────────────────────────────────────────────────
-// 4. GET /:projectId/epp-flow/order-pdf/:orderId — descarga PDF.
-//    NO auto-envia al proveedor (directiva no-push).
+// 5. GET /:projectId/epp-flow/order-pdf/:orderId — descarga PDF.
 // ────────────────────────────────────────────────────────────────────────
 
 router.get(
@@ -1044,9 +961,6 @@ router.get(
     if (!callerCanSignEpp(req)) {
       return res.status(403).json({ error: 'forbidden_role' });
     }
-    // Cross-tenant guard (#700/#707/#708): the authoritative tenant is the verified
-    // token claim. A missing claim → 403 (no_tenant_binding); a forged query
-    // ?tenantId=other → 403 (tenant_mismatch). Replaces the old trust-the-query path.
     const tenantId = callerTenantOr403(req, res, req.query.tenantId);
     if (tenantId === null) return undefined;
 
@@ -1068,10 +982,9 @@ router.get(
         return res.status(409).json({ error: 'order_not_signed' });
       }
 
-      // Renderizamos PDF.
       const pdf = await renderPurchaseOrderPdf({
         orderId,
-        companyName: 'Empresa', // MVP: idealmente lookup en projects/{projectId}
+        companyName: 'Empresa',
         signerUid: order.signerUid,
         signerRut: order.signerRut,
         signerName: order.signerName,
@@ -1083,11 +996,7 @@ router.get(
       });
       const pdfSha256Hex = createHash('sha256').update(pdf).digest('hex');
 
-      // Persistimos el nodo PDF enlazado al nodo firmado autoritativo.
       const deps: EppFlowDeps = {
-        // Codex P1 (#650): in the Express runtime the browser `writeNodes`
-        // (relative fetch + IndexedDB) can't persist — use the Admin-SDK
-        // server writer, stamped with the verified actor.
         writeNodes: makeServerWriteNodes({
           createdBy: callerUid,
           createdByEmail: req.user?.email ?? null,
@@ -1120,7 +1029,6 @@ router.get(
         'Content-Disposition',
         `attachment; filename="${orderId}.pdf"`,
       );
-      // Disclaimer headers — refuerza directiva.
       res.setHeader('X-Praeventio-Pushed-To-Supplier', 'false');
       res.end(pdf);
       return undefined;
@@ -1133,12 +1041,15 @@ router.get(
 );
 
 // ────────────────────────────────────────────────────────────────────────
-// Test-only export — limpia el cache en suites.
+// Test-only exports
 // ────────────────────────────────────────────────────────────────────────
 
 export function __resetPendingOrdersForTests(): void {
   pendingOrders.clear();
-  signingOrders.clear();
+}
+
+export function __getPendingOrdersCacheSizeForTests(): number {
+  return pendingOrders.size;
 }
 
 export default router;

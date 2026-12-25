@@ -3035,7 +3035,9 @@
     "submit": "Submit",
     "submitting": "Sending…",
     "err_must_login": "You must sign in to report.",
-    "err_generic": "Could not report. Please try again."
+    "err_generic": "Could not report. Please try again.",
+    "quota_title": "Storage full",
+    "quota_body": "Device storage is full and the report could not be saved. Free up space (for example, by removing old maps or photos) and try again."
   },
   "lone_worker": {
     "title": "Lone worker",
@@ -5221,7 +5223,8 @@
   "safeDriving": {
     "incident": {
       "errorServer": "We could not register the report. Try again — the form keeps what you wrote.",
-      "errorOffline": "No connection: the report was NOT sent. Retry once you regain signal — the form keeps what you wrote."
+      "errorOffline": "No connection: the report was NOT sent. Retry once you regain signal — the form keeps what you wrote.",
+      "errorUnconfirmed": "We could not confirm whether the report reached the server. Try again: it will not be duplicated."
     }
   },
   "rubro_benchmarks": {
@@ -5757,5 +5760,8 @@
       "adopted": "Applied",
       "adoptError": "Could not record adoption. Please retry."
     }
+  },
+  "safetyMetrics": {
+    "degraded": "Partial read: some data sources did not respond. This period's metrics are not presented as complete or as zero."
   }
 }

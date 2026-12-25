@@ -31,7 +31,7 @@ import {
   validateEnvelope,
   type BrowserEnvelope,
 } from './browserEnvelope';
-import { getOrCreateDeviceKek } from './deviceKek';
+import { getOrCreateDeviceKek, tryGetDeviceKek } from './deviceKek';
 
 const DB_NAME = 'praeventio-encrypted-kv';
 const STORE = 'kv';
@@ -87,15 +87,20 @@ export async function setEncrypted<T>(key: string, value: T): Promise<void> {
 }
 
 /**
- * Lee y desencripta el value bajo `key`. Devuelve `null` si no
- * existe, o lanza si el envelope está corrupto / KEK no descifra.
+ * Lee y desencripta el value bajo `key`. Devuelve `null` si no existe el
+ * record o si la KEK del dispositivo no está presente (sin crear una KEK
+ * nueva ni borrar el ciphertext), o lanza si el envelope está corrupto /
+ * la KEK existente no descifra.
  */
 export async function getEncrypted<T>(key: string): Promise<T | null> {
   const db = await getDb();
   const record = (await db.get(STORE, key)) as EncryptedRecord | undefined;
   if (!record) return null;
   validateEnvelope(record.envelope);
-  const kek = await getOrCreateDeviceKek();
+  // Audit-2026-12-16: a read MUST NOT generate a new KEK when none exists.
+  // Return `null` and keep the ciphertext intact in IDB.
+  const kek = await tryGetDeviceKek();
+  if (!kek) return null;
   const plaintext = await decryptEnvelope(record.envelope, kek);
   return JSON.parse(plaintext) as T;
 }

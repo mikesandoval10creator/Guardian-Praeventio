@@ -311,3 +311,190 @@ describe('roster (GET /projects/:projectId/roster)', () => {
     expect(res.status).toBe(403);
   });
 });
+
+// ── Audit-2026-12-22: Idempotency-Key wiring on organic creation/mutation routes ──
+describe('Idempotency-Key wiring on organic mutating routes', () => {
+  const idemUid = { 'x-test-uid': 'u-idem' };
+
+  it('POST /crews without Idempotency-Key passes through without caching (creates 2 crews)', async () => {
+    const app = buildApp();
+    const r1 = await request(app)
+      .post('/api/crews')
+      .set(idemUid)
+      .send({ projectId: 'p1', name: 'Cuadrilla Sin Key', memberUids: ['m1'] });
+    const r2 = await request(app)
+      .post('/api/crews')
+      .set(idemUid)
+      .send({ projectId: 'p1', name: 'Cuadrilla Sin Key', memberUids: ['m1'] });
+
+    expect(r1.status).toBe(201);
+    expect(r2.status).toBe(201);
+    expect(r1.body.id).not.toBe(r2.body.id);
+    const crewKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('crews/'));
+    expect(crewKeys).toHaveLength(2);
+    const cacheKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('system_idempotency_cache/'));
+    expect(cacheKeys).toHaveLength(0);
+  });
+
+  it('POST /crews with same Idempotency-Key replays cached 201 and creates exactly ONE crew', async () => {
+    const app = buildApp();
+    const payload = { projectId: 'p1', name: 'Cuadrilla Idempotente', memberUids: ['m1'] };
+
+    const r1 = await request(app)
+      .post('/api/crews')
+      .set(idemUid)
+      .set('Idempotency-Key', 'crew-key-1')
+      .send(payload);
+    expect(r1.status).toBe(201);
+
+    // Allow the async cache write to flush before the sequential retry.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/crews')
+      .set(idemUid)
+      .set('Idempotency-Key', 'crew-key-1')
+      .send(payload);
+    expect(r2.status).toBe(201);
+    expect(r2.headers['idempotent-replayed']).toBe('true');
+    expect(r2.body).toEqual(r1.body);
+
+    const crewKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('crews/'));
+    expect(crewKeys).toHaveLength(1);
+    const auditKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('audit_logs/'));
+    expect(auditKeys).toHaveLength(1);
+  });
+
+  it('POST /crews with same Idempotency-Key and different body returns 422', async () => {
+    const app = buildApp();
+    const r1 = await request(app)
+      .post('/api/crews')
+      .set(idemUid)
+      .set('Idempotency-Key', 'crew-key-mismatch')
+      .send({ projectId: 'p1', name: 'Cuadrilla Uno', memberUids: ['m1'] });
+    expect(r1.status).toBe(201);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/crews')
+      .set(idemUid)
+      .set('Idempotency-Key', 'crew-key-mismatch')
+      .send({ projectId: 'p1', name: 'Cuadrilla Dos', memberUids: ['m1'] });
+    expect(r2.status).toBe(422);
+    expect(r2.body.error).toBe('idempotency_key_reused_with_different_params');
+  });
+
+  it('concurrent POST /crews with same Idempotency-Key creates exactly ONE crew (loser gets 409 or replay)', async () => {
+    const app = buildApp();
+    const payload = { projectId: 'p1', name: 'Cuadrilla Race', memberUids: ['m1'] };
+
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post('/api/crews')
+        .set(idemUid)
+        .set('Idempotency-Key', 'crew-key-race')
+        .send(payload),
+      request(app)
+        .post('/api/crews')
+        .set(idemUid)
+        .set('Idempotency-Key', 'crew-key-race')
+        .send(payload),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort();
+    expect([
+      [201, 409],
+      [201, 201],
+    ]).toContainEqual(statuses);
+    const crewKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('crews/'));
+    expect(crewKeys).toHaveLength(1);
+  });
+
+  it('POST /crews without auth returns 401 before reaching idempotencyKey()', async () => {
+    const res = await request(buildApp())
+      .post('/api/crews')
+      .set('Idempotency-Key', 'unauthed-key')
+      .send({ projectId: 'p1', name: 'No Auth', memberUids: [] });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('unauthorized');
+  });
+
+  it('POST /processes and POST /tasks/:id/done honor Idempotency-Key replay without duplicate writes', async () => {
+    const app = buildApp();
+    const procPayload = { crewId: 'c1', projectId: 'p1', type: 'soldadura', name: 'Proceso Único' };
+    const p1 = await request(app)
+      .post('/api/processes')
+      .set(idemUid)
+      .set('Idempotency-Key', 'proc-key-1')
+      .send(procPayload);
+    expect(p1.status).toBe(201);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const p2 = await request(app)
+      .post('/api/processes')
+      .set(idemUid)
+      .set('Idempotency-Key', 'proc-key-1')
+      .send(procPayload);
+    expect(p2.status).toBe(201);
+    expect(p2.headers['idempotent-replayed']).toBe('true');
+    expect(p2.body).toEqual(p1.body);
+    expect([...H.db!._store.keys()].filter((k) => k.startsWith('processes/'))).toHaveLength(1);
+
+    H.db!._seed('tasks/t-idem', { projectId: 'p1', status: 'pending' });
+    const d1 = await request(app)
+      .post('/api/tasks/t-idem/done')
+      .set(idemUid)
+      .set('Idempotency-Key', 'done-key-1')
+      .send({});
+    expect(d1.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const d2 = await request(app)
+      .post('/api/tasks/t-idem/done')
+      .set(idemUid)
+      .set('Idempotency-Key', 'done-key-1')
+      .send({});
+    expect(d2.status).toBe(200);
+    expect(d2.headers['idempotent-replayed']).toBe('true');
+  });
+
+  // Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() wiring on POST /predictive-alerts/ack.
+  it('POST /predictive-alerts/ack without Idempotency-Key passes through without writing idempotency cache', async () => {
+    H.db!._seed('crews/c-ack-no-key', { xp: 0, projectId: 'p1' });
+    const res = await request(buildApp())
+      .post('/api/predictive-alerts/ack')
+      .set(idemUid)
+      .send({ projectId: 'p1', crewId: 'c-ack-no-key', generatorId: 'gen-no-key' });
+    expect(res.status).toBe(200);
+    expect(res.body.xpAwarded).toBe(30);
+    const cacheKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('system_idempotency_cache/'));
+    expect(cacheKeys).toHaveLength(0);
+  });
+
+  it('POST /predictive-alerts/ack with same Idempotency-Key replays cached 200, awards XP once, and writes ONE ack doc', async () => {
+    H.db!._seed('crews/c-ack-idem', { xp: 0, projectId: 'p1' });
+    const app = buildApp();
+    const payload = { projectId: 'p1', crewId: 'c-ack-idem', generatorId: 'gen-idem' };
+
+    const r1 = await request(app)
+      .post('/api/predictive-alerts/ack')
+      .set(idemUid)
+      .set('Idempotency-Key', 'ack-key-1')
+      .send(payload);
+    expect(r1.status).toBe(200);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const r2 = await request(app)
+      .post('/api/predictive-alerts/ack')
+      .set(idemUid)
+      .set('Idempotency-Key', 'ack-key-1')
+      .send(payload);
+    expect(r2.status).toBe(200);
+    expect(r2.headers['idempotent-replayed']).toBe('true');
+    expect(r2.body).toEqual(r1.body);
+
+    expect((H.db!._dump()['crews/c-ack-idem'] as { xp: number }).xp).toBe(30);
+    const ackKeys = [...H.db!._store.keys()].filter((k) => k.startsWith('predictive_alert_acks/'));
+    expect(ackKeys).toHaveLength(1);
+  });
+});

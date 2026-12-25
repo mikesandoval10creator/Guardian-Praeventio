@@ -50,6 +50,19 @@ const GENERATOR_TO_RISK_CLASS: Record<string, RiskClass> = {
   'dike-hydrostatic': 'weather',
 };
 
+/**
+ * Resolve catalog `RiskClass` for a generator id, matching exact ids first
+ * and then falling back to the canonical prefix before `:` (e.g.
+ * `'structural-wind:viga-17'` → `'structural-wind'` → `'mechanical'`).
+ * Truly unknown ids retain the `'weather'` fallback.
+ */
+export function riskClassFor(generatorId: string): RiskClass {
+  const exact = GENERATOR_TO_RISK_CLASS[generatorId];
+  if (exact) return exact;
+  const base = generatorId.replace(/^([a-z0-9-]+):.*$/, '$1');
+  return GENERATOR_TO_RISK_CLASS[base] ?? 'weather';
+}
+
 export interface SchedulerWindow {
   /** How far ahead (minutes) the scheduler walks the forecast. */
   windowMinutes: number;
@@ -166,7 +179,7 @@ export function AlertSchedulerMount({ projectId, crewId, probes, schedulerWindow
         // confidence field and the closer the materialisation, the more
         // urgent the dashboard surfaces it.
         try {
-          const riskClass: RiskClass = GENERATOR_TO_RISK_CLASS[a.generatorId] ?? 'weather';
+          const riskClass: RiskClass = riskClassFor(a.generatorId);
           const lead = a.decision.leadTimeMin;
           const severity: Severity = lead < 10 ? 'critical' : lead < 20 ? 'high' : 'medium';
           // `cv_model` is the closest catalog-allowed kind for the

@@ -1,28 +1,9 @@
 // Praeventio Guard — F.6 Modo Sin Señal para Inspecciones (offline-first).
 //
 // Endpoints dedicados para `/api/sprint-k/:projectId/inspections*`.
-// Migrado del monolito `sprintK.ts` (2026-05-18) — directiva Sprint K
-// reformulation (docs/SPRINT_K_REFORMULATED.md).
-//
-// Bridges el servicio puro `offlineInspectionService` a una superficie
-// CRUD project-scoped para sync diferida desde IndexedDB.
-//
-// Storage path: `tenants/{tid}/projects/{pid}/inspections/{id}`.
-// One document per inspection session, observations en subarray.
-//
-// 4 endpoints:
-//   GET  /:projectId/inspections[?status=all|in_progress|completed]
-//        → listing top-200 ordenado newest-first (con missing-index
-//          fallback a fetch+sort JS)
-//   POST /:projectId/inspections                              → start
-//   POST /:projectId/inspections/:id/observations             → append
-//   POST /:projectId/inspections/:id/complete                 → close
-//
-// Codex P1+P2 fixes preservados (PR #322):
-//   - No swallow filtered-read failures (FAILED_PRECONDITION-only fallback)
-//   - Observations append vía Firestore transaction (sin race conditions)
-//   - Idempotencia 3-way: same content → 200 dup, completed retry → 200,
-//     content mismatch → 409 id_conflict, completed con nuevo id → 409
+// P42-01: POST /:id/complete now validates required checklist items via
+// `validateSession` for known templates, rejecting incomplete sessions with
+// `400 { error: 'incomplete_checklist', missing }`.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -38,6 +19,11 @@ import {
   assertProjectMember,
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
+import {
+  getInspectionTemplate,
+  validateSession,
+  type InspectionSession,
+} from '../../services/inspections/offlineInspectionService.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
 
@@ -101,6 +87,8 @@ type InspectionStatus = (typeof INSPECTION_STATUSES)[number];
 interface StoredInspectionObservation {
   observationId: string;
   itemId?: string;
+  /** P42-01: structured checklist answer (yes/no/na) for `itemId`. */
+  checklistAnswer?: 'yes' | 'no' | 'na';
   notes?: string;
   photoStoragePath?: string;
   locationLatLng?: { lat: number; lng: number };
@@ -265,9 +253,11 @@ router.post(
 
 // ── POST /:projectId/inspections/:id/observations ─────────────────────
 
-const inspectionObservationSchema = z.object({
+export const inspectionObservationSchema = z.object({
   observationId: z.string().min(1).max(200),
   itemId: z.string().min(1).max(200).optional(),
+  // P42-01: structured checklist answer — the raw yes/no/na, not prose in notes.
+  checklistAnswer: z.enum(['yes', 'no', 'na']).optional(),
   notes: z.string().max(4000).optional(),
   photoStoragePath: z.string().min(1).max(500).optional(),
   locationLatLng: z
@@ -317,6 +307,8 @@ router.post(
         b: StoredInspectionObservation,
       ): boolean => {
         if ((a.itemId ?? null) !== (b.itemId ?? null)) return false;
+        if ((a.checklistAnswer ?? null) !== (b.checklistAnswer ?? null))
+          return false;
         if ((a.notes ?? null) !== (b.notes ?? null)) return false;
         if (
           (a.photoStoragePath ?? null) !==
@@ -359,6 +351,9 @@ router.post(
             recordedBy: existingSameId?.recordedBy ?? callerUid,
             ...(body.itemId !== undefined
               ? { itemId: body.itemId }
+              : {}),
+            ...(body.checklistAnswer !== undefined
+              ? { checklistAnswer: body.checklistAnswer }
               : {}),
             ...(body.notes !== undefined ? { notes: body.notes } : {}),
             ...(body.photoStoragePath !== undefined
@@ -466,6 +461,49 @@ router.post(
           inspection: { id: snap.id, ...existing },
         });
       }
+
+      // P42-01: validate required checklist items via `validateSession` for
+      // known launch templates before marking the inspection completed.
+      const template =
+        typeof existing.templateId === 'string'
+          ? getInspectionTemplate(existing.templateId)
+          : undefined;
+      if (template) {
+        const storedObs = Array.isArray(existing.observations)
+          ? existing.observations
+          : [];
+        const session: InspectionSession = {
+          id: snap.id,
+          templateId: existing.templateId,
+          projectId,
+          workerUid: existing.responsibleUid ?? callerUid,
+          startedAt: Date.parse(existing.startedAt) || 0,
+          syncStatus: 'synced',
+          observations: storedObs
+            .filter(
+              (o): o is StoredInspectionObservation & { itemId: string } =>
+                typeof o.itemId === 'string' && o.itemId.length > 0,
+            )
+            .map((o) => ({
+              itemId: o.itemId,
+              // P42-01: carry the stored answer; rows written before this field
+              // existed keep the legacy 'yes' (presence-only validation).
+              response: {
+                kind: 'yes_no' as const,
+                value: o.checklistAnswer ?? ('yes' as const),
+              },
+              ...(o.notes !== undefined ? { notes: o.notes } : {}),
+            })),
+        };
+        const validation = validateSession(session, template);
+        if (!validation.valid) {
+          return res.status(400).json({
+            error: 'incomplete_checklist',
+            missing: validation.missingRequired,
+          });
+        }
+      }
+
       const completedAt = body.completedAt ?? new Date().toISOString();
       await docRef.set(
         { status: 'completed', completedAt },

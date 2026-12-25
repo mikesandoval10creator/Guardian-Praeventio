@@ -122,6 +122,7 @@ import accountRouter from "./src/server/routes/account.js";
 import zettelkastenRouter from "./src/server/routes/zettelkasten.js";
 import commuteRouter from "./src/server/routes/commute.js";
 import emergencyRouter from "./src/server/routes/emergency.js";
+import digitalTwinRouter from "./src/server/routes/digitalTwin.js";
 // Sprint 33 wire W4 — POST /api/incidents/report. Punto canónico para
 // near-miss/incident/post-mortem; dispara awardXp positivo, persiste bajo
 // tenants/{tid}/projects/{pid}/incidents y delega a indexIncident() para
@@ -1518,6 +1519,10 @@ app.use("/api/admin", adminPilotsRouter);
 // Cascarón soft-delete (block 3a): POST /api/account/anonymize — 2FA-gated
 // irreversible PII anonymization (Ley 21.719 / GDPR / Apple).
 app.use("/api/account", accountRouter);
+// ADR-0011 triple-gate digital-twin router — mounts the previously
+// orphaned verifyTwinStepUp middleware behind verifyAuth +
+// assertProjectMember (paths: /api/digitalTwin/access|polygons/:projectId).
+app.use("/api/digitalTwin", digitalTwinRouter);
 app.use("/billing", billingWebpayRouter);
 // Sprint 23 Bucket GG — DTE / SII admin endpoints. Mount AFTER /api/billing
 // because the auto-issue path is invoked from billing handlers; mounting the

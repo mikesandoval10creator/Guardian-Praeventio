@@ -120,7 +120,8 @@ export function EmergencyBrigadePanel({
       <div data-testid="brigade-resources">
         <h3 className="text-[10px] uppercase font-bold text-secondary-token mb-1 flex items-center gap-1">
           <ShieldCheck className="w-3 h-3" aria-hidden="true" />
-          {t('brigade.resources', 'Recursos operativos')} ({resourceReport.operationalPercent}%)
+          {/* Conformidad P29-i18n: `brigade.resources` is a nested namespace object ({ aria, empty, title }); leaf string is `brigade.resources.title`. */}
+          {t('brigade.resources.title', 'Recursos operativos')} ({resourceReport.operationalPercent}%)
         </h3>
         <p className="text-[11px] text-secondary-token">
           {resourceReport.operational} / {resourceReport.totalResources}{' '}

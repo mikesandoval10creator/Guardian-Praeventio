@@ -1,10 +1,9 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
-import { GoogleMap, useJsApiLoader, Marker } from '@react-google-maps/api';
+import { GoogleMap, useJsApiLoader } from '@react-google-maps/api';
 import { getMapLoaderConfig } from '../components/maps/mapConfig';
 import {
-  Map as MapIcon,
   Navigation,
   AlertTriangle,
   Clock,
@@ -12,6 +11,7 @@ import {
   ShieldAlert,
   PhoneCall,
   CheckCircle2,
+  Circle,
   Camera,
   Loader2
 } from 'lucide-react';
@@ -39,20 +39,95 @@ const defaultCenter = {
   lng: -70.6693
 };
 
+type IncidentKind = 'Accidente' | 'Falla Mecánica';
+
+interface StoredDrivingDraft {
+  description: string;
+  incidentType: IncidentKind | null;
+  idempotencyKey: string;
+}
+
+function draftStorageKey(projectId: string): string {
+  return `praeventio:safeDriving:draft:${projectId}`;
+}
+
+function loadProjectDraft(projectId: string | null | undefined): StoredDrivingDraft | null {
+  if (!projectId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(draftStorageKey(projectId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDrivingDraft> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const incidentType =
+      parsed.incidentType === 'Accidente' || parsed.incidentType === 'Falla Mecánica'
+        ? parsed.incidentType
+        : null;
+    const description = typeof parsed.description === 'string' ? parsed.description : '';
+    const idempotencyKey =
+      typeof parsed.idempotencyKey === 'string' && parsed.idempotencyKey.startsWith('drv-')
+        ? parsed.idempotencyKey
+        : `drv-${randomId()}`;
+    return { description, incidentType, idempotencyKey };
+  } catch {
+    return null;
+  }
+}
+
+function saveProjectDraft(projectId: string, draft: StoredDrivingDraft): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (!draft.description && !draft.incidentType) {
+      localStorage.removeItem(draftStorageKey(projectId));
+      return;
+    }
+    localStorage.setItem(draftStorageKey(projectId), JSON.stringify(draft));
+  } catch {
+    // Storage quota or private mode — degrade gracefully to in-memory state.
+  }
+}
+
+function clearProjectDraft(projectId: string | null | undefined): void {
+  if (!projectId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(draftStorageKey(projectId));
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
 export function SafeDriving() {
   const { t } = useTranslation();
+  const { selectedProject } = useProject();
+  const activeProjectId = selectedProject?.id ?? null;
+
+  const initialDraft = useRef<StoredDrivingDraft | null | undefined>(undefined);
+  if (initialDraft.current === undefined) {
+    initialDraft.current = loadProjectDraft(activeProjectId);
+  }
+
   const [activeTab, setActiveTab] = useState<'route' | 'rutasCriticas' | 'conductores' | 'ranking' | 'vehiculos' | 'report'>('route');
-  const [description, setDescription] = useState('');
-  const [incidentType, setIncidentType] = useState<'Accidente' | 'Falla Mecánica' | null>(null);
+  const [description, setDescription] = useState(() => initialDraft.current?.description ?? '');
+  const [incidentType, setIncidentType] = useState<IncidentKind | null>(
+    () => initialDraft.current?.incidentType ?? null,
+  );
   const [loading, setLoading] = useState(false);
   const [reported, setReported] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [map, setMap] = useState<google.maps.Map | null>(null);
+  const [, setMap] = useState<google.maps.Map | null>(null);
   const [showChecklistDetail, setShowChecklistDetail] = useState(false);
   const [showAuthorityPanel, setShowAuthorityPanel] = useState(false);
   const [attachedPhoto, setAttachedPhoto] = useState<{ name: string; previewUrl: string | null } | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => initialDraft.current?.idempotencyKey ?? `drv-${randomId()}`,
+  );
+
+  const prevProjectIdRef = useRef<string | null>(activeProjectId);
+  const currentProjectIdRef = useRef<string | null>(activeProjectId);
+  const lastSubmittedFingerprintRef = useRef<string | null>(null);
+  currentProjectIdRef.current = activeProjectId;
 
   const preDriverChecklist = [
     'Luces delanteras y traseras funcionando',
@@ -65,9 +140,6 @@ export function SafeDriving() {
     'Triángulos de emergencia',
   ];
 
-  const { selectedProject } = useProject();
-
-  // Revoke any local object URL when unmounting so browser memory does not leak.
   useEffect(() => {
     return () => {
       if (previewUrlRef.current && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
@@ -88,6 +160,54 @@ export function SafeDriving() {
     }
   }, []);
 
+  useEffect(() => {
+    if (prevProjectIdRef.current === activeProjectId) return;
+    prevProjectIdRef.current = activeProjectId;
+    lastSubmittedFingerprintRef.current = null;
+
+    const restored = loadProjectDraft(activeProjectId);
+    setDescription(restored?.description ?? '');
+    setIncidentType(restored?.incidentType ?? null);
+    setIdempotencyKey(restored?.idempotencyKey ?? `drv-${randomId()}`);
+    setReported(false);
+    setError(null);
+    setLoading(false);
+    clearAttachedPhoto();
+  }, [activeProjectId, clearAttachedPhoto]);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    saveProjectDraft(activeProjectId, {
+      description,
+      incidentType,
+      idempotencyKey,
+    });
+  }, [activeProjectId, description, incidentType, idempotencyKey]);
+
+  const rotateKeyIfEditedAfterSubmit = useCallback(
+    (nextType: IncidentKind | null, nextDescription: string) => {
+      if (lastSubmittedFingerprintRef.current === null) return;
+      const nextFingerprint = `${activeProjectId ?? ''}|${nextType ?? ''}|${nextDescription}`;
+      if (nextFingerprint !== lastSubmittedFingerprintRef.current) {
+        lastSubmittedFingerprintRef.current = null;
+        setIdempotencyKey(`drv-${randomId()}`);
+      }
+    },
+    [activeProjectId],
+  );
+
+  const handleSelectIncidentType = (nextType: IncidentKind) => {
+    setIncidentType(nextType);
+    setReported(false);
+    rotateKeyIfEditedAfterSubmit(nextType, description);
+  };
+
+  const handleDescriptionChange = (nextDescription: string) => {
+    setDescription(nextDescription);
+    setReported(false);
+    rotateKeyIfEditedAfterSubmit(incidentType, nextDescription);
+  };
+
   const handlePhotoChange = useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -103,34 +223,28 @@ export function SafeDriving() {
     setAttachedPhoto({ name: file.name, previewUrl: nextUrl });
   }, []);
 
-  // Idempotency key — persists across retries of the SAME report so a
-  // flaky-network re-tap replays the server's cached response instead of
-  // duplicating the incident; regenerates after a successful send. Same
-  // Stripe-pattern as IncidentReport.tsx.
-  const [idempotencyKey, setIdempotencyKey] = useState(() => `drv-${randomId()}`);
-
   const { isLoaded } = useJsApiLoader(getMapLoaderConfig());
 
-  const onLoad = useCallback(function callback(map: google.maps.Map) {
-    setMap(map);
+  const onLoad = useCallback(function callback(loadedMap: google.maps.Map) {
+    setMap(loadedMap);
   }, []);
 
   const onUnmount = useCallback(function callback(_map: google.maps.Map) {
     setMap(null);
   }, []);
 
-  // D2 slice 2 — the report goes through the audited server endpoint
-  // (POST /api/sprint-k/:projectId/driving/incidents) instead of a direct
-  // client-side Firestore write. The server stamps the reporter's identity
-  // from the verified token, writes the audit_logs row and creates the
-  // RiskNetwork node (previously client-side addNode).
-  //
-  // Offline handling mirrors the closest life-relevant sibling
-  // (IncidentReport.tsx): on network failure we show the es-CL error and
-  // KEEP the form contents — nothing is silently dropped — and the
-  // Idempotency-Key makes the eventual re-tap duplicate-safe.
+  const mapCenter = selectedProject?.coordinates
+    ? { lat: selectedProject.coordinates.lat, lng: selectedProject.coordinates.lng }
+    : defaultCenter;
+
   const handleSendReport = async () => {
     if (!incidentType || !description || !selectedProject) return;
+    const targetProjectId = selectedProject.id;
+    const submittedType = incidentType;
+    const submittedDescription = description;
+    const submittedKey = idempotencyKey;
+    lastSubmittedFingerprintRef.current = `${targetProjectId}|${submittedType}|${submittedDescription}`;
+
     setLoading(true);
     setError(null);
     try {
@@ -147,17 +261,17 @@ export function SafeDriving() {
 
       const authHeader = await apiAuthHeader();
       const res = await fetch(
-        `/api/sprint-k/${selectedProject.id}/driving/incidents`,
+        `/api/sprint-k/${targetProjectId}/driving/incidents`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...(authHeader ? { 'Authorization': authHeader } : {}),
-            'Idempotency-Key': idempotencyKey,
+            'Idempotency-Key': submittedKey,
           },
           body: JSON.stringify({
-            type: incidentType,
-            description,
+            type: submittedType,
+            description: submittedDescription,
             location: locationString,
           }),
         },
@@ -165,6 +279,7 @@ export function SafeDriving() {
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         logger.error('driving_incident_report_failed', { status: res.status, error: body.error });
+        if (currentProjectIdRef.current !== targetProjectId) return;
         setError(t(
           'safeDriving.incident.errorServer',
           'No pudimos registrar el reporte. Inténtalo de nuevo — el formulario conserva lo que escribiste.',
@@ -172,19 +287,26 @@ export function SafeDriving() {
         return;
       }
 
+      clearProjectDraft(targetProjectId);
+      if (currentProjectIdRef.current !== targetProjectId) return;
+      lastSubmittedFingerprintRef.current = null;
       setReported(true);
       setDescription('');
       setIncidentType(null);
-      setIdempotencyKey(`drv-${randomId()}`); // next report = fresh key
+      setIdempotencyKey(`drv-${randomId()}`);
     } catch (err) {
-      // Network failure (sin señal en ruta) — NUNCA descartar en silencio.
       logger.error('driving_incident_report_failed', { error: err });
-      setError(t(
-        'safeDriving.incident.errorOffline',
-        'Sin conexión: el reporte NO fue enviado. Reintenta cuando recuperes señal — el formulario conserva lo que escribiste.',
-      ));
+      if (currentProjectIdRef.current !== targetProjectId) return;
+      setError(
+        t(
+          'safeDriving.incident.errorUnconfirmed',
+          'No se pudo confirmar si el reporte llegó al servidor. Reintenta: no se duplicará.',
+        ),
+      );
     } finally {
-      setLoading(false);
+      if (currentProjectIdRef.current === targetProjectId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -255,26 +377,28 @@ export function SafeDriving() {
 
       {activeTab === 'route' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 w-full min-w-0">
-          {/* Map Area */}
+          {/* Map Area — no fabricated destination or truck marker */}
           <div className="lg:col-span-2 bg-zinc-100 dark:bg-zinc-900 rounded-[2rem] border border-default-token overflow-hidden relative min-h-[400px] flex flex-col w-full max-w-full min-w-0">
             <div className="absolute top-4 left-4 z-10 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md p-3 rounded-2xl shadow-lg border border-default-token">
               <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full bg-blue-500/20 flex items-center justify-center">
-                  <Navigation className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <div className="w-8 h-8 rounded-full bg-zinc-500/15 flex items-center justify-center">
+                  <Navigation className="w-4 h-4 text-zinc-500" />
                 </div>
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">{t('safeDriving.destination.label', 'Destino Actual')}</p>
-                  <p className="text-sm font-bold text-primary-token">{t('safeDriving.destination.value', 'Planta Industrial Norte')}</p>
+                  <p className="text-sm font-bold text-secondary-token" data-testid="safe-driving-destination">
+                    {'Sin destino asignado'}
+                  </p>
                 </div>
               </div>
             </div>
 
-            {/* Real Map */}
+            {/* Real Map without fabricated truck marker */}
             <div className="flex-1 w-full h-full bg-[#e5e3df] dark:bg-[#1e1e1e] flex items-center justify-center relative">
               {isLoaded ? (
                 <GoogleMap
                   mapContainerStyle={containerStyle}
-                  center={defaultCenter}
+                  center={mapCenter}
                   zoom={12}
                   onLoad={onLoad}
                   onUnmount={onUnmount}
@@ -352,9 +476,7 @@ export function SafeDriving() {
                       }
                     ]
                   }}
-                >
-                  <Marker position={defaultCenter} icon={{ url: 'https://maps.google.com/mapfiles/ms/icons/truck.png' }} />
-                </GoogleMap>
+                />
               ) : (
                 <div className="flex flex-col items-center justify-center text-zinc-500">
                   <Loader2 className="w-8 h-8 animate-spin mb-2" />
@@ -364,7 +486,7 @@ export function SafeDriving() {
             </div>
           </div>
 
-          {/* Logistics Panel */}
+          {/* Logistics Panel — honest empty/unregistered states */}
           <div className="space-y-4">
             <div className="bg-surface border border-default-token rounded-[2rem] p-6 shadow-sm">
               <h3 className="text-xs font-black uppercase tracking-widest text-zinc-500 mb-4">{t('safeDriving.trip.status', 'Estado del Viaje')}</h3>
@@ -372,33 +494,46 @@ export function SafeDriving() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between p-3 bg-zinc-50 dark:bg-zinc-950 rounded-xl border border-zinc-100 dark:border-zinc-800">
                   <div className="flex items-center gap-3">
-                    <Clock className="w-5 h-5 text-blue-500" />
+                    <Clock className="w-5 h-5 text-zinc-400" />
                     <div>
                       <p className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Tiempo Estimado</p>
-                      <p className="text-sm font-black text-primary-token">1h 45m</p>
+                      <p className="text-sm font-black text-secondary-token" data-testid="safe-driving-eta">
+                        {'Sin estimación'}
+                      </p>
                     </div>
                   </div>
-                  <span className="text-xs font-bold text-emerald-500">A tiempo</span>
+                  <span className="text-xs font-bold text-zinc-500" data-testid="safe-driving-eta-status">
+                    {'Sin estado'}
+                  </span>
                 </div>
 
                 <div className="flex items-center justify-between p-3 bg-zinc-50 dark:bg-zinc-950 rounded-xl border border-zinc-100 dark:border-zinc-800">
                   <div className="flex items-center gap-3">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                    <Circle className="w-5 h-5 text-zinc-400" />
                     <div>
                       <p className="text-[9px] font-bold uppercase tracking-widest text-zinc-500">Checklist Vehículo</p>
-                      <p className="text-sm font-black text-primary-token">Completado</p>
+                      <p className="text-sm font-black text-secondary-token" data-testid="safe-driving-checklist-status">
+                        {'Sin checklist'}
+                      </p>
                     </div>
                   </div>
                   <button
+                    type="button"
                     onClick={() => setShowChecklistDetail(v => !v)}
                     className="text-[10px] font-bold text-blue-500 hover:underline"
                   >{showChecklistDetail ? 'Ocultar' : 'Ver'}</button>
                 </div>
                 {showChecklistDetail && (
-                  <div className="mt-3 space-y-1.5 pl-2 border-l-2 border-emerald-500/30">
+                  <div
+                    data-testid="safe-driving-checklist-detail"
+                    className="mt-3 space-y-1.5 pl-2 border-l-2 border-zinc-300 dark:border-zinc-700"
+                  >
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                      {'Lista de verificación — no registrada'}
+                    </p>
                     {preDriverChecklist.map((item, i) => (
                       <div key={i} className="flex items-center gap-2 text-xs text-secondary-token">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <Circle className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
                         <span>{item}</span>
                       </div>
                     ))}
@@ -406,18 +541,28 @@ export function SafeDriving() {
                 )}
               </div>
 
-              <button className="w-full mt-6 bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors">
+              <button
+                type="button"
+                disabled
+                aria-disabled="true"
+                data-testid="safe-driving-finish-route"
+                title="El cierre de ruta requiere un tipo de evento que el servidor aún no acepta"
+                className="w-full mt-6 bg-zinc-200 dark:bg-zinc-800 text-zinc-500 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest cursor-not-allowed opacity-60"
+              >
                 {t('safeDriving.trip.finish', 'Finalizar Ruta')}
               </button>
             </div>
 
-            <div className="bg-blue-50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-900/30 rounded-[2rem] p-6">
+            <div
+              data-testid="safe-driving-route-alert"
+              className="bg-zinc-50 dark:bg-zinc-900/40 border border-default-token rounded-[2rem] p-6"
+            >
               <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <AlertTriangle className="w-5 h-5 text-zinc-400 shrink-0" />
                 <div>
-                  <h4 className="text-[10px] font-black uppercase tracking-widest text-blue-800 dark:text-blue-300 mb-1">{t('safeDriving.alert.title', 'Alerta de Ruta')}</h4>
-                  <p className="text-xs text-blue-600 dark:text-blue-400/80 font-medium leading-relaxed">
-                    Condiciones de lluvia ligera en el km 45. Reduzca la velocidad y mantenga distancia de seguridad.
+                  <h4 className="text-[10px] font-black uppercase tracking-widest text-zinc-500 mb-1">{t('safeDriving.alert.title', 'Alerta de Ruta')}</h4>
+                  <p className="text-xs text-zinc-500 font-medium leading-relaxed">
+                    {'Sin alertas de ruta'}
                   </p>
                 </div>
               </div>
@@ -452,7 +597,7 @@ export function SafeDriving() {
             )}
             <div className="grid grid-cols-2 gap-4">
               <button
-                onClick={() => setIncidentType('Accidente')}
+                onClick={() => handleSelectIncidentType('Accidente')}
                 className={`flex flex-col items-center justify-center gap-3 p-6 rounded-2xl border-2 transition-all group ${
                   incidentType === 'Accidente' ? 'border-red-500 bg-red-50 dark:bg-red-500/10' : 'border-default-token hover:border-red-500 hover:bg-red-50 dark:hover:bg-red-500/10'
                 }`}
@@ -461,7 +606,7 @@ export function SafeDriving() {
                 <span className={`text-[10px] font-black uppercase tracking-widest ${incidentType === 'Accidente' ? 'text-red-600 dark:text-red-400' : 'text-secondary-token group-hover:text-red-600 dark:group-hover:text-red-400'}`}>Accidente</span>
               </button>
               <button
-                onClick={() => setIncidentType('Falla Mecánica')}
+                onClick={() => handleSelectIncidentType('Falla Mecánica')}
                 className={`flex flex-col items-center justify-center gap-3 p-6 rounded-2xl border-2 transition-all group ${
                   incidentType === 'Falla Mecánica' ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/10' : 'border-default-token hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10'
                 }`}
@@ -476,7 +621,7 @@ export function SafeDriving() {
               <textarea
                 rows={3}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => handleDescriptionChange(e.target.value)}
                 className="w-full bg-zinc-50 dark:bg-zinc-950 border border-default-token rounded-xl p-4 text-sm text-primary-token focus:ring-2 focus:ring-red-500/50 outline-none resize-none"
                 placeholder="Describa brevemente la situación..."
               />
@@ -509,7 +654,7 @@ export function SafeDriving() {
                     Foto adjunta: {attachedPhoto.name}
                   </p>
                   <p className="text-[11px] text-zinc-500 leading-snug">
-                    Vista previa local — el envío de texto se registra en servidor; la subida de foto al expediente está pendiente de endpoint.
+                    {'Vista previa local — no se envía con el reporte'}
                   </p>
                 </div>
                 <button

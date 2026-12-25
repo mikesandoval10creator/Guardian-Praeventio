@@ -16,6 +16,7 @@
 import { get, set } from 'idb-keyval';
 import type { OutboxEntry, SosOutboxStorage } from './sosOutbox';
 import { logger } from '../../utils/logger';
+import { writeWithQuotaGuard } from '../offline/quotaManager';
 
 const STORAGE_KEY = 'praeventio:sos-outbox:v1';
 
@@ -71,6 +72,9 @@ export class IndexedDbSosStorage implements SosOutboxStorage {
   async save(entries: OutboxEntry[]): Promise<void> {
     // Propagate save errors so the caller (enqueue) knows the SOS was NOT
     // durably persisted and can fall back (tel:) instead of assuming success.
-    await set(STORAGE_KEY, entries);
+    // Audit-2026-12-15 (QuotaExceededError): SOS is tier `vital` — it must never
+    // be silently dropped. The guard evicts disposable stores (SLM model blobs
+    // first), retries once, and otherwise throws a typed StorageQuotaError.
+    await writeWithQuotaGuard('vital', STORAGE_KEY, () => set(STORAGE_KEY, entries));
   }
 }

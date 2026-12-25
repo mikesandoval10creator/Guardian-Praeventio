@@ -9,6 +9,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { verifyAuth } from '../middleware/verifyAuth.js';
+import { idempotencyKey } from '../middleware/idempotencyKey.js';
 import { validate } from '../middleware/validate.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
@@ -47,9 +48,12 @@ const documentSchema = z.object({
 });
 
 // codeql[js/missing-rate-limiting] — mounted under app.use('/api/projects', documentsRouter) (server.ts:761), covered by the global app.use('/api/', limiter) (server.ts:865).
+// Audit-2026-12-23 (multi-line .add() sweep): idempotencyKey() prevents
+// duplicate project documents on client retry after a lost response.
 router.post(
   '/:projectId/documents',
   verifyAuth,
+  idempotencyKey(),
   validate(documentSchema),
   async (req, res) => {
     const callerUid = req.user!.uid;
