@@ -292,6 +292,21 @@ const BERNOULLI_TYPE_TO_NODE_TYPE: Record<string, string> = {
   // matching what the old client-side `addNode({ type: NodeType.INCIDENT })`
   // wrote, instead of the generic 'Riesgo' fallback.
   'incident-reported': 'Incidente',
+  // PR 1A-1 — los 11 tipos del allowlist (SUPPORTED_RISK_NODE_TYPES, 31) que
+  // faltaban acá y caían al fallback 'Riesgo'. Una inspección de EPP se
+  // volvía un "Riesgo"; una micro-capacitación también. Verificado con el
+  // array real: 20 de 31 estaban mapeados.
+  'epp_inspection': 'Inspección',
+  'horometro-reading': 'Activo',
+  'maintenance-threshold-reached': 'Hallazgo',
+  'maintenance-task-created': 'Tarea',
+  'maintenance-task-completed': 'Tarea',
+  'investigation-opened': 'Incidente',
+  'root-cause-identified': 'Hallazgo',
+  'lesson-published': 'Lección Aprendida',
+  'microtraining-assigned': 'Capacitación',
+  'microtraining-completed': 'Capacitación',
+  'incident-investigation-closed': 'Incidente',
   'CLIMATE_RISK': 'Riesgo',
   'venturi-warning': 'Riesgo',
   'windload-warning': 'Riesgo',
