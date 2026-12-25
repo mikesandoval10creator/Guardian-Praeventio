@@ -247,6 +247,20 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // PR 0A — los nodos ZK de tenants/{tid}/zettelkasten_nodes guardan el
+    // projectId SOLO en metadata (shape del post-mortem, PR 0C lo aplana a la
+    // raíz). Guard DUAL: raíz primero, metadata como fallback, para no
+    // romper los docs que ya están en producción. Recibe el MAPA (no el
+    // DocumentSnapshot): la convención de este archivo es existing() ->
+    // resource.data, así que pasar el data ya desenvuelto.
+    function zkNodeProjectId(data) {
+      return data.get('projectId', null) is string
+        ? data.get('projectId', null)
+        : (data.get('metadata', null) is map
+            ? data.metadata.get('projectId', null)
+            : null);
+    }
+
     // ManDown is client-readable, but lifecycle writes must bind the actor to
     // the authenticated uid. The affected worker can silence their own alert;
     // only a supervisor-tier caller bound to the project's tenant can resolve
@@ -2409,8 +2423,35 @@ service cloud.firestore {
       match /{subcoll}/{docId} {
         allow read: if isSignedIn()
           && isMemberOfTenant(tenantId)
-          && !(subcoll in ['supervisor_only', 'suseso_forms', 'suseso_counters', 'conflict_queue', 'evidence_artifacts', 'emergency_alerts', 'iot_devices', 'imports', 'llm_credentials']);
+          && !(subcoll in ['supervisor_only', 'suseso_forms', 'suseso_counters', 'conflict_queue', 'evidence_artifacts', 'emergency_alerts', 'iot_devices', 'imports', 'llm_credentials', 'zettelkasten_nodes', 'zettelkasten_edges', 'audit_log']);
         allow create, update, delete: if false;
+      }
+
+      // PR 0A — los nodos ZK por tenant guardan el projectId SOLO en metadata
+      // (shape del post-mortem: workerUid, severity, rootCausePreview). Sin
+      // este matcher el catchall de arriba los dejaba legibles por CUALQUIER
+      // miembro del tenant, incluso de otro proyecto. El guard replica el del
+      // path global (zkNodes en la raíz) pero con lectura DUAL del projectId,
+      // y amarra el {tenantId} de la ruta al dueño del proyecto.
+      match /zettelkasten_nodes/{nodeId} {
+        allow read: if isSignedIn()
+          && isMemberOfTenant(tenantId)
+          && zkNodeProjectId(existing()) is string
+          && projectTenantId(zkNodeProjectId(existing())) == tenantId
+          && isProjectMemberTenantScoped(zkNodeProjectId(existing()));
+        allow create, update, delete: if false; // server-only via /api/zettelkasten/nodes
+      }
+
+      // Las aristas tipadas las escribe la UI y las lee el server SOLO por
+      // Express (Admin SDK). Cero lecturas con SDK cliente (verificado).
+      // Fail-closed: ni el nombre del tipo de arista puede salir del tenant.
+      match /zettelkasten_edges/{edgeId} {
+        allow read, write: if false;
+      }
+
+      // Audit log del post-mortem: server-only, Admin SDK. Mismo criterio.
+      match /audit_log/{entryId} {
+        allow read, write: if false;
       }
 
       // E1.2 — per-tenant LLM credentials (BYOK). These hold the user's own
