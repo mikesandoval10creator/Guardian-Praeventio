@@ -216,7 +216,7 @@ export function normalizeZkNodeFirestoreDoc(data: unknown): NormalizeZkNodeResul
   const typeString = readRequiredString(rawType);
   if (!typeString) return { ok: false, error: 'invalid type' };
   const type = LEGACY_TYPE_ALIASES[typeString] ?? (typeString as RiskNodeType);
-  if (!isKnownRiskNodeType(type)) return { ok: false, error: 'unsupported type' };
+  if (!isKnownRiskNodeType(type)) return { ok: false, error: `unsupported type: ${typeString}` };
 
 
   const rawSeverity = source.severity ?? data.severity ?? metadata.severity ?? 'info';
@@ -466,7 +466,7 @@ export function setupMaterializerListener(
 
   const isRetryableError = (error: string | undefined): boolean => {
     if (!error) return false;
-    return !/^(document is not|invalid |missing |tenantId mismatch|project\/tenant mismatch|project tenant unresolved)/i.test(error);
+    return !/^(document is not|invalid |missing |unsupported type|tenantId mismatch|project\/tenant mismatch|project tenant unresolved)/i.test(error);
   };
 
   const scheduleRetry = (
