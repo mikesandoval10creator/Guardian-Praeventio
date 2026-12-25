@@ -38,6 +38,12 @@ interface KekRecord {
 }
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
+// Audit-2026-12-16 (P1 Seguridad): single-flight deduplication for concurrent
+// `getOrCreateDeviceKek()` calls within the same JS context. Without this,
+// two callers mounting at once both observe an empty store, both call
+// `generateKek()`, and the second `put()` overwrites the first — rendering
+// anything encrypted with KEK_A permanently unreadable.
+let inFlight: Promise<CryptoKey> | null = null;
 
 function getDb(): Promise<IDBPDatabase> {
   if (!dbPromise) {
@@ -58,6 +64,7 @@ function getDb(): Promise<IDBPDatabase> {
  */
 export function __resetDeviceKekForTests(): void {
   dbPromise = null;
+  inFlight = null;
 }
 
 function getSubtle(): SubtleCrypto {
@@ -84,6 +91,15 @@ async function generateKek(): Promise<CryptoKey> {
   );
 }
 
+function isConstraintError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'name' in err &&
+    (err as { name?: unknown }).name === 'ConstraintError'
+  );
+}
+
 /**
  * Obtiene la KEK del dispositivo. Si no existe, la genera + persiste
  * + devuelve. Si existe, la lee directo del store.
@@ -92,29 +108,63 @@ async function generateKek(): Promise<CryptoKey> {
  * como referencia interna del subsistema cripto del browser, sin
  * exponer el material crudo. Esta es la magia que permite que
  * `extractable=false` keys sobrevivan entre sesiones.
+ *
+ * Concurrencia (Audit-2026-12-16):
+ *   1. `inFlight` deduplica llamadas concurrentes en la misma pestaña/proceso
+ *      y se limpia en `.finally()` para que un fallo nunca envenene el módulo.
+ *   2. `db.add(STORE, record)` actúa como segunda barrera atómica a nivel
+ *      IndexedDB (incluso entre dos pestañas): si otra pestaña insertó `'main'`
+ *      primero, `ConstraintError` nos hace re-leer y devolver la KEK ganadora
+ *      en lugar de sobrescribirla con `put()`.
  */
 export async function getOrCreateDeviceKek(
   nowIso: string = new Date().toISOString(),
 ): Promise<CryptoKey> {
-  const db = await getDb();
-  const existing = (await db.get(STORE, KEK_ID)) as KekRecord | undefined;
-  if (existing && existing.key) {
-    return existing.key;
+  if (inFlight) {
+    return inFlight;
   }
-  const key = await generateKek();
-  const record: KekRecord = {
-    id: KEK_ID,
-    key,
-    createdAt: nowIso,
-  };
-  await db.put(STORE, record);
-  return key;
+
+  const run = (async (): Promise<CryptoKey> => {
+    const db = await getDb();
+    const existing = (await db.get(STORE, KEK_ID)) as KekRecord | undefined;
+    if (existing && existing.key) {
+      return existing.key;
+    }
+    const key = await generateKek();
+    const record: KekRecord = {
+      id: KEK_ID,
+      key,
+      createdAt: nowIso,
+    };
+    try {
+      await db.add(STORE, record);
+      return key;
+    } catch (err) {
+      if (isConstraintError(err)) {
+        const winner = (await db.get(STORE, KEK_ID)) as KekRecord | undefined;
+        if (winner && winner.key) {
+          return winner.key;
+        }
+      }
+      throw err;
+    }
+  })();
+
+  inFlight = run;
+  return run.finally(() => {
+    if (inFlight === run) {
+      inFlight = null;
+    }
+  });
 }
 
 /**
  * Devuelve la KEK existente o `null` si nunca fue generada. NO genera
  * automáticamente — útil para flujos que necesitan distinguir
  * "primer launch" vs "instalación con datos previos".
+ *
+ * No consume `inFlight`: nunca dispara ni espera generación, devolviendo
+ * `null` honestamente mientras no exista una KEK persistida.
  */
 export async function tryGetDeviceKek(): Promise<CryptoKey | null> {
   const db = await getDb();
@@ -145,6 +195,8 @@ export async function tryGetDeviceKek(): Promise<CryptoKey | null> {
 export async function rotateDeviceKek(
   nowIso: string = new Date().toISOString(),
 ): Promise<CryptoKey> {
+  // Invalidate any in-flight getOrCreate so callers after rotation observe the new KEK.
+  inFlight = null;
   const db = await getDb();
   const newKey = await generateKek();
   const record: KekRecord = {
@@ -153,6 +205,7 @@ export async function rotateDeviceKek(
     createdAt: nowIso,
   };
   await db.put(STORE, record);
+  inFlight = null;
   return newKey;
 }
 
@@ -163,6 +216,7 @@ export async function rotateDeviceKek(
  * Idempotent.
  */
 export async function deleteDeviceKek(): Promise<void> {
+  inFlight = null;
   const db = await getDb();
   await db.delete(STORE, KEK_ID);
 }

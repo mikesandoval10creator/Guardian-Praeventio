@@ -6,10 +6,11 @@
 // dose compute (stateless preview) → audited persistence into
 // `protocol_assessments` → per-project history.
 //
+// P180-01: starts empty (no preloaded demo measurement), enforces strictly
+// positive duration (> 0 and <= 24 h) and total shift duration <= 24 h.
+//
 // ADR 0012: this page evaluates noise EXPOSURE per the MINSAL protocol; it
-// never renders a clinical judgment (no audiometry interpretation). The
-// critical/alto verdicts mandate surveillance-program referral — the health
-// qualification belongs to the médico del organismo administrador.
+// never renders a clinical judgment (no audiometry interpretation).
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,7 +26,11 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
-import type { PrexorMeasurement, PrexorResult } from '../services/protocols/prexor';
+import {
+  PREXOR_MAX_SHIFT_HOURS,
+  type PrexorMeasurement,
+  type PrexorResult,
+} from '../services/protocols/prexor';
 import {
   calculatePrexorRemote,
   recordPrexorAssessment,
@@ -69,9 +74,8 @@ function ProjectPrexorEvaluation({ projectId }: { projectId: string | null }) {
   const { t } = useTranslation();
   const [taskName, setTaskName] = useState('');
   const [workerId, setWorkerId] = useState('');
-  const [rows, setRows] = useState<MeasurementRow[]>([
-    { durationHours: '8', levelDbA: '85' },
-  ]);
+  // P180-01: start empty — never preload a demo measurement that could be saved as real.
+  const [rows, setRows] = useState<MeasurementRow[]>([]);
 
   const [result, setResult] = useState<PrexorResult | null>(null);
   const [calculating, setCalculating] = useState(false);
@@ -111,26 +115,47 @@ function ProjectPrexorEvaluation({ projectId }: { projectId: string | null }) {
   }
 
   const parseMeasurements = (): PrexorMeasurement[] | null => {
+    if (rows.length === 0) return null;
     if (rows.some((r) => !r.durationHours.trim() || !r.levelDbA.trim())) return null;
     const parsed = rows.map((r) => ({
       durationHours: Number(r.durationHours),
       levelDbA: Number(r.levelDbA),
     }));
     if (
-      parsed.length === 0 ||
       parsed.some(
         (m) =>
           !Number.isFinite(m.durationHours) ||
           !Number.isFinite(m.levelDbA) ||
-          m.durationHours < 0 ||
-          m.durationHours > 24 ||
+          m.durationHours <= 0 ||
+          m.durationHours > PREXOR_MAX_SHIFT_HOURS ||
           m.levelDbA < 0 ||
           m.levelDbA > 200,
       )
     ) {
       return null;
     }
+    const totalHours = parsed.reduce((sum, m) => sum + m.durationHours, 0);
+    if (totalHours > PREXOR_MAX_SHIFT_HOURS) {
+      return null;
+    }
     return parsed;
+  };
+
+  const invalidMeasurementsMessage = (): string => {
+    if (rows.length === 0) {
+      return 'Agrega al menos una medición real (duración mayor a 0 horas) antes de continuar.';
+    }
+    const sum = rows.reduce((acc, r) => {
+      const v = Number(r.durationHours);
+      return Number.isFinite(v) && v > 0 ? acc + v : acc;
+    }, 0);
+    if (sum > PREXOR_MAX_SHIFT_HOURS) {
+      return `La suma de duraciones no puede superar ${PREXOR_MAX_SHIFT_HOURS} horas de jornada.`;
+    }
+    return t(
+      'prexor.invalid_measurements',
+      'Completa cada medición: duración mayor a 0 y hasta 24 horas (total máximo 24 h) y nivel de ruido de 0 a 200 dB(A).',
+    );
   };
 
   const invalidateCalculation = () => {
@@ -161,7 +186,7 @@ function ProjectPrexorEvaluation({ projectId }: { projectId: string | null }) {
     setStatus(null);
     const measurements = parseMeasurements();
     if (!measurements) {
-      setError(t('prexor.invalid_measurements', 'Completa cada medición: duración de 0 a 24 horas y nivel de ruido de 0 a 200 dB(A).'));
+      setError(invalidMeasurementsMessage());
       return;
     }
     const version = ++calculationVersion.current;
@@ -187,7 +212,7 @@ function ProjectPrexorEvaluation({ projectId }: { projectId: string | null }) {
     }
     const measurements = parseMeasurements();
     if (!measurements) {
-      setError(t('prexor.invalid_measurements', 'Completa cada medición: duración de 0 a 24 horas y nivel de ruido de 0 a 200 dB(A).'));
+      setError(invalidMeasurementsMessage());
       return;
     }
     setSaving(true);
@@ -276,56 +301,64 @@ function ProjectPrexorEvaluation({ projectId }: { projectId: string | null }) {
               {t('prexor.measurements_title', 'Mediciones de la jornada')}
             </h3>
 
-            <div className="space-y-2">
-              {rows.map((row, idx) => (
-                <div
-                  key={idx}
-                  data-testid={`prexor-measurement-row-${idx}`}
-                  className="flex flex-col sm:flex-row gap-2 sm:items-end"
-                >
-                  <label className="block flex-1">
-                    <span className="text-[10px] font-bold text-muted-token uppercase tracking-widest">
-                      {t('prexor.duration_hours', 'Duración (horas)')}
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={24}
-                      step={0.25}
-                      data-testid={`prexor-duration-input-${idx}`}
-                      value={row.durationHours}
-                      onChange={(e) => updateRow(idx, 'durationHours', e.target.value)}
-                      className="mt-1 w-full bg-surface border border-default-token rounded-xl py-2 px-3 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-sky-500/50"
-                    />
-                  </label>
-                  <label className="block flex-1">
-                    <span className="text-[10px] font-bold text-muted-token uppercase tracking-widest">
-                      {t('prexor.level_dba', 'Nivel de ruido dB(A)')}
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={200}
-                      step={0.5}
-                      data-testid={`prexor-level-input-${idx}`}
-                      value={row.levelDbA}
-                      onChange={(e) => updateRow(idx, 'levelDbA', e.target.value)}
-                      className="mt-1 w-full bg-surface border border-default-token rounded-xl py-2 px-3 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-sky-500/50"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    aria-label={t('prexor.remove_measurement', 'Quitar')}
-                    data-testid={`prexor-remove-row-${idx}`}
-                    onClick={() => removeRow(idx)}
-                    disabled={rows.length === 1}
-                    className="flex items-center justify-center gap-1 text-rose-400 hover:text-rose-300 disabled:opacity-30 border border-default-token rounded-xl px-3 py-2 text-xs"
+            {rows.length === 0 ? (
+              <p
+                data-testid="prexor-measurements-empty"
+                className="text-xs text-muted-token rounded-xl border border-dashed border-default-token p-4"
+              >
+                {'Sin mediciones cargadas. Agrega al menos una medición real de la jornada (duración mayor a 0 y hasta 24 h).'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {rows.map((row, idx) => (
+                  <div
+                    key={idx}
+                    data-testid={`prexor-measurement-row-${idx}`}
+                    className="flex flex-col sm:flex-row gap-2 sm:items-end"
                   >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
+                    <label className="block flex-1">
+                      <span className="text-[10px] font-bold text-muted-token uppercase tracking-widest">
+                        {t('prexor.duration_hours', 'Duración (horas)')}
+                      </span>
+                      <input
+                        type="number"
+                        min={0.01}
+                        max={PREXOR_MAX_SHIFT_HOURS}
+                        step={0.25}
+                        data-testid={`prexor-duration-input-${idx}`}
+                        value={row.durationHours}
+                        onChange={(e) => updateRow(idx, 'durationHours', e.target.value)}
+                        className="mt-1 w-full bg-surface border border-default-token rounded-xl py-2 px-3 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+                      />
+                    </label>
+                    <label className="block flex-1">
+                      <span className="text-[10px] font-bold text-muted-token uppercase tracking-widest">
+                        {t('prexor.level_dba', 'Nivel de ruido dB(A)')}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        step={0.5}
+                        data-testid={`prexor-level-input-${idx}`}
+                        value={row.levelDbA}
+                        onChange={(e) => updateRow(idx, 'levelDbA', e.target.value)}
+                        className="mt-1 w-full bg-surface border border-default-token rounded-xl py-2 px-3 text-sm text-primary-token focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      aria-label={t('prexor.remove_measurement', 'Quitar')}
+                      data-testid={`prexor-remove-row-${idx}`}
+                      onClick={() => removeRow(idx)}
+                      className="flex items-center justify-center gap-1 text-rose-400 hover:text-rose-300 border border-default-token rounded-xl px-3 py-2 text-xs"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
@@ -409,7 +442,6 @@ function ProjectPrexorEvaluation({ projectId }: { projectId: string | null }) {
                 <p className="text-[10px] font-black text-muted-token uppercase tracking-widest mb-1">
                   {t('protocols_minsal.mandated_action', 'Acción que exige el protocolo')}
                 </p>
-                {/* Engine recommendation is es-CL by design (MINSAL protocol). */}
                 <p className="text-xs text-secondary-token leading-relaxed">{result.recommendation}</p>
               </div>
             </div>

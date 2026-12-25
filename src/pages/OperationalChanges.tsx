@@ -56,17 +56,26 @@ type ModalAction =
 // Treat project/user identity as the state owner for every dialog and write.
 // A new key unmounts the previous scope instead of carrying modal data forward.
 export function OperationalChanges() {
-  const { user } = useFirebase();
+  const { user, userRole: contextUserRole } = useFirebase();
   const { selectedProject } = useProject();
   const scopeKey = JSON.stringify([user?.uid ?? null, selectedProject?.id ?? null]);
-  return <OperationalChangesScope key={scopeKey} user={user} selectedProject={selectedProject} />;
+  return (
+    <OperationalChangesScope
+      key={scopeKey}
+      user={user}
+      contextUserRole={contextUserRole}
+      selectedProject={selectedProject}
+    />
+  );
 }
 
 function OperationalChangesScope({
   user,
+  contextUserRole,
   selectedProject,
 }: {
   user: ReturnType<typeof useFirebase>['user'];
+  contextUserRole: ReturnType<typeof useFirebase>['userRole'];
   selectedProject: ReturnType<typeof useProject>['selectedProject'];
 }) {
   const { t } = useTranslation();
@@ -96,25 +105,20 @@ function OperationalChangesScope({
     return () => { isMountedRef.current = false; };
   }, []);
 
-  // Plan 2026-05-24 §MOC — Role del user para gates del workflow.
-  // En producción se deriva de la membership del proyecto (roles
-  // multi-tenant). Acá usamos un fallback simple: si el user es el
-  // declaredByUid del change, es supervisor; sino, operador. Esto se
-  // puede mejorar wireando useProjectMembership() cuando esté disponible.
-  // Para HSE (prevencionista), el role viene del custom claim Firebase
-  // si está disponible — checkeamos display name fallback como heurística
-  // pragmática (no es prod-ready pero permite testing UX manual).
   const userRole: ApproverRole | 'operador' = useMemo(() => {
     if (!user) return 'operador';
-    // Heurística temporal: en prod esto vendría de useProjectMembership()
-    // o de un Firebase custom claim. El service hace el role-gate real.
-    const claim = (user as unknown as { customClaims?: { role?: string } }).customClaims?.role;
-    if (claim === 'prevencionista') return 'prevencionista';
-    if (claim === 'supervisor') return 'supervisor';
-    if (claim === 'gerente') return 'gerente';
-    if (claim === 'admin') return 'admin';
+    // Audit-2026-09-30: los custom claims NO viven en el objeto User del
+    // cliente (se leen del ID token, en el servidor). La fuente real acá es
+    // `userRole` de FirebaseContext — mismo patrón que StoppageMonitor.tsx:89.
+    const raw =
+      contextUserRole ||
+      (user as unknown as { customClaims?: { role?: string } }).customClaims?.role;
+    if (raw === 'prevencionista') return 'prevencionista';
+    if (raw === 'supervisor') return 'supervisor';
+    if (raw === 'gerente') return 'gerente';
+    if (raw === 'admin') return 'admin';
     return 'operador';
-  }, [user]);
+  }, [user, contextUserRole]);
 
   // Form state.
   const [showForm, setShowForm] = useState(false);
@@ -224,9 +228,7 @@ function OperationalChangesScope({
   );
 
   // Plan 2026-05-24 §MOC + deuda P1 — los flujos de approve/reject/revert/
-  // verify abren un modal validado en lugar de window.prompt(). El modal
-  // captura razón con counter; al confirmar se ejecuta la transición
-  // correspondiente.
+  // verify abren un modal validado en lugar de window.prompt().
   const handleModalConfirm = useCallback(
     async (reason: string, extra?: { effective: boolean }) => {
       if (!user || !selectedProject || !modalAction) return;
@@ -304,9 +306,6 @@ function OperationalChangesScope({
     [user, selectedProject, t],
   );
 
-  // Plan 2026-05-24 §MOC — "activos" = no revertidos NI rechazados.
-  // Pre-MOC: solo se chequeaba !revertedAt. Ahora también excluimos
-  // 'rejected' que es el otro estado terminal del workflow.
   const activeChanges = useMemo(
     () => changes.filter((c) => !c.revertedAt && c.status !== 'rejected'),
     [changes],

@@ -192,7 +192,19 @@ export const useRiskEngine = () => {
 
   const addNode = useCallback(async (nodeData: Omit<RiskNode, 'id' | 'createdAt' | 'updatedAt'>) => {
     if (!user || !selectedProject) return null;
-    
+
+    // P158-01: never silently overwrite an explicit projectId with a different
+    // active project (e.g. supervisor switched projects during an async AI call).
+    // Abort rather than writing cross-project without server membership check.
+    if (nodeData.projectId && nodeData.projectId !== selectedProject.id) {
+      logger.warn('useRiskEngine.addNode: aborted cross-project write', {
+        requestedProjectId: nodeData.projectId,
+        activeProjectId: selectedProject.id,
+      });
+      return null;
+    }
+    const targetProjectId = nodeData.projectId || selectedProject.id;
+
     let enrichedData = { ...nodeData };
     
     // If critical information is missing, ask AI to generate the real, accurate data
@@ -205,7 +217,7 @@ export const useRiskEngine = () => {
     
     const newNode: RiskNode = {
       ...enrichedData,
-      projectId: selectedProject.id,
+      projectId: targetProjectId,
       tags: Array.isArray(enrichedData.tags) ? enrichedData.tags : [],
       connections: Array.isArray(enrichedData.connections) ? enrichedData.connections : [],
       id,
@@ -242,14 +254,14 @@ export const useRiskEngine = () => {
     }
   }, [user, selectedProject]);
 
-  const addConnection = useCallback(async (id1: string, id2: string, type?: EdgeType) => {
-    if (!user) return;
+  const addConnection = useCallback(async (id1: string, id2: string, type?: EdgeType): Promise<boolean> => {
+    if (!user) return false;
     
     const node1 = nodes.find(n => n.id === id1);
     const node2 = nodes.find(n => n.id === id2);
     
-    if (!node1 || !node2 || !selectedProject) return;
-    if (node1.projectId !== selectedProject.id || node2.projectId !== selectedProject.id) return;
+    if (!node1 || !node2 || !selectedProject) return false;
+    if (node1.projectId !== selectedProject.id || node2.projectId !== selectedProject.id) return false;
 
     try {
       // Keep every graph mutation on the canonical Zettelkasten writer.
@@ -260,8 +272,10 @@ export const useRiskEngine = () => {
       } else {
         await connectGraphNodes(id1, id2, selectedProject.id);
       }
+      return true;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, 'nodes');
+      return false;
     }
   }, [user, nodes, selectedProject]);
 

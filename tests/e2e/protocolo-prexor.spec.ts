@@ -49,7 +49,11 @@ test.describe('PREXOR — dosis de ruido real con recompute server-side', () => 
       await signInBrowserViaCustomToken(page);
       await expect(page.getByTestId('prexor-page')).toBeVisible({ timeout: 15_000 });
 
-      // Ensure the first measurement row is the canonical 8h @ 85 dB(A).
+      // P180-01: the form no longer preloads an 8h @ 85 dB(A) demo row —
+      // the operator must add the first measurement explicitly. Add it, then
+      // enter the canonical 8h @ 85 dB(A).
+      await expect(page.getByTestId('prexor-measurements-empty')).toBeVisible({ timeout: 10_000 });
+      await page.getByTestId('prexor-add-row-btn').click();
       await page.getByTestId('prexor-duration-input-0').fill('8');
       await page.getByTestId('prexor-level-input-0').fill('85');
       const calcBtn = page.getByTestId('prexor-calculate-btn');

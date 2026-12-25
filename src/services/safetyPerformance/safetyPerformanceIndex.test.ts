@@ -28,6 +28,9 @@ describe('computeSafetyPerformance', () => {
     const r = computeSafetyPerformance(perfectLeading, perfectLagging);
     expect(r.spiScore).toBe(100);
     expect(r.level).toBe('excellent');
+    expect(r.partial).toBe(false);
+    expect(r.excludedLeading).toEqual([]);
+    expect(r.excludedLagging).toEqual([]);
   });
 
   it('todo en cero → critical', () => {
@@ -83,7 +86,90 @@ describe('computeSafetyPerformance', () => {
       },
       perfectLagging,
     );
-    expect(r2.spiScore).toBeGreaterThan(r1.spiScore); // lagging perfecto compensa más
+    expect(r1.spiScore).not.toBeNull();
+    expect(r2.spiScore).not.toBeNull();
+    expect(r2.spiScore!).toBeGreaterThan(r1.spiScore!); // lagging perfecto compensa más
+  });
+
+  // Conformidad P168-02: honest-empty signals must NOT pull the score down as 0s.
+  it('excluye preTaskChecklistCompletion y positiveObservationsRate honest-empty sin castigar el leadingScore', () => {
+    const r = computeSafetyPerformance(
+      {
+        preTaskChecklistCompletion: 0,
+        dailyTalksDeliveryRate: 1,
+        trainingCurrencyRate: 1,
+        plannedInspectionsRate: 1,
+        nearMissReportingRate: 10,
+        positiveObservationsRate: 0,
+      },
+      perfectLagging,
+      {
+        leading: {
+          preTaskChecklistCompletion: true,
+          positiveObservationsRate: true,
+        },
+      },
+    );
+
+    expect(r.leadingScore).toBe(100);
+    expect(r.spiScore).toBe(100);
+    expect(r.level).toBe('excellent');
+    expect(r.partial).toBe(true);
+    expect(r.excludedLeading).toEqual(['preTaskChecklistCompletion', 'positiveObservationsRate']);
+    expect(r.improvementFocusAreas.join(' ')).not.toMatch(/Checklists pre-tarea|Observaciones positivas/);
+  });
+
+  it('si todas las señales leading son honest-empty → leadingScore y spiScore son null (no inventa número)', () => {
+    const r = computeSafetyPerformance(
+      {
+        preTaskChecklistCompletion: 0,
+        dailyTalksDeliveryRate: 0,
+        trainingCurrencyRate: 0,
+        plannedInspectionsRate: 0,
+        nearMissReportingRate: 0,
+        positiveObservationsRate: 0,
+      },
+      perfectLagging,
+      {
+        leading: {
+          preTaskChecklistCompletion: true,
+          dailyTalksDeliveryRate: true,
+          trainingCurrencyRate: true,
+          plannedInspectionsRate: true,
+          nearMissReportingRate: true,
+          positiveObservationsRate: true,
+        },
+      },
+    );
+
+    expect(r.leadingScore).toBeNull();
+    expect(r.spiScore).toBeNull();
+    expect(r.level).toBe('insufficient_data');
+    expect(r.partial).toBe(true);
+    expect(r.excludedLeading).toHaveLength(6);
+    expect(r.improvementFocusAreas).toEqual([]);
+  });
+
+  it('excluye regulatoryFindings honest-empty del laggingScore para no inflarlo con un 0 fantasma', () => {
+    const worstOperationalLagging: LaggingIndicators = {
+      trir: 5,
+      ltifr: 10,
+      lostDays: 100,
+      severityRate: 1000,
+      regulatoryFindings: 0, // sin fuente real
+    };
+
+    // Sin bandera: el 0 fantasma en regulatoryFindings aporta 100/5 = 20 al laggingScore.
+    const naive = computeSafetyPerformance(perfectLeading, worstOperationalLagging);
+    expect(naive.laggingScore).toBe(20);
+
+    // Con honest-empty en regulatoryFindings: no pesa y el laggingScore real es 0.
+    const honest = computeSafetyPerformance(perfectLeading, worstOperationalLagging, {
+      lagging: { regulatoryFindings: true },
+    });
+    expect(honest.laggingScore).toBe(0);
+    expect(honest.partial).toBe(true);
+    expect(honest.excludedLagging).toEqual(['regulatoryFindings']);
   });
 });
 

@@ -1,4 +1,5 @@
 import { getFirestore } from 'firebase-admin/firestore';
+import { decideLockBranch } from '../idempotency/decideLockBranch.js';
 // Praeventio Guard — withIdempotency() lock-then-complete helper.
 //
 // Background: two billing endpoints (Google Play RTDN webhook,
@@ -32,13 +33,12 @@ import { getFirestore } from 'firebase-admin/firestore';
 //   • work() throws                              → leave 'in_progress', rethrow
 //   • concurrent first/second caller            → second sees fresh in-flight
 //
-// IMPORTANT: this is `set({merge:true})`, NOT a transactional acquire. A
-// truly racy multi-process steal of a stale lock could double-process
-// once per staleness window. In practice the cost of that is bounded
-// (one duplicate run per ~5 min) and the work itself is idempotent at
-// the destination (e.g., the Play store update is upsert-by-token).
-// If this ever becomes a problem we can switch to a Firestore transaction
-// here without changing the public API.
+// Audit-2026-12-16 (P1 Billing): lock acquisition now runs inside a single
+// Firestore transaction (`db.runTransaction`) so two concurrent workers
+// probing an absent or stale doc cannot both observe "free" and double-run
+// `work()` (which in billing risks double-charging or duplicate DTE issue).
+// Finalization remains best-effort outside the transaction without changing
+// the public API.
 
 /**
  * The kind of outcome callers branch on.
@@ -87,31 +87,70 @@ export interface IdempotencyOptions {
 export const IDEMPOTENCY_DEFAULT_STALE_MS = 5 * 60 * 1000;
 
 /**
+ * Minimal doc snapshot returned by `ref.get()` and `tx.get(ref)`.
+ */
+export interface MinimalDocSnapshot {
+  exists: boolean;
+  data(): Record<string, any> | undefined;
+}
+
+/**
+ * Minimal doc reference shape accepted by `withIdempotency`.
+ */
+export interface MinimalDocRef {
+  get(): Promise<MinimalDocSnapshot>;
+  set(
+    data: Record<string, any>,
+    options?: { merge?: boolean },
+  ): Promise<unknown>;
+  update(data: Record<string, any>): Promise<unknown>;
+}
+
+/**
+ * Minimal Firestore transaction surface used by `withIdempotency` to
+ * atomically read-and-acquire the lock. Real `FirebaseFirestore.Transaction`
+ * satisfies this structurally, and vitest mocks can implement these three
+ * methods without importing `firebase-admin`.
+ */
+export interface MinimalTransaction {
+  get(ref: MinimalDocRef): Promise<MinimalDocSnapshot>;
+  set(
+    ref: MinimalDocRef,
+    data: Record<string, any>,
+    options?: { merge?: boolean },
+  ): unknown;
+  create?(ref: MinimalDocRef, data: Record<string, any>): unknown;
+  update?(ref: MinimalDocRef, data: Record<string, any>): unknown;
+}
+
+/**
  * Minimal Firestore shape used by `withIdempotency`. We accept any object
- * with `.collection(name).doc(key).get()/.set()/.update()` so callers can
- * pass either:
+ * with `.collection(name).doc(key).get()/.set()/.update()` and
+ * `.runTransaction(fn)` so callers can pass either:
  *
- *   • the real `getFirestore()` instance, or
+ *   • the real `getFirestore()` instance (always provides `runTransaction`), or
  *   • a vitest mock (see idempotency.test.ts).
+ *
+ * `runTransaction` is optional in the type only for backward compatibility
+ * with legacy unit-test fakes; whenever present (all production callers),
+ * lock acquisition runs atomically inside `db.runTransaction`.
  *
  * We intentionally do NOT import `firebase-admin` at module load — that
  * keeps this file unit-testable without spinning up the SDK.
  */
 export interface MinimalFirestore {
   collection(name: string): {
-    doc(key: string): {
-      get(): Promise<{
-        exists: boolean;
-        data(): Record<string, any> | undefined;
-      }>;
-      set(
-        data: Record<string, any>,
-        options?: { merge?: boolean },
-      ): Promise<unknown>;
-      update(data: Record<string, any>): Promise<unknown>;
-    };
+    doc(key: string): MinimalDocRef;
   };
+  runTransaction?<T>(
+    updateFunction: (tx: MinimalTransaction) => Promise<T>,
+  ): Promise<T>;
 }
+
+type AcquireDecision =
+  | { kind: 'duplicate'; previousResult: unknown }
+  | { kind: 'in-flight' }
+  | { kind: 'acquired'; mode: 'fresh' | 'stale-steal' };
 
 /**
  * Lock-then-complete idempotency wrapper. See file-level comment block
@@ -129,14 +168,11 @@ export interface MinimalFirestore {
  *     case is one duplicate run after the staleness window. The caller
  *     should still see `fresh-success`/`stale-retry` for that run.
  *
- * Concurrent acquire race note: two workers reading the doc as 'absent'
- * simultaneously could both write `set({merge:true})` 'in_progress'.
- * The merge semantics mean the lock writes are commutative (last write
- * wins on `lockedAtMs` only), and both callers will then run work().
- * For our use cases the destination state (Play subscription upsert,
- * Webpay invoice upsert) is itself idempotent under retry, so this is
- * acceptable. Switch to a Firestore transaction here if your work() is
- * NOT idempotent.
+ * Concurrent acquire guarantee (Audit-2026-12-16): the probe-and-lock step
+ * executes inside `db.runTransaction`, so concurrent callers racing on an
+ * absent or stale key serialize at Firestore — exactly one winner acquires
+ * the lock and runs `work()`, while the loser observes `in-flight` (or
+ * `duplicate` if the winner already finished).
  */
 export async function withIdempotency<T>(
   db: MinimalFirestore,
@@ -147,44 +183,59 @@ export async function withIdempotency<T>(
   const now = options.now ?? (() => new Date());
   const ref = db.collection(options.collection).doc(options.key);
 
-  // Step 1: probe the doc and decide which branch we're in.
-  const snap = await ref.get();
-  let mode: 'fresh' | 'stale-steal' = 'fresh';
-  if (snap.exists) {
-    const data = snap.data() ?? {};
-    if (data.status === 'done') {
-      return { kind: 'duplicate', previousResult: data.result };
+  const acquire = async (tx: MinimalTransaction): Promise<AcquireDecision> => {
+    // Step 1: probe the doc inside the transaction and delegate the 4-way
+    // branch decision to the shared pure `decideLockBranch` core.
+    const snap = await tx.get(ref);
+    const branch = decideLockBranch({
+      snap,
+      nowMs: now().getTime(),
+      staleAfterMs,
+    });
+    if (branch.kind === 'duplicate') {
+      return { kind: 'duplicate', previousResult: branch.data.result };
     }
-    if (data.status === 'in_progress') {
-      const lockedAtMs = typeof data.lockedAtMs === 'number' ? data.lockedAtMs : 0;
-      const ageMs = now().getTime() - lockedAtMs;
-      if (lockedAtMs > 0 && ageMs < staleAfterMs) {
-        // Another worker is in-flight; caller will respond 200/redirect
-        // and let the staleness window grant a retry if that worker dies.
-        return { kind: 'in-flight' };
-      }
-      // lockedAtMs missing OR ageMs >= staleAfterMs → steal.
-      mode = 'stale-steal';
+    if (branch.kind === 'in-flight') {
+      return { kind: 'in-flight' };
     }
-    // Any other status value (defensive: unknown shape) → fall through
-    // to a fresh-style overwrite. Better to retry once than to wedge.
-  }
+    const mode: 'fresh' | 'stale-steal' = branch.kind;
 
-  // Step 2: write the in_progress lock. We use `set({merge:true})` so
-  // the existing receivedAtMs / expiresAt fields (if a prior crashed
-  // run wrote them) are preserved for audit; only status + lockedAtMs
-  // are guaranteed to update.
-  const lockedAtMs = now().getTime();
-  const expiresAt = new Date(lockedAtMs + 7 * 24 * 60 * 60 * 1000);
-  await ref.set(
-    {
-      status: 'in_progress',
-      lockedAtMs,
-      receivedAtMs: lockedAtMs,
-      expiresAt, // hint for Firestore TTL policy (configure in console)
-    },
-    { merge: true },
-  );
+    // Step 2: atomically write the in_progress lock within the same transaction.
+    // We use `set({merge:true})` so existing audit fields (if a prior crashed
+    // run wrote them) are preserved; only status + lockedAtMs are guaranteed to update.
+    const lockedAtMs = now().getTime();
+    const expiresAt = new Date(lockedAtMs + 7 * 24 * 60 * 60 * 1000);
+    await tx.set(
+      ref,
+      {
+        status: 'in_progress',
+        lockedAtMs,
+        receivedAtMs: lockedAtMs,
+        expiresAt, // hint for Firestore TTL policy (configure in console)
+      },
+      { merge: true },
+    );
+
+    return { kind: 'acquired', mode };
+  };
+
+  // Run lock acquisition inside a Firestore transaction whenever supported
+  // (always true for real getFirestore() and transactional test fakes).
+  const decision: AcquireDecision =
+    typeof db.runTransaction === 'function'
+      ? await db.runTransaction((tx) => acquire(tx))
+      : await acquire({
+          get: (target) => target.get(),
+          set: (target, data, opts) => target.set(data, opts),
+          update: (target, data) => target.update(data),
+        });
+
+  if (decision.kind === 'duplicate') {
+    return { kind: 'duplicate', previousResult: decision.previousResult };
+  }
+  if (decision.kind === 'in-flight') {
+    return { kind: 'in-flight' };
+  }
 
   // Step 3: run the work. If it throws, do NOT update the doc — leaving
   // it as 'in_progress' lets the staleness window grant a future
@@ -204,7 +255,7 @@ export async function withIdempotency<T>(
     // Swallow. See contract note above.
   }
 
-  return mode === 'stale-steal'
+  return decision.mode === 'stale-steal'
     ? { kind: 'stale-retry', result }
     : { kind: 'fresh-success', result };
 }

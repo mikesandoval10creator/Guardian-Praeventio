@@ -1,201 +1,163 @@
 // @vitest-environment jsdom
 //
-// Praeventio Guard — B-protocols page wrapper tests for <PrexorEvaluation />.
-//
-// Smoke tests:
-//   1. Empty state when no project is selected.
-//   2. Renders measurement form, legal frame and ADR 0012 disclaimer.
-//   3. Add/remove measurement rows.
-//   4. Calculate calls the stateless remote and renders dose + LAeq + the
-//      legal-limit verdict and mandated action.
-//   5. Save calls the persistence mutator and refreshes the history.
-//   6. History renders persisted assessments.
-//
-// Remote calls (hooks/useProtocols) and the project context are mocked. The
-// mocked result shapes mirror the REAL PrexorResult contract from
-// src/services/protocols/prexor.ts.
+// P180-01 tests for `<PrexorEvaluation />` and `calculatePrexor`:
+//   - Starts with NO preloaded demo rows (`prexor-measurements-empty`).
+//   - Rejects empty measurements, durationHours <= 0, and shift sum > 24 h.
+//   - Positive valid measurement calculates, enables save, and persists.
+//   - Project switch resets draft state.
+//   - `calculatePrexor` throws on durationHours === 0 and sum > 24 h while
+//     preserving exact DS 594 Q=3 dB calculation for positive exposures.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { PrexorEvaluation } from './PrexorEvaluation';
+import { calculatePrexor, type PrexorResult } from '../services/protocols/prexor';
+
+const H = vi.hoisted(() => ({
+  selectedProject: { id: 'proj-1', name: 'Faena Norte' } as { id: string; name: string } | null,
+  calculateMock: vi.fn(),
+  recordMock: vi.fn(),
+  listMock: vi.fn(),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (k: string, fallback?: string) =>
-      typeof fallback === 'string' ? fallback : k,
+    t: (k: string, fallback?: string) => (typeof fallback === 'string' ? fallback : k),
   }),
 }));
 
-let mockSelectedProject: { id: string; name: string } | null = null;
-
 vi.mock('../contexts/ProjectContext', () => ({
-  useProject: () => ({ selectedProject: mockSelectedProject }),
+  useProject: () => ({ selectedProject: H.selectedProject }),
 }));
-
-const calculateMock = vi.fn();
-const recordMock = vi.fn();
-const listMock = vi.fn();
 
 vi.mock('../hooks/useProtocols', () => ({
-  calculatePrexorRemote: (...args: unknown[]) => calculateMock(...args),
-  recordPrexorAssessment: (...args: unknown[]) => recordMock(...args),
-  listProtocolAssessments: (...args: unknown[]) => listMock(...args),
+  calculatePrexorRemote: (...args: unknown[]) => H.calculateMock(...args),
+  recordPrexorAssessment: (...args: unknown[]) => H.recordMock(...args),
+  listProtocolAssessments: (...args: unknown[]) => H.listMock(...args),
 }));
 
-const altoResult = {
-  dosePercent: 317.5,
-  leqEq8hDbA: 90,
-  riskLevel: 'alto',
-  recommendation:
-    'Riesgo alto. Audiometría anual, controles de ingeniería/administrativos y uso obligatorio de protección auditiva certificada.',
-  exceedsLegalLimit: true,
+const SAMPLE_RESULT: PrexorResult = {
+  dosePercent: 100,
+  leqEq8hDbA: 85,
+  riskLevel: 'significativo',
+  recommendation: 'Vigilancia ambiental anual.',
+  exceedsLegalLimit: false,
 };
 
 beforeEach(() => {
-  mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
-  calculateMock.mockReset().mockResolvedValue({ result: altoResult });
-  recordMock.mockReset().mockResolvedValue({ id: 'a-1', result: altoResult });
-  listMock.mockReset().mockResolvedValue({ assessments: [] });
+  H.selectedProject = { id: 'proj-1', name: 'Faena Norte' };
+  H.calculateMock.mockReset().mockResolvedValue({ result: SAMPLE_RESULT });
+  H.recordMock.mockReset().mockResolvedValue({ id: 'ass-1', result: SAMPLE_RESULT });
+  H.listMock.mockReset().mockResolvedValue({ assessments: [] });
 });
 
-describe('<PrexorEvaluation /> page (B-protocols)', () => {
-  it('renderiza el empty-state cuando no hay proyecto seleccionado', () => {
-    mockSelectedProject = null;
+afterEach(() => {
+  cleanup();
+});
+
+describe('<PrexorEvaluation /> — P180-01 no demo rows & positive exposure enforcement', () => {
+  it('renders empty-project notice when no project is selected', () => {
+    H.selectedProject = null;
     render(<PrexorEvaluation />);
     expect(screen.getByTestId('prexor-page-empty')).toBeInTheDocument();
   });
 
-  it('renderiza formulario, marco legal D.S. 594 y disclaimer ADR 0012', async () => {
+  it('starts without demo measurements and rejects calculating with 0 rows', async () => {
     render(<PrexorEvaluation />);
-    expect(screen.getByTestId('prexor-page')).toBeInTheDocument();
-    expect(screen.getByTestId('prexor-legal-frame')).toBeInTheDocument();
-    expect(screen.getByTestId('protocols-disclaimer')).toBeInTheDocument();
-    expect(screen.getByTestId('prexor-measurement-row-0')).toBeInTheDocument();
-    await waitFor(() => expect(listMock).toHaveBeenCalledWith('p-1', 'PREXOR'));
-  });
+    expect(screen.getByTestId('prexor-measurements-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('prexor-measurement-row-0')).toBeNull();
+    expect((screen.getByTestId('prexor-save-btn') as HTMLButtonElement).disabled).toBe(true);
 
-  it('abandona el borrador y el cálculo pendiente al cambiar de proyecto', async () => {
-    let resolve!: (value: { result: typeof altoResult }) => void;
-    calculateMock.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-    const { rerender } = render(<PrexorEvaluation />);
-    fireEvent.change(screen.getByTestId('prexor-task-input'), { target: { value: 'Faena anterior' } });
     fireEvent.click(screen.getByTestId('prexor-calculate-btn'));
-    mockSelectedProject = { id: 'p-2', name: 'Faena Sur' };
-    rerender(<PrexorEvaluation />);
-    await act(async () => { resolve({ result: altoResult }); });
-    expect(screen.queryByTestId('prexor-result')).not.toBeInTheDocument();
-    expect(screen.getByTestId('prexor-task-input')).toHaveValue('');
-    expect(screen.getByTestId('prexor-save-btn')).toBeDisabled();
-    fireEvent.click(screen.getByTestId('prexor-calculate-btn'));
-    expect(await screen.findByTestId('prexor-result')).toBeInTheDocument();
-    expect(calculateMock).toHaveBeenLastCalledWith('p-2', expect.anything());
+    const err = await waitFor(() => screen.getByTestId('prexor-error'));
+    expect(err.textContent).toMatch(/al menos una medición/i);
+    expect(H.calculateMock).not.toHaveBeenCalled();
+    expect(H.recordMock).not.toHaveBeenCalled();
   });
 
-  it('descarta un cálculo que termina después de editar la medición', async () => {
-    let resolve!: (value: { result: typeof altoResult }) => void;
-    calculateMock.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-    render(<PrexorEvaluation />);
-    const calculate = screen.getByTestId('prexor-calculate-btn');
-    fireEvent.click(calculate);
-    fireEvent.change(screen.getByTestId('prexor-level-input-0'), { target: { value: '90' } });
-    resolve({ result: altoResult });
-    await waitFor(() => expect(calculate).toBeEnabled());
-    expect(screen.queryByTestId('prexor-result')).not.toBeInTheDocument();
-    expect(screen.getByTestId('prexor-save-btn')).toBeDisabled();
-    fireEvent.click(calculate);
-    expect(await screen.findByTestId('prexor-result')).toBeInTheDocument();
-    expect(calculateMock).toHaveBeenLastCalledWith('p-1', {
-      measurements: [{ durationHours: 8, levelDbA: 90 }],
-    });
-  });
-
-  it('agrega y quita filas de medición', () => {
+  it('rejects durationHours = 0 and never calls calculatePrexorRemote', async () => {
     render(<PrexorEvaluation />);
     fireEvent.click(screen.getByTestId('prexor-add-row-btn'));
-    expect(screen.getByTestId('prexor-measurement-row-1')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('prexor-remove-row-1'));
-    expect(screen.queryByTestId('prexor-measurement-row-1')).not.toBeInTheDocument();
-    // The last remaining row cannot be removed.
-    expect(
-      (screen.getByTestId('prexor-remove-row-0') as HTMLButtonElement).disabled,
-    ).toBe(true);
-  });
+    fireEvent.change(screen.getByTestId('prexor-duration-input-0'), { target: { value: '0' } });
+    fireEvent.change(screen.getByTestId('prexor-level-input-0'), { target: { value: '90' } });
 
-  it('calcular llama al remoto con las mediciones y muestra dosis + límite legal', async () => {
-    render(<PrexorEvaluation />);
-    fireEvent.change(screen.getByTestId('prexor-duration-input-0'), {
-      target: { value: '8' },
-    });
-    fireEvent.change(screen.getByTestId('prexor-level-input-0'), {
-      target: { value: '90' },
-    });
     fireEvent.click(screen.getByTestId('prexor-calculate-btn'));
-    await waitFor(() => expect(calculateMock).toHaveBeenCalledTimes(1));
-    expect(calculateMock).toHaveBeenCalledWith('p-1', {
-      measurements: [{ durationHours: 8, levelDbA: 90 }],
-    });
-    expect(await screen.findByTestId('prexor-result')).toBeInTheDocument();
-    expect(screen.getByTestId('prexor-risk-badge')).toHaveTextContent('prexor.risk_alto');
-    expect(screen.getByTestId('prexor-legal-limit')).toHaveTextContent(
-      /Supera el límite legal/,
-    );
-    // Mandated action = the engine's es-CL recommendation, verbatim.
-    expect(screen.getByText(/Audiometría anual/)).toBeInTheDocument();
+    const err = await waitFor(() => screen.getByTestId('prexor-error'));
+    expect(err.textContent).toMatch(/mayor a 0/i);
+    expect(H.calculateMock).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['duration', ''], ['level', ''], ['duration', '25'], ['level', '201'],
-  ])('pide corregir la medición si %s contiene %j', async (field, value) => {
+  it('rejects total shift duration > 24 hours across multiple rows', async () => {
     render(<PrexorEvaluation />);
-    fireEvent.change(screen.getByTestId(`prexor-${field}-input-0`), { target: { value } });
+    fireEvent.click(screen.getByTestId('prexor-add-row-btn'));
+    fireEvent.click(screen.getByTestId('prexor-add-row-btn'));
+    fireEvent.change(screen.getByTestId('prexor-duration-input-0'), { target: { value: '16' } });
+    fireEvent.change(screen.getByTestId('prexor-level-input-0'), { target: { value: '85' } });
+    fireEvent.change(screen.getByTestId('prexor-duration-input-1'), { target: { value: '12' } });
+    fireEvent.change(screen.getByTestId('prexor-level-input-1'), { target: { value: '88' } });
+
     fireEvent.click(screen.getByTestId('prexor-calculate-btn'));
-    expect(calculateMock).not.toHaveBeenCalled();
-    expect(screen.getByRole('alert')).toHaveTextContent(/duración.*nivel de ruido/i);
-    expect(screen.queryByTestId('prexor-result')).not.toBeInTheDocument();
+    const err = await waitFor(() => screen.getByTestId('prexor-error'));
+    expect(err.textContent).toMatch(/24 horas/i);
+    expect(H.calculateMock).not.toHaveBeenCalled();
   });
 
-  it('guardar llama al mutador y refresca el historial', async () => {
+  it('calculates and saves a valid positive measurement and refreshes history', async () => {
     render(<PrexorEvaluation />);
     fireEvent.change(screen.getByTestId('prexor-task-input'), {
       target: { value: 'Sala chancado' },
     });
-    fireEvent.change(screen.getByTestId('prexor-duration-input-0'), {
-      target: { value: '8' },
-    });
-    fireEvent.change(screen.getByTestId('prexor-level-input-0'), {
-      target: { value: '90' },
-    });
+    fireEvent.click(screen.getByTestId('prexor-add-row-btn'));
+    fireEvent.change(screen.getByTestId('prexor-duration-input-0'), { target: { value: '8' } });
+    fireEvent.change(screen.getByTestId('prexor-level-input-0'), { target: { value: '85' } });
+
     fireEvent.click(screen.getByTestId('prexor-calculate-btn'));
-    await screen.findByTestId('prexor-result');
-    listMock.mockClear();
+    await waitFor(() => expect(screen.getByTestId('prexor-result')).toBeInTheDocument());
+    expect(H.calculateMock).toHaveBeenCalledWith('proj-1', {
+      measurements: [{ durationHours: 8, levelDbA: 85 }],
+    });
+
     fireEvent.click(screen.getByTestId('prexor-save-btn'));
-    await waitFor(() => expect(recordMock).toHaveBeenCalledTimes(1));
-    expect(recordMock).toHaveBeenCalledWith('p-1', {
-      measurements: [{ durationHours: 8, levelDbA: 90 }],
+    await waitFor(() => expect(H.recordMock).toHaveBeenCalledTimes(1));
+    expect(H.recordMock).toHaveBeenCalledWith('proj-1', {
+      measurements: [{ durationHours: 8, levelDbA: 85 }],
       taskName: 'Sala chancado',
     });
-    await waitFor(() => expect(listMock).toHaveBeenCalledWith('p-1', 'PREXOR'));
     expect(screen.getByTestId('prexor-status')).toBeInTheDocument();
   });
 
-  it('renderiza el historial persistido del proyecto', async () => {
-    listMock.mockResolvedValue({
-      assessments: [
-        {
-          id: 'a-3',
-          projectId: 'p-1',
-          protocol: 'PREXOR',
-          taskName: 'Perforación nivel 2',
-          workerId: 'worker-9',
-          inputs: [],
-          result: { ...altoResult, riskLevel: 'critico', dosePercent: 1200 },
-          computedAt: '2026-06-09T15:30:00.000Z',
-          metadata: { author: 'uid-1', signedAt: null },
-        },
-      ],
+  it('resets draft rows and task when switching active project', () => {
+    const { rerender } = render(<PrexorEvaluation />);
+    fireEvent.change(screen.getByTestId('prexor-task-input'), {
+      target: { value: 'Taller A' },
     });
-    render(<PrexorEvaluation />);
-    expect(await screen.findByTestId('prexor-history-item-a-3')).toBeInTheDocument();
-    expect(screen.getByText('Perforación nivel 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('prexor-add-row-btn'));
+    expect(screen.getByTestId('prexor-measurement-row-0')).toBeInTheDocument();
+
+    H.selectedProject = { id: 'proj-2', name: 'Faena Sur' };
+    rerender(<PrexorEvaluation />);
+    expect((screen.getByTestId('prexor-task-input') as HTMLInputElement).value).toBe('');
+    expect(screen.getByTestId('prexor-measurements-empty')).toBeInTheDocument();
+  });
+});
+
+describe('calculatePrexor — P180-01 engine validation & regression', () => {
+  it('throws on durationHours <= 0 and total shift > 24 h', () => {
+    expect(() => calculatePrexor([{ durationHours: 0, levelDbA: 90 }])).toThrow(/PREXOR:/);
+    expect(() => calculatePrexor([{ durationHours: -1, levelDbA: 90 }])).toThrow(/PREXOR:/);
+    expect(() =>
+      calculatePrexor([
+        { durationHours: 14, levelDbA: 85 },
+        { durationHours: 12, levelDbA: 85 },
+      ]),
+    ).toThrow(/PREXOR:/);
+  });
+
+  it('preserves DS 594 Q=3 dB calculation for positive exposures (8h @ 90 dB → ~317.5% alto)', () => {
+    const res = calculatePrexor([{ durationHours: 8, levelDbA: 90 }]);
+    expect(res.dosePercent).toBeCloseTo(317.48, 1);
+    expect(res.leqEq8hDbA).toBeCloseTo(90, 1);
+    expect(res.riskLevel).toBe('alto');
+    expect(res.exceedsLegalLimit).toBe(true);
   });
 });

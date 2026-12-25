@@ -1,11 +1,10 @@
-// Praeventio Guard — public "nearest defibrillator" finder (#4 Step 3). The
-// founder's vision: a bystander in a cardiac arrest, WITHOUT logging in, finds
-// the closest AED right now. Reads the sanitized public `dea_locations`
-// collection (anonymous read allowed by firestore.rules — life-safety public
-// good, ADR 0021) and runs pure geo math (`nearestByCoordinates`). The public
-// doc carries its operational `status` directly (no inspection dates leak — see
-// `isValidDeaLocation` in firestore.rules), so no member-only `computeDeaStatus`
-// is needed here. Mounted inside `PublicEmergencyButton` (the no-login portada).
+// Praeventio Guard — public "nearest defibrillator" finder (#4 Step 3).
+// Reads the sanitized public `dea_locations` collection (anonymous read
+// allowed by firestore.rules — life-safety public good, ADR 0021) and runs
+// pure geo math (`nearestByCoordinates`).
+//
+// P132-05: a public DEA document without a valid `status` is NEVER assumed
+// `'operational'` — fails closed to `'critical'` (most pessimistic `DeaStatus`).
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +26,20 @@ interface PublicDea {
   status: DeaStatus;
 }
 
+const VALID_PUBLIC_STATUSES: ReadonlySet<string> = new Set<DeaStatus>([
+  'operational',
+  'warning',
+  'critical',
+]);
+
+function normalizePublicDeaStatus(raw: unknown): DeaStatus {
+  if (typeof raw === 'string' && VALID_PUBLIC_STATUSES.has(raw)) {
+    return raw as DeaStatus;
+  }
+  // P132-05: fail-closed when status is absent or unrecognized (never assume operational).
+  return 'critical';
+}
+
 const STATUS_LABEL: Record<DeaStatus, { label: string; cls: string }> = {
   operational: { label: 'Operativo', cls: 'text-emerald-400' },
   warning: { label: 'Por vencer', cls: 'text-amber-400' },
@@ -37,11 +50,6 @@ function formatDistance(m: number): string {
   return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`;
 }
 
-/**
- * Reads the public AED registry and surfaces the nearest one to the bystander.
- * Self-contained: no props, no auth, no app context — it fetches its own data
- * via the Firebase client singleton so it works from the anonymous portada.
- */
 export function PublicDeaFinder() {
   const { t } = useTranslation();
   const [searching, setSearching] = useState(false);
@@ -67,7 +75,7 @@ export function PublicDeaFinder() {
                 id: d.id,
                 location: data.location ?? '',
                 coordinates: data.coordinates,
-                status: data.status ?? 'operational',
+                status: normalizePublicDeaStatus(data.status),
               };
             })
             .filter((x): x is PublicDea => !!x.coordinates);

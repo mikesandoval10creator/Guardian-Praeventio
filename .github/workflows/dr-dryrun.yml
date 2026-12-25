@@ -77,13 +77,20 @@ jobs:
         uses: actions/setup-java@v6
         with:
           distribution: "temurin"
-          java-version: "17"
+          # JDK 25: firebase-tools@13 no longer supports Java < 25 and the
+          # Firestore emulator would not boot. Matches the ci.yml rules-tests
+          # and stores-tests jobs (which pin firebase-tools@13 below).
+          java-version: "25"
 
       - name: Install dependencies
         run: npm install -g npm@12 && npm ci --ignore-scripts
 
       - name: Install firebase-tools
-        run: npm i -g firebase-tools
+        # Pinned to 13 — matches ci.yml (rules-tests / stores-tests) and
+        # e2e.yml. An unpinned `firebase-tools` pulled a release that
+        # requires a newer JDK and broke this workflow on every run;
+        # pinning stops "latest" from changing CI under us.
+        run: npm i -g firebase-tools@13
 
       - name: Boot Firestore emulator
         run: |

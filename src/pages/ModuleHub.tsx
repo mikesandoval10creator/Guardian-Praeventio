@@ -8,7 +8,8 @@ import {
   HeartPulse, Droplets, Brain,
   ClipboardCheck, Book, ShieldCheck, ClipboardList, BookOpen,
   Map, Zap, Award, BarChart3, Clock, ArrowLeft, Network, Home,
-  TrendingUp, CheckCircle2, Lightbulb, Wrench, AlertCircle, CalendarClock, Loader2, Sparkles, Car
+  TrendingUp, CheckCircle2, Lightbulb, Wrench, AlertCircle, CalendarClock, Loader2, Sparkles, Car,
+  Box, Settings as SettingsIcon, Database, MessageSquare, Eye, Layers, SunMedium, Compass, GitBranch, Cog, FileCheck
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
@@ -282,6 +283,139 @@ export const hubsData: Record<string, any> = {
     stats: [
       { label: 'Acciones Correctivas Atrasadas', value: '5', icon: Clock, trend: 'Requiere gestión' },
       { label: 'Tasa de Cierre de Hallazgos', value: '85%', icon: CheckCircle2, trend: 'Meta: 95%' }
+    ]
+  },
+  // [Hy3-audit 3c4aa66d-73fe-817d-a452-f82c0cf80563] The 4 hubs below complete
+  // parity with the 10-group dashboard carousel (`moduleGroups.ts`), including
+  // `knowledge` which is the entry point to `/zettelkasten`.
+  'knowledge': {
+    title: 'Conocimiento',
+    icon: BookOpen,
+    color: 'from-cyan-400 to-cyan-600',
+    bgColor: 'bg-cyan-600',
+    textColor: 'text-cyan-500',
+    description: 'Biblioteca preventiva, grafo Zettelkasten, charlas diarias y capacitación continua del equipo.',
+    keywords: ['conocimiento', 'zettelkasten', 'capacitación', 'glosario', 'charla', 'red neuronal', 'curriculum'],
+    getIndustryContext: (industry: string) => `En ${industry || 'su operación'}, conectar lecciones aprendidas, charlas y normativa en el Zettelkasten evita repetir incidentes conocidos.`,
+    frequentRisks: ['Lecciones aprendidas no difundidas al turno entrante', 'Personal sin inducción ODI actualizada', 'Procedimientos desactualizados en terreno'],
+    criticalMaintenance: [
+      { equipment: 'Base Semántica Zettelkasten', status: 'Óptimo', date: 'Al día' },
+      { equipment: 'Biblioteca de Afiches y PTS', status: 'Revisión', date: 'Próx. semana' }
+    ],
+    responsibilities: [
+      { task: 'Curaduría de nodos Zettelkasten', responsible: 'Prevencionista', deadline: 'Semanal' },
+      { task: 'Registro de charlas diarias de 5 min', responsible: 'Supervisores de Turno', deadline: 'Diario 08:00' }
+    ],
+    items: [
+      { title: 'Capacitaciones', icon: BookOpen, path: '/training', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Gamificación', icon: Award, path: '/gamification', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Glosario', icon: Book, path: '/glossary', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Red Neuronal', icon: Network, path: '/risk-network', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Zettelkasten', icon: Database, path: '/zettelkasten', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Charlas Seg.', icon: MessageSquare, path: '/safety-talks', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Curriculum', icon: ClipboardList, path: '/curriculum', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Procesador Acad.', icon: FileText, path: '/academic-processor', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+      { title: 'Afiches Seg.', icon: Award, path: '/afiches-seguridad', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
+    ],
+    stats: [
+      { label: 'Charlas Registradas', value: '18', icon: MessageSquare, trend: 'Este mes' },
+      { label: 'Cobertura Lectura ODI', value: '92%', icon: BookOpen, trend: 'Al día' }
+    ]
+  },
+  'ai-coach': {
+    title: 'IA y Coach',
+    icon: Brain,
+    color: 'from-violet-400 to-violet-600',
+    bgColor: 'bg-violet-600',
+    textColor: 'text-violet-500',
+    description: 'Asistentes con IA, análisis predictivo, diagnóstico inicial, OCR documental y calculadoras especializadas.',
+    keywords: ['ia', 'coach', 'predictivo', 'diagnóstico', 'ocr', 'calculadora', 'gemini'],
+    getIndustryContext: (industry: string) => `En ${industry || 'su sector'}, el análisis predictivo y la lectura asistida de documentos reducen la carga administrativa y anticipan desviaciones críticas.`,
+    frequentRisks: ['Alertas predictivas sin atención oportuna', 'Documentos críticos sin confirmación de lectura', 'Cálculos técnicos sin validación normativa'],
+    criticalMaintenance: [
+      { equipment: 'Pipeline de Ingesta de Conocimiento', status: 'Óptimo', date: 'Al día' },
+      { equipment: 'Motor OCR Documental', status: 'Revisión', date: 'Próx. semana' }
+    ],
+    responsibilities: [
+      { task: 'Revisión de alertas Guardia Predictiva', responsible: 'Jefe de Prevención', deadline: 'Diario' },
+      { task: 'Validación de documentos procesados por OCR', responsible: 'Prevencionista', deadline: 'Semanal' }
+    ],
+    items: [
+      { title: 'AI Hub', icon: Zap, path: '/ai-hub', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+      { title: 'Guardia Predict.', icon: Lightbulb, path: '/predictive-guard', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+      { title: 'Diagnóstico', icon: Brain, path: '/diagnostico', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+      { title: 'Knowledge Ing.', icon: Database, path: '/knowledge-ingestion', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+      { title: 'Calculadoras', icon: Grid, path: '/calculators', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+      { title: 'OCR Docs', icon: FileText, path: '/document-ocr', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+      { title: 'Leer Docs', icon: FileText, path: '/document-read', color: 'text-violet-500', bg: 'bg-violet-500/10' },
+    ],
+    stats: [
+      { label: 'Alertas Predictivas Atendidas', value: '94%', icon: Lightbulb, trend: 'Óptimo' },
+      { label: 'Documentos Indexados', value: '36', icon: FileText, trend: 'Al día' }
+    ]
+  },
+  'innovation': {
+    title: 'Innovación',
+    icon: Box,
+    color: 'from-fuchsia-400 to-fuchsia-600',
+    bgColor: 'bg-fuchsia-600',
+    textColor: 'text-fuchsia-500',
+    description: 'Gemelo Digital 3D/AR, visores de planos y AutoCAD, monitoreo solar, rutas climáticas y entorno extremo.',
+    keywords: ['innovación', 'gemelo', 'digital twin', 'ar', 'planos', 'autocad', 'clima', 'solar'],
+    getIndustryContext: (industry: string) => `En ${industry || 'faenas complejas'}, la visualización espacial en 3D/AR y el monitoreo climático anticipan interferencias físicas antes de entrar a terreno.`,
+    frequentRisks: ['Planos de terreno desactualizados', 'Exposición UV sin control horario', 'Tránsito en rutas con alertas climáticas'],
+    criticalMaintenance: [
+      { equipment: 'Malla 3D Gemelo Digital', status: 'Óptimo', date: 'Al día' },
+      { equipment: 'Capa de Rutas Climáticas', status: 'Revisión', date: 'Próx. semana' }
+    ],
+    responsibilities: [
+      { task: 'Actualización de planos vigentes en visor', responsible: 'Ingeniería / Terreno', deadline: 'Mensual' },
+      { task: 'Verificación de condiciones climáticas en ruta', responsible: 'Supervisor de Faena', deadline: 'Diario' }
+    ],
+    items: [
+      { title: 'Digital Twin', icon: Box, path: '/digital-twin', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'Digital Twin AR', icon: Eye, path: '/digital-twin/ar', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'Blueprint Viewer', icon: Layers, path: '/blueprint-viewer', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'AutoCAD', icon: Grid, path: '/autocad', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'Sun Tracker', icon: SunMedium, path: '/sun-tracker', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'Climate Routes', icon: Compass, path: '/climate-routes', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'Inhospitable G.', icon: Map, path: '/inhospitable-guide', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+      { title: 'Light Pollution', icon: Eye, path: '/light-pollution', color: 'text-fuchsia-500', bg: 'bg-fuchsia-500/10' },
+    ],
+    stats: [
+      { label: 'Planos Vigentes', value: '6', icon: Layers, trend: 'Sincronizados' },
+      { label: 'Escenas 3D Activas', value: '2', icon: Box, trend: 'Óptimo' }
+    ]
+  },
+  'administration': {
+    title: 'Administración',
+    icon: SettingsIcon,
+    color: 'from-zinc-500 to-zinc-700',
+    bgColor: 'bg-zinc-600',
+    textColor: 'text-zinc-400',
+    description: 'Gobierno de proyectos, seguridad de accesos, integraciones ERP, gestión de cambios (MOC), consistencia y excepciones.',
+    keywords: ['administración', 'proyecto', 'seguridad', 'erp', 'cambios', 'moc', 'excepciones', 'consistencia'],
+    getIndustryContext: (industry: string) => `En ${industry || 'su organización'}, controlar cambios operacionales, excepciones documentadas e integridad entre módulos asegura trazabilidad ante fiscalizaciones.`,
+    frequentRisks: ['Excepciones temporales sin cierre oportuno', 'Cambios operacionales sin confirmación de lectura', 'Inconsistencias entre dotación, EPP y permisos'],
+    criticalMaintenance: [
+      { equipment: 'Auditor de Consistencia Automático', status: 'Automático', date: 'Al día' },
+      { equipment: 'Conector de Integración ERP', status: 'Revisión', date: 'Próx. semana' }
+    ],
+    responsibilities: [
+      { task: 'Revisión de excepciones documentadas activas', responsible: 'Admin. de Contrato', deadline: 'Semanal' },
+      { task: 'Auditoría de consistencia inter-módulos', responsible: 'Gerente SST', deadline: 'Mensual' }
+    ],
+    items: [
+      { title: 'Proyectos', icon: Briefcase, path: '/projects', color: 'text-zinc-400', bg: 'bg-zinc-500/10' },
+      { title: 'Security Shield', icon: ShieldCheck, path: '/security-shield', color: 'text-zinc-400', bg: 'bg-zinc-500/10' },
+      { title: 'ERP Integration', icon: GitBranch, path: '/erp-integration', color: 'text-zinc-400', bg: 'bg-zinc-500/10' },
+      { title: 'Cambios Operac.', icon: Cog, path: '/operational-changes', color: 'text-zinc-400', bg: 'bg-zinc-500/10' },
+      { title: 'Auditoría Consist.', icon: FileCheck, path: '/consistency-audit', color: 'text-zinc-400', bg: 'bg-zinc-500/10' },
+      { title: 'Excepciones', icon: AlertTriangle, path: '/exceptions', color: 'text-zinc-400', bg: 'bg-zinc-500/10' },
+    ],
+    stats: [
+      { label: 'Excepciones Activas', value: '1', icon: AlertTriangle, trend: 'Con mitigación' },
+      { label: 'Consistencia Operacional', value: '96%', icon: CheckCircle2, trend: 'Óptimo' }
     ]
   }
 };

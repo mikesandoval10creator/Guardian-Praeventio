@@ -6,6 +6,10 @@
 // chain. Posts to the AUDITED `/api/zones/define` route (server enforces the
 // admin/prevencionista/supervisor write role + writes audit_logs).
 //
+// P100: Google removed `DrawingManager` in Maps JS API 3.65+ (`v=weekly`).
+// Vertices are now captured via native map click events (`onClick` →
+// `e.latLng.toJSON()`) and rendered with controlled `<Polygon>` + `<Marker>`.
+//
 // Founder directives: informational/preventive, never blocks physical access;
 // life-safety surface (free on every tier — no tier-gating here).
 
@@ -14,10 +18,10 @@ import { useTranslation } from 'react-i18next';
 import {
   GoogleMap,
   useJsApiLoader,
-  DrawingManager,
   Polygon,
+  Marker,
 } from '@react-google-maps/api';
-import { MapPin, ShieldAlert, Loader2, Save, Eraser } from 'lucide-react';
+import { MapPin, ShieldAlert, Loader2, Save, Eraser, Undo2 } from 'lucide-react';
 import { getMapLoaderConfig } from '../components/maps/mapConfig';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
@@ -78,7 +82,7 @@ export function RestrictedZonesEditor() {
 
   const [existingZones, setExistingZones] = useState<RestrictedZone[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [drawnPath, setDrawnPath] = useState<Array<{ lat: number; lng: number }> | null>(null);
+  const [drawnPath, setDrawnPath] = useState<Array<{ lat: number; lng: number }>>([]);
 
   const [name, setName] = useState('');
   const [kind, setKind] = useState<ZoneKind>('hot');
@@ -144,16 +148,24 @@ export function RestrictedZonesEditor() {
     [t],
   );
 
-  const handlePolygonComplete = useCallback((poly: google.maps.Polygon) => {
-    const path = poly.getPath();
-    const pts: Array<{ lat: number; lng: number }> = [];
-    for (let i = 0; i < path.getLength(); i++) {
-      const p = path.getAt(i);
-      pts.push({ lat: p.lat(), lng: p.lng() });
-    }
-    // Remove the temporary drawn overlay; we render a controlled <Polygon>.
-    poly.setMap(null);
-    setDrawnPath(pts);
+  // P100: append vertices via native GoogleMap click listener (replaces removed DrawingManager).
+  const handleMapClick = useCallback((e: google.maps.MapMouseEvent) => {
+    if (!e.latLng) return;
+    const pt =
+      typeof e.latLng.toJSON === 'function'
+        ? e.latLng.toJSON()
+        : { lat: e.latLng.lat(), lng: e.latLng.lng() };
+    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return;
+    setDrawnPath((prev) => [...prev, pt]);
+    setFeedback(null);
+  }, []);
+
+  const handleUndoVertex = useCallback(() => {
+    setDrawnPath((prev) => prev.slice(0, -1));
+  }, []);
+
+  const handleClearVertices = useCallback(() => {
+    setDrawnPath([]);
   }, []);
 
   const handleSave = useCallback(async () => {
@@ -163,7 +175,7 @@ export function RestrictedZonesEditor() {
       id: `rz_${randomId()}`,
       name,
       kind,
-      path: drawnPath ?? [],
+      path: drawnPath,
       requiredEpp: parseTokenList(eppRaw),
       requiredTrainings: parseTokenList(trainingsRaw),
       requiresPermit,
@@ -179,7 +191,7 @@ export function RestrictedZonesEditor() {
     try {
       await defineRestrictedZone({ projectId, zone: draft.zone }, draft.zone.id);
       setFeedback({ kind: 'ok', msg: t('zone_editor.saved', 'Zona guardada.') });
-      setDrawnPath(null);
+      setDrawnPath([]);
       setName('');
       setEppRaw('');
       setTrainingsRaw('');
@@ -244,7 +256,13 @@ export function RestrictedZonesEditor() {
                 <span className="text-xs">{t('zone_editor.loading_map', 'Cargando mapa…')}</span>
               </div>
             ) : (
-              <GoogleMap mapContainerStyle={containerStyle} center={mapCenter} zoom={15}>
+              <GoogleMap
+                mapContainerStyle={containerStyle}
+                center={mapCenter}
+                zoom={15}
+                onClick={handleMapClick}
+                options={{ draggableCursor: 'crosshair' }}
+              >
                 {/* Existing zones — read-only context. */}
                 {existingZones.map((z) => (
                   <Polygon
@@ -253,23 +271,21 @@ export function RestrictedZonesEditor() {
                     options={{ strokeColor: '#71717a', fillColor: '#71717a', fillOpacity: 0.12, strokeWeight: 1, clickable: false }}
                   />
                 ))}
-                {/* The zone being drawn. */}
-                {drawnPath && (
+                {/* Vertices placed by clicking the map. */}
+                {drawnPath.map((pt, idx) => (
+                  <Marker
+                    key={`vertex-${idx}-${pt.lat}-${pt.lng}`}
+                    position={pt}
+                    label={String(idx + 1)}
+                  />
+                ))}
+                {/* The zone polygon being drawn (rendered once >= 3 vertices exist). */}
+                {drawnPath.length >= 3 && (
                   <Polygon
                     paths={drawnPath}
                     options={{ strokeColor: '#f43f5e', fillColor: '#f43f5e', fillOpacity: 0.25, strokeWeight: 2, clickable: false }}
                   />
                 )}
-                <DrawingManager
-                  onPolygonComplete={handlePolygonComplete}
-                  options={{
-                    drawingControl: true,
-                    drawingControlOptions: {
-                      drawingModes: ['polygon' as google.maps.drawing.OverlayType],
-                    },
-                    polygonOptions: { fillColor: '#f43f5e', fillOpacity: 0.25, strokeWeight: 2 },
-                  }}
-                />
               </GoogleMap>
             )}
           </div>
@@ -278,9 +294,9 @@ export function RestrictedZonesEditor() {
           <div className="space-y-3 rounded-2xl border border-default-token bg-white p-4 dark:bg-zinc-900/60">
             <p className="flex items-center gap-1.5 text-[11px] text-muted-token">
               <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-              {drawnPath
+              {drawnPath.length > 0
                 ? t('zone_editor.drawn', '{{n}} puntos dibujados.', { n: drawnPath.length })
-                : t('zone_editor.draw_hint', 'Dibujá el perímetro en el mapa con la herramienta de polígono.')}
+                : 'Hacé clic en el mapa para marcar los vértices del perímetro (mínimo 3 puntos).'}
             </p>
 
             {feedback && (
@@ -390,7 +406,7 @@ export function RestrictedZonesEditor() {
               </label>
             </div>
 
-            <div className="flex gap-2 pt-1">
+            <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
                 onClick={handleSave}
@@ -403,8 +419,19 @@ export function RestrictedZonesEditor() {
               </button>
               <button
                 type="button"
-                onClick={() => setDrawnPath(null)}
-                disabled={!drawnPath}
+                onClick={handleUndoVertex}
+                disabled={drawnPath.length === 0}
+                data-testid="zoneEditor.undo"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-300 px-3 py-2 text-xs font-bold text-secondary-token hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-600"
+                title="Deshacer último punto"
+              >
+                <Undo2 className="w-4 h-4" aria-hidden="true" />
+                {'Deshacer último punto'}
+              </button>
+              <button
+                type="button"
+                onClick={handleClearVertices}
+                disabled={drawnPath.length === 0}
                 data-testid="zoneEditor.clear"
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-300 px-3 py-2 text-xs font-bold text-secondary-token hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-600"
               >

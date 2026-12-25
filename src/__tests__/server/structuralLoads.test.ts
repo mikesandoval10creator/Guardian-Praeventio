@@ -183,7 +183,10 @@ describe('GET /:projectId/structural-loads/build-probes', () => {
     expect(res.status).toBe(200);
     expect(res.body.probes).toHaveLength(1);
     const p = res.body.probes[0];
-    expect(p.id).toBe('structural-wind');
+    // Ticket 3cdaa66d-73fe-8135-b762-fa34c4e32d5e: el probe lleva la identidad
+    // del elemento. El prefijo 'structural-wind' conserva la clase de riesgo
+    // en AlertSchedulerMount.riskClassFor; el sufijo distingue cada viga.
+    expect(p.id).toBe('structural-wind:wall-1');
     expect(p.threshold).toBe(5000);
     // 110 km/h on 20 m² @ Cp 0.8 → forecast force crosses the 5 kN limit.
     expect(Math.max(...p.forecastValues)).toBeGreaterThan(p.threshold);

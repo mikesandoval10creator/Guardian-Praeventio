@@ -17,11 +17,35 @@ export interface MeshStartOptions {
   projectId: string;
 }
 
+export type MeshStartFailureReason =
+  | 'permission_denied'
+  | 'bluetooth_off'
+  | 'already_running'
+  | 'unsupported'
+  | 'unknown';
+
+export type MeshStartResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: MeshStartFailureReason;
+    };
+
+export type MeshDeliveryConfidence =
+  | 'confirmed'
+  | 'believed'
+  | 'queued'
+  | 'unknown';
+
 export interface MeshSendResult {
   /** Peer UIDs the native layer believes received the packet right now. */
   deliveredTo: string[];
   /** Peer UIDs that were known but unreachable in this attempt. */
   queued: string[];
+  /** Peer UIDs that explicitly ACKed the packet (only when confirmed). */
+  confirmedTo?: string[];
+  /** believed = deliveredTo without ACK; confirmed = real ACK; queued = queued only. */
+  deliveryConfidence?: MeshDeliveryConfidence;
 }
 
 export interface MeshPeerInfo {
@@ -43,7 +67,7 @@ export type MeshEventName =
 
 export interface MeshPlugin {
   /** Start advertising + scanning. Permissions are handled by the plugin. */
-  start(opts: MeshStartOptions): Promise<{ ok: true }>;
+  start(opts: MeshStartOptions): Promise<MeshStartResult>;
   stop(): Promise<{ ok: true }>;
   /** Send a packet to known peers (best-effort fan-out). */
   send(packet: MeshPacket): Promise<MeshSendResult>;

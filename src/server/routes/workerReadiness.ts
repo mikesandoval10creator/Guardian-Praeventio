@@ -1,41 +1,9 @@
 // Praeventio Guard — F.16 Score de Preparación del Trabajador.
 //
 // Endpoint dedicado para `/api/sprint-k/:projectId/worker-readiness/:workerUid`.
-// Migrado del monolito `sprintK.ts` (2026-05-18) — directiva Sprint K
-// reformulation (docs/SPRINT_K_REFORMULATED.md).
-//
-// Asistente NO BLOQUEANTE. Cruza múltiples colecciones:
-//   - Worker doc (projects/{pid}/workers/{workerUid})
-//   - Trainings vigentes desde 5 paths (training_assignments, trainings
-//     nested por workerUid/workerId, top-level training por uid +
-//     attendees array completed)
-//   - EPP entregado desde 4 paths (projects/{pid}/epp_assignments por
-//     workerId/workerUid + top-level por workerUid/assignedTo)
-//   - Task opcional (top-level tasks/{taskId}) y processDoc parent para
-//     extraer requiredTrainings/requiredEpp/taskCategory
-//   - Incidentes recientes del trabajador (5 shapes: workerUid,
-//     affectedWorkerUid, involvedWorkers, affectedWorkerUids, workers
-//     subdoc)
-//   - Completed tasks bucketed por process.type para experience count
-//
-// Llama `computeReadiness(profile, task)` del servicio inmutable y
-// devuelve el `ReadinessReport` exacto.
-//
-// Preserva todos los Codex P1+P2 fixes (rounds 1-2 PR #315):
-//   - EPP project-scoped (sin cross-project leak)
-//   - 5 incident shapes incluidos
-//   - Training status gate: assigned/pending/scheduled/in_progress no
-//     cuentan como completados (anti-falso-positivo)
-//   - EPP label union: category + type + kind + name + eppItemName + itemLabel
-//   - Medical aptitude: 4 sources (medicalAptitudeStatus, medicalStatus,
-//     medicalAptitude.lastEvaluation, medicalClearanceDate)
-//   - Signed docs union: signedDocuments + acknowledgements + odiSigned
-//     + digitalSignatureStatus
-//   - Task category resolución vía processDoc.type para organic tasks
-//   - Experience count: typed experienceByCategory + completed tasks
-//     bucketed por process.type (batched getAll en chunks de 10)
-//   - Requirements de 4 capas: task doc + processDoc + processType
-//     baseline + fuzzy resolve ONE-WAY (owned contiene req)
+// P80-01: when an explicit `taskId` is not found or belongs to another project,
+// record `task_not_found` / `task_foreign` in `degradedSources` so the UI
+// displays a partial-data warning instead of silently falling back to baseline.
 
 import { Router } from 'express';
 import { verifyAuth } from '../middleware/verifyAuth.js';
@@ -118,13 +86,7 @@ router.get(
         : null;
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
-    // PII audience gate (ticket 3cdaa66d-73fe-8153-b844-ea7f28e0f25c):
-    // medicalAptitudeStatus, fatigueLevel, incidents, trainings, EPP and signed
-    // docs belong to the worker. A worker may read their own; supervisors,
-    // admins and the project creator may read anyone in the project.
-    // Roles come from the verified Firebase token via verifyAuth — Admin SDK
-    // bypasses firestore.rules but the rule mirrors this gate on the client
-    // (read by self only).
+
     const isSelf = workerUid === callerUid;
     const callerRole = (req.user as { role?: string } | undefined)?.role;
     const isProjectCreator = await (async () => {
@@ -138,6 +100,7 @@ router.get(
         return false;
       }
     })();
+
     const callerHasPrivilegedRole =
       Boolean((req.user as { admin?: boolean } | undefined)?.admin) ||
       isAdminRole(callerRole) ||
@@ -397,17 +360,23 @@ router.get(
         [] as Array<Record<string, unknown>>,
       );
 
+      // P80-01: flag missing or cross-project taskId in degradedSources instead
+      // of silently falling back to a complete baseline report.
       const taskPromise = safeRead(
         'task',
         async () => {
           if (!taskIdParam) return null;
           const snap = await db.collection('tasks').doc(taskIdParam).get();
-          if (!snap.exists) return null;
+          if (!snap.exists) {
+            markDegraded('task_not_found');
+            return null;
+          }
           const data = snap.data() as Record<string, unknown>;
           if (
             typeof data.projectId === 'string' &&
             data.projectId !== projectId
           ) {
+            markDegraded('task_foreign');
             return null;
           }
           return { id: snap.id, ...data };

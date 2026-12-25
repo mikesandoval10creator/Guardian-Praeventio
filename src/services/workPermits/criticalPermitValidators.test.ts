@@ -4,6 +4,8 @@ import {
   validateExcavation,
   validateLoto,
   validateCriticalPermit,
+  mapEnergyTypeToSource,
+  type CriticalMetadata,
   type IzajeMetadata,
   type ExcavationMetadata,
   type LotoMetadata,
@@ -385,6 +387,197 @@ describe('validateLoto', () => {
         tryoutPerformed: 'yes',
       } as unknown as LotoMetadata),
     ).toThrow('Invalid LOTO metadata');
+  });
+
+  // ── Audit-2026-08-31: domain LotoApplication payload & EnergyType mapping ──
+
+  it('acepta el payload real de dominio LotoApplication sin lanzar y reconoce candado sobre gravity', () => {
+    const r = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['gravity', 'electric'],
+        lockPoints: [
+          {
+            pointId: 'p1',
+            description: 'Bloqueo compuerta',
+            energyType: 'gravity',
+            appliedByUid: 'w-1',
+            appliedAt: '2026-05-14T10:00:00Z',
+            zeroEnergyVerified: true,
+          },
+        ],
+      },
+    } as unknown as CriticalMetadata);
+
+    expect(r.kind).toBe('loto');
+    // gravitational sí tiene lock; electrical no tiene lock todavía.
+    expect(
+      r.issues.some(
+        (i) => i.code === 'SOURCE_NOT_LOCKED' && i.context?.source === 'gravitational',
+      ),
+    ).toBe(false);
+    expect(
+      r.issues.some(
+        (i) => i.code === 'SOURCE_NOT_LOCKED' && i.context?.source === 'electrical',
+      ),
+    ).toBe(true);
+  });
+
+  it('mapea gravity → gravitational como la misma fuente sin blockers cuando está bloqueada y verificada', () => {
+    expect(mapEnergyTypeToSource('gravity')).toBe('gravitational');
+    const r = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['gravity'],
+        lockPoints: [
+          {
+            pointId: 'p-grav',
+            description: 'Perno de seguridad',
+            energyType: 'gravity',
+            appliedByUid: 'w-1',
+            appliedAt: '2026-05-14T10:00:00Z',
+            zeroEnergyVerified: true,
+          },
+        ],
+      },
+    } as unknown as CriticalMetadata);
+
+    expect(r.hasBlockers).toBe(false);
+    expect(r.issues.some((i) => i.code === 'SOURCE_NOT_LOCKED')).toBe(false);
+  });
+
+  it('mapea electric → electrical como la misma fuente sin blockers cuando está bloqueada y verificada', () => {
+    expect(mapEnergyTypeToSource('electric')).toBe('electrical');
+    const r = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['electric'],
+        lockPoints: [
+          {
+            pointId: 'p-elec',
+            description: 'Seccionador principal',
+            energyType: 'electric',
+            appliedByUid: 'w-1',
+            appliedAt: '2026-05-14T10:00:00Z',
+            zeroEnergyVerified: true,
+          },
+        ],
+      },
+    } as unknown as CriticalMetadata);
+
+    expect(r.hasBlockers).toBe(false);
+    expect(r.issues.some((i) => i.code === 'SOURCE_NOT_LOCKED')).toBe(false);
+  });
+
+  it('valor desconocido (laser) no lanza y emite advisory ENERGY_SOURCE_UNMAPPED completando la validación', () => {
+    const r = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['laser', 'electric'],
+        lockPoints: [
+          {
+            pointId: 'p-elec',
+            description: 'Tablero',
+            energyType: 'electric',
+            appliedByUid: 'w-1',
+            appliedAt: '2026-05-14T10:00:00Z',
+            zeroEnergyVerified: true,
+          },
+        ],
+      },
+    } as unknown as CriticalMetadata);
+
+    expect(r.hasBlockers).toBe(false);
+    expect(r.hasAdvisories).toBe(true);
+    expect(
+      r.issues.some(
+        (i) =>
+          i.severity === 'advisory' &&
+          i.code === 'ENERGY_SOURCE_UNMAPPED' &&
+          i.context?.source === 'laser',
+      ),
+    ).toBe(true);
+  });
+
+  it('pressure y biological quedan explícitamente sin equivalente (advisory ENERGY_SOURCE_UNMAPPED, sin mapeo ciego)', () => {
+    expect(mapEnergyTypeToSource('pressure')).toBeNull();
+    expect(mapEnergyTypeToSource('biological')).toBeNull();
+
+    const r = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['pressure', 'biological'],
+        lockPoints: [
+          {
+            pointId: 'p-pres',
+            description: 'Válvula',
+            energyType: 'pressure',
+            appliedByUid: 'w-1',
+            appliedAt: '2026-05-14T10:00:00Z',
+            zeroEnergyVerified: true,
+          },
+        ],
+      },
+    } as unknown as CriticalMetadata);
+
+    const unmapped = r.issues.filter((i) => i.code === 'ENERGY_SOURCE_UNMAPPED');
+    expect(unmapped).toHaveLength(2);
+    expect(unmapped.every((i) => i.severity === 'advisory')).toBe(true);
+    expect(unmapped.map((i) => i.context?.source).sort()).toEqual([
+      'biological',
+      'pressure',
+    ]);
+  });
+
+  it('deriva tryoutPerformed honestamente desde lockPoints.zeroEnergyVerified (nunca inventa true)', () => {
+    const unverified = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['electric'],
+        lockPoints: [
+          {
+            pointId: 'p1',
+            description: 'Tablero',
+            energyType: 'electric',
+            appliedByUid: 'w-1',
+            appliedAt: '2026-05-14T10:00:00Z',
+            zeroEnergyVerified: false,
+          },
+        ],
+      },
+    } as unknown as CriticalMetadata);
+    expect(unverified.hasBlockers).toBe(true);
+    expect(unverified.issues.some((i) => i.code === 'TRYOUT_NOT_PERFORMED')).toBe(true);
+
+    const emptyLocks = validateCriticalPermit({
+      kind: 'loto',
+      data: {
+        energiesIdentified: ['electric'],
+        lockPoints: [],
+      },
+    } as unknown as CriticalMetadata);
+    expect(emptyLocks.hasBlockers).toBe(true);
+    expect(emptyLocks.issues.some((i) => i.code === 'TRYOUT_NOT_PERFORMED')).toBe(true);
+    expect(emptyLocks.issues.some((i) => i.code === 'NO_LOCKS_PLACED')).toBe(true);
+  });
+
+  it('conserva compatibilidad con la forma legacy (tryoutCompleted + sources[].type + locks[].workerUid)', () => {
+    const r = validateLoto({
+      identifiedSources: [{ type: 'electrical' }],
+      locks: [
+        {
+          workerUid: 'w-1',
+          type: 'personal',
+          lockId: 'L-legacy-1',
+          placedAtIso: '2026-05-14T10:00:00Z',
+        },
+      ],
+      tryoutCompleted: true,
+      tryoutByUid: 'w-1',
+    } as unknown as LotoMetadata);
+
+    expect(r.hasBlockers).toBe(false);
+    expect(r.issues).toHaveLength(0);
   });
 });
 

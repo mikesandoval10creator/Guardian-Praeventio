@@ -1239,14 +1239,69 @@ router.post(
             ? rawTenantId.trim()
             : projectId;
 
+        const collectionPath = `tenants/${tenantId}/projects/${projectId}/work_permits`;
         try {
           const r = await runWorkPermitAutoExpire({
             db,
-            collectionPath: `tenants/${tenantId}/projects/${projectId}/work_permits`,
+            collectionPath,
+            // Ticket 3cdaa66d-73fe-813d-acc0-c492f677ee16 (Audit-2026-08-31):
+            // el job marcaba status='expired' y nadie se enteraba. notifyExpired
+            // es opcional en las deps y este camino productivo no lo pasaba, asi
+            // que la rama entera quedaba muerta. Notificacion in-app durable
+            // (queda el doc, no depende de FCM), espejo de checkExpiredPpe.ts.
+            notifyExpired: async (docId, doc) => {
+              await db
+                .collection("projects")
+                .doc(projectId)
+                .collection("notifications")
+                .add({
+                  kind: "work_permit.expired",
+                  createdAt: new Date().toISOString(),
+                  read: false,
+                  title: "Permiso de trabajo vencido",
+                  body: `El permiso ${docId}${doc.kind ? ` (${doc.kind})` : ""} venció.`,
+                  permitId: docId,
+                  workerUid: doc?.workerUid ?? null,
+                });
+            },
           });
           workPermits.scanned += r.scanned;
           workPermits.expired += r.expired;
           workPermits.errors += r.errors;
+          // Trazabilidad legal: expirar un permiso de trabajo es un acto con
+          // consecuencia normativa y hasta ahora no dejaba fila de auditoria
+          // (solo expiredBy en el propio doc, sobrescribible). Actor de sistema
+          // porque el cron no tiene usuario; mismo patron que legal-reconcile.
+          if (r.expired > 0) {
+            try {
+              await auditServerEvent(
+                req,
+                "work_permits.auto_expired",
+                "workPermits",
+                {
+                  projectId,
+                  tenantId,
+                  collectionPath,
+                  scanned: r.scanned,
+                  expired: r.expired,
+                  errors: r.errors,
+                  source: "housekeeping-cron",
+                },
+                {
+                  projectId,
+                  actorOverride: {
+                    uid: "system:work-permit-auto-expire",
+                    email: null,
+                  },
+                },
+              );
+            } catch (auditErr) {
+              logger.warn?.("[maintenance] work-permit-auto-expire audit failed", {
+                projectId,
+                err: String(auditErr),
+              });
+            }
+          }
         } catch (err) {
           logger.error("[maintenance] work-permit-auto-expire failed", {
             projectId,

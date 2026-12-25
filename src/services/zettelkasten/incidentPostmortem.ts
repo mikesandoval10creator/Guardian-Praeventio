@@ -23,9 +23,10 @@
 //     `incident.type` (string libre) a un nodo del catálogo estático
 //     `ohsNormativaNodeRegistry`. Si ningún match → DS-594 genérico.
 //   • Edge: una sola arista `(postmortemNode) → (anchorNode)` con label
-//     'derives_from_norm'. Mantiene el grafo simple y idempotente.
+//     'derived_from' (tipo canónico en `edges.ts`). Mantiene el grafo simple e idempotente.
 
 import type { FamilyNodeSpec } from './families/climateNodeRegistry';
+import type { EdgeType } from './edges';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -72,7 +73,8 @@ export interface PostmortemEdge {
   id: string;
   fromNodeId: string;
   toNodeId: string;
-  label: 'derives_from_norm';
+  /** Typed against canonical `EdgeType` (`edges.ts`) so non-contract labels fail typecheck. */
+  label: EdgeType;
   tenantId: string;
 }
 
@@ -271,7 +273,7 @@ export async function writeIncidentPostmortemNode(
     id: edgeId,
     fromNodeId: nodeId,
     toNodeId: anchorNodeId,
-    label: 'derives_from_norm',
+    label: 'derived_from',
     tenantId: incident.tenantId,
   };
 

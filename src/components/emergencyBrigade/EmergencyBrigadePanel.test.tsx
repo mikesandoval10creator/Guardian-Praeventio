@@ -1,16 +1,36 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import enCommon from '../../i18n/locales/en/common.json';
+import esCommon from '../../i18n/locales/es/common.json';
+import ptBrCommon from '../../i18n/locales/pt-BR/common.json';
 import { EmergencyBrigadePanel } from './EmergencyBrigadePanel.js';
 import type {
   BrigadeMember,
   EmergencyResource,
 } from '../../services/emergencyBrigade/emergencyBrigadeService.js';
 
+// Resolve keys against the real `en/common.json` bundle and mirror i18next's
+// `returnObjects: false` error when a caller accidentally passes a namespace
+// object key (the exact defect P29-i18n that a fallback-only mock hid).
+function resolveEnKey(key: string, fallback?: string | Record<string, unknown>): string {
+  const value = key
+    .split('.')
+    .reduce<unknown>(
+      (acc, part) =>
+        acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined,
+      enCommon,
+    );
+  if (typeof value === 'string') return value;
+  if (value !== null && typeof value === 'object') {
+    return `key '${key} (en)' returned an object instead of string.`;
+  }
+  return typeof fallback === 'string' ? fallback : key;
+}
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (_k: string, fallback?: string | Record<string, unknown>) =>
-      typeof fallback === 'string' ? fallback : _k,
+    t: (k: string, fallback?: string | Record<string, unknown>) => resolveEnKey(k, fallback),
   }),
 }));
 
@@ -71,5 +91,31 @@ describe('<EmergencyBrigadePanel />', () => {
       />,
     );
     expect(screen.getByTestId('brigade-coverage-gaps')).toBeInTheDocument();
+  });
+
+  it('no renderiza el error de i18next por clave objeto en el header de recursos', () => {
+    render(
+      <EmergencyBrigadePanel
+        members={[]}
+        resources={[]}
+        requirements={[]}
+      />,
+    );
+    const resourcesSection = screen.getByTestId('brigade-resources');
+    expect(resourcesSection.textContent).not.toMatch(/returned an object/i);
+    expect(resourcesSection.textContent).toContain('Resources (0%)');
+  });
+
+  it('brigade.resources.title es un string en los 3 locales (es, en, pt-BR)', () => {
+    const locales = [
+      { code: 'es', bundle: esCommon },
+      { code: 'en', bundle: enCommon },
+      { code: 'pt-BR', bundle: ptBrCommon },
+    ];
+    for (const { bundle } of locales) {
+      expect(typeof bundle.brigade.resources).toBe('object');
+      expect(typeof bundle.brigade.resources.title).toBe('string');
+      expect(bundle.brigade.resources.title.length).toBeGreaterThan(0);
+    }
   });
 });

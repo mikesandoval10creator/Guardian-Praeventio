@@ -1,22 +1,10 @@
 // Praeventio Guard — Fase F.6 page wrapper.
 //
-// Modo Sin Señal para Inspecciones (offline-first daily ops). Distinto
-// del SOS de emergencia: aquí el inspector/supervisor ejecuta su
-// inspección de terreno COMPLETA sin conexión:
-//   - Captura observaciones (texto + foto) localmente.
-//   - El servicio puro (`offlineInspectionService`) es determinístico
-//     y no toca IndexedDB ni el FS — esta page es el adapter UI.
-//   - El sync hacia el endpoint `/api/sprint-k/:projectId/inspections`
-//     ocurre cuando la red vuelve. El servidor de-dup por id /
-//     observationId, así que los retries del offline queue son seguros.
-//
-// Filosofía Praeventio:
-//   - Detección Predictiva: hallazgos en terreno no se pierden por
-//     falta de señal.
-//   - Respuesta Adaptativa: el supervisor decide cuándo cierra la
-//     sesión y cuándo agrega más observaciones.
-//   - Consolidación: una vez sincronizada, la inspección queda como
-//     nodo auditable y feedea Acciones Correctivas / SIF / lecciones.
+// Modo Sin Señal para Inspecciones (offline-first daily ops).
+// P42-01: renders real checklist items from `LAUNCH_INSPECTION_TEMPLATES`
+// (`offlineInspectionService.ts`), captures per-item responses via the
+// offline-first observation pipeline (`itemId`), and validates required items
+// via `validateSession` before allowing completion.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -45,16 +33,27 @@ import {
   type InspectionObservationRecord,
   type InspectionStatusAPI,
 } from '../hooks/useOfflineInspections';
+import {
+  LAUNCH_INSPECTION_TEMPLATES,
+  getInspectionTemplate,
+  validateSession,
+  type InspectionSession,
+} from '../services/inspections/offlineInspectionService';
 import { randomId } from '../utils/randomId';
 import { logger } from '../utils/logger';
 import { auth } from '../services/firebase';
 import {
+  MAX_OBSERVATION_ATTEMPTS,
   acquireFlushLock,
   clearOutboxForOtherUsers,
+  enqueueCompletion,
   enqueueInspectionStart,
   enqueueObservation,
+  listPendingCompletions,
   listPendingInspections,
   listPendingObservations,
+  markCompletionFailed,
+  markCompletionSynced,
   markInspectionFailed,
   markInspectionSynced,
   markObservationFailed,
@@ -62,38 +61,29 @@ import {
   markObservationSynced,
   rekeyObservation,
   releaseFlushLock,
+  retryCompletion,
+  retryObservation,
+  type PendingCompletion,
   type PendingInspection,
   type PendingObservation,
 } from '../services/inspections/inspectionOutbox';
 import { uploadInspectionPhoto } from '../services/inspections/inspectionPhotoUpload';
-import { humanErrorMessage } from '../lib/humanError';
+import { errorCodeOf, humanErrorMessage } from '../lib/humanError';
 
+const ALREADY_COMPLETED_NOTICE =
+  'La inspección ya fue cerrada en el servidor; esta observación no se envió. Revisar con el supervisor.';
 
-// ────────────────────────────────────────────────────────────────────────
-// Hard-coded checklist templates (Sprint F.6 launch set).
-//
-// We keep these inline rather than fetching from Firestore because the
-// templates are stable across tenants (ISO 45001 + DS 594 inspections
-// don't vary per faena) and inlining means the page renders the picker
-// even when the device is offline at first paint — which is the whole
-// point of the offline-first surface. A future sprint can add a
-// tenant-level override layer if a faena needs custom items.
-// ────────────────────────────────────────────────────────────────────────
-
-interface ChecklistTemplate {
-  id: string;
-  title: string;
-  itemCount: number;
+function isDeadLetterRow(row: {
+  status: string;
+  deadLetterAt?: number;
+  attempts: number;
+}): boolean {
+  return (
+    row.status === 'dead' ||
+    row.deadLetterAt !== undefined ||
+    row.attempts >= MAX_OBSERVATION_ATTEMPTS
+  );
 }
-
-const LAUNCH_TEMPLATES: ChecklistTemplate[] = [
-  { id: 'tpl_altura_v1', title: 'Inspección Trabajo en Altura', itemCount: 8 },
-  { id: 'tpl_loto_v1', title: 'Inspección LOTO / Bloqueo', itemCount: 6 },
-  { id: 'tpl_caliente_v1', title: 'Trabajo en Caliente', itemCount: 7 },
-  { id: 'tpl_confinado_v1', title: 'Espacios Confinados', itemCount: 9 },
-  { id: 'tpl_epp_v1', title: 'EPP — Recorrido General', itemCount: 5 },
-  { id: 'tpl_orden_aseo_v1', title: 'Orden y Aseo (5S)', itemCount: 6 },
-];
 
 // ────────────────────────────────────────────────────────────────────────
 // Static visual helpers
@@ -124,10 +114,8 @@ const FILTER_OPTIONS: { value: InspectionStatusAPI | 'all'; label: string }[] = 
 ];
 
 function templateLabel(templateId: string): string {
-  const known = LAUNCH_TEMPLATES.find((t) => t.id === templateId);
+  const known = getInspectionTemplate(templateId);
   if (known) return known.title;
-  // Unknown template (created by a tenant override or legacy data) —
-  // show the raw id so it's still identifiable in the list.
   return templateId;
 }
 
@@ -161,63 +149,46 @@ export function OfflineInspection() {
   );
   const [showNewModal, setShowNewModal] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
-    LAUNCH_TEMPLATES[0].id,
+    LAUNCH_INSPECTION_TEMPLATES[0].id,
   );
   const [detailId, setDetailId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  // Codex PR #322 P2 #1: optimistic update — we keep a tiny in-memory
-  // list of inspections we started locally that the server hasn't
-  // confirmed yet (or that fall outside the current filter selection).
-  // They merge with `resp.data.inspections` so the inspector sees their
-  // freshly started session immediately, regardless of which toolbar
-  // filter is selected.
   const [optimistic, setOptimistic] = useState<InspectionRecord[]>([]);
 
-  // Codex PR #322 P1 #3: pending outbox rows (inspections + observations
-  // that haven't synced yet) so the UI can render a "Pendiente
-  // sincronizar" badge AND so the completion button can be gated
-  // against unsynced observations (P2 #4).
   const [pendingInspections, setPendingInspections] = useState<
     PendingInspection[]
   >([]);
   const [pendingObservations, setPendingObservations] = useState<
     PendingObservation[]
   >([]);
+  const [pendingCompletions, setPendingCompletions] = useState<
+    PendingCompletion[]
+  >([]);
 
-  // Single hook call — we use a single status param (or 'all') instead
-  // of fanning out like CorrectiveActions, because inspections have
-  // only two states and the most common view is "En curso" alone.
   const resp = useInspections(projectId, { status: statusFilter });
 
-  // Codex round 2: scope outbox reads to the current signed-in uid so a
-  // queue inherited from a different account on a shared device (kiosks,
-  // shared tablets) is invisible until that user signs back in.
   const callerUid = auth.currentUser?.uid;
   const refreshOutbox = useCallback(async () => {
     try {
-      const [insps, obs] = await Promise.all([
+      const [insps, obs, comps] = await Promise.all([
         listPendingInspections(callerUid),
         listPendingObservations(undefined, callerUid),
+        listPendingCompletions(callerUid),
       ]);
       setPendingInspections(insps);
       setPendingObservations(obs);
+      setPendingCompletions(comps);
     } catch (err) {
       logger.warn('offlineInspection.outbox.read_failed', err);
     }
   }, [callerUid]);
 
-  // Initial outbox load + refresh whenever the server list refreshes
-  // (so a newly-synced row stops showing the pending badge).
   useEffect(() => {
     void refreshOutbox();
   }, [refreshOutbox, resp.data]);
 
-  // Codex round 2: when a new user signs in on a shared device, purge
-  // any rows still tagged with a different ownerUid. We only run this
-  // once per uid change (guarded by the effect dependency) so the
-  // current user's freshly enqueued items are never touched.
   useEffect(() => {
     if (!callerUid) return;
     void clearOutboxForOtherUsers(callerUid).then((removed) => {
@@ -231,35 +202,21 @@ export function OfflineInspection() {
     });
   }, [callerUid, refreshOutbox]);
 
-  // Codex PR #322 P1 #3 (flush trigger): on every transition into
-  // online (or on mount when already online) we attempt to flush
-  // pending starts + observations. The server endpoints are idempotent
-  // by id / observationId, so safe to retry. We never block the UI on
-  // the flush — failures stay in the outbox for the next attempt.
-  //
-  // Codex round 2 hardening: the in-flight guard is now the
-  // module-scoped `acquireFlushLock()` (was a component-scoped
-  // useRef). StrictMode double mount, HMR remount, route remount, or a
-  // second tab on the same device can no longer race two flushes in
-  // parallel — the second caller bails. We also serialize POSTs (no
-  // Promise.all) because the server transaction on observations
-  // serializes server-side anyway; firing 20 POSTs in parallel just
-  // creates 20 retries on Firestore contention without any latency win
-  // on a flaky 4G uplink. Finally, observations whose parent inspection
-  // is still in the `pending` queue are SKIPPED in this pass — posting
-  // them now would 404 because the parent doc doesn't exist yet. They
-  // get retried on the next pass after the parent syncs.
+  // P42-02 flush order:
+  //   1. pendingInspections (starts) → parent doc must exist on server first.
+  //   2. pendingObservations (observations) → must land BEFORE completion so
+  //      the server does not reject them with 409 inspection_already_completed.
+  //   3. pendingCompletions (completions) → only for inspections whose start
+  //      is synced and that have no remaining unsynced observations.
   const flushOutbox = useCallback(async () => {
     if (!isOnline) return;
-    if (!acquireFlushLock()) return; // another flush is already running.
+    if (!acquireFlushLock()) return;
     try {
-      const [insps, obs] = await Promise.all([
+      const [insps, obs, comps] = await Promise.all([
         listPendingInspections(callerUid),
         listPendingObservations(undefined, callerUid),
+        listPendingCompletions(callerUid),
       ]);
-      // Track which inspection ids successfully synced in THIS pass —
-      // observations attached to a still-pending parent will be skipped
-      // and retried after the next reconnect.
       const syncedInspectionIds = new Set<string>();
       for (const insp of insps) {
         try {
@@ -278,16 +235,23 @@ export function OfflineInspection() {
         }
       }
       const pendingInspectionIdSet = new Set(insps.map((i) => i.id));
+      const unsyncedObsByInspection = new Set<string>();
+      const nowMs = Date.now();
       for (const ob of obs) {
         if (ob.syncedAt) continue;
-        // Skip observations whose parent inspection is still pending
-        // AND failed to sync in this same pass — posting them now
-        // would 404 (inspection_not_found). They stay in pending state
-        // for the next reconnect cycle.
+        if (isDeadLetterRow(ob)) {
+          unsyncedObsByInspection.add(ob.inspectionId);
+          continue;
+        }
+        if (typeof ob.nextAttemptAt === 'number' && ob.nextAttemptAt > nowMs) {
+          unsyncedObsByInspection.add(ob.inspectionId);
+          continue;
+        }
         if (
           pendingInspectionIdSet.has(ob.inspectionId) &&
           !syncedInspectionIds.has(ob.inspectionId)
         ) {
+          unsyncedObsByInspection.add(ob.inspectionId);
           logger.info(
             'offlineInspection.outbox.observation.deferred_parent_pending',
             { inspectionId: ob.inspectionId, observationId: ob.observationId },
@@ -295,8 +259,6 @@ export function OfflineInspection() {
           continue;
         }
         try {
-          // P42-03: upload captured photo bytes BEFORE posting the observation.
-          // If the photo was already uploaded (photoUploadedPath), do not re-upload.
           let photoPath = ob.photoUploadedPath ?? ob.photoStoragePath;
           if (ob.photoBlob && !ob.photoUploadedPath) {
             const uploaded = await uploadInspectionPhoto({
@@ -312,6 +274,9 @@ export function OfflineInspection() {
           await addObservationAPI(ob.projectId, ob.inspectionId, {
             observationId: ob.observationId,
             ...(ob.itemId !== undefined ? { itemId: ob.itemId } : {}),
+            ...(ob.checklistAnswer !== undefined
+              ? { checklistAnswer: ob.checklistAnswer }
+              : {}),
             ...(ob.notes !== undefined ? { notes: ob.notes } : {}),
             ...(photoPath !== undefined
               ? { photoStoragePath: photoPath }
@@ -323,12 +288,17 @@ export function OfflineInspection() {
           });
           await markObservationSynced(ob.observationId);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          // Codex PR #322 P2 #2: 409 observation_id_conflict means the
-          // server already has a DIFFERENT observation under this id.
-          // Re-key with a fresh UUID so the next flush succeeds.
-          if (/observation_id_conflict/i.test(msg)) {
+          unsyncedObsByInspection.add(ob.inspectionId);
+          const code = errorCodeOf(err);
+          const msg = humanErrorMessage(err);
+          if (code === 'observation_id_conflict') {
             await rekeyObservation(ob.observationId, randomId());
+          } else if (code === 'inspection_already_completed') {
+            await markObservationFailed(
+              ob.observationId,
+              'inspection_already_completed',
+              { deadLetter: true },
+            );
           } else {
             await markObservationFailed(ob.observationId, msg);
           }
@@ -338,6 +308,59 @@ export function OfflineInspection() {
           );
         }
       }
+
+      // 3. Flush queued completions only when parent start & observations are synced.
+      for (const comp of comps) {
+        if (comp.syncedAt) continue;
+        if (isDeadLetterRow(comp)) continue;
+        if (typeof comp.nextAttemptAt === 'number' && comp.nextAttemptAt > nowMs) {
+          continue;
+        }
+        if (
+          pendingInspectionIdSet.has(comp.inspectionId) &&
+          !syncedInspectionIds.has(comp.inspectionId)
+        ) {
+          logger.info(
+            'offlineInspection.outbox.completion.deferred_parent_pending',
+            { inspectionId: comp.inspectionId },
+          );
+          continue;
+        }
+        if (unsyncedObsByInspection.has(comp.inspectionId)) {
+          logger.info(
+            'offlineInspection.outbox.completion.deferred_observations_pending',
+            { inspectionId: comp.inspectionId },
+          );
+          continue;
+        }
+        try {
+          await completeInspectionAPI(
+            comp.projectId,
+            comp.inspectionId,
+            comp.completedAt,
+          );
+          await markCompletionSynced(comp.id);
+        } catch (err) {
+          const code = errorCodeOf(err);
+          if (code === 'inspection_already_completed') {
+            await markCompletionSynced(comp.id);
+          } else if (code === 'incomplete_checklist') {
+            // P42-01: server rejected incomplete checklist — dead-letter so it
+            // stays visible & retryable once required items are answered.
+            await markCompletionFailed(comp.id, 'incomplete_checklist', {
+              deadLetter: true,
+            });
+          } else {
+            const msg = humanErrorMessage(err);
+            await markCompletionFailed(comp.id, msg);
+          }
+          logger.warn(
+            'offlineInspection.outbox.completion.flush_failed',
+            err,
+          );
+        }
+      }
+
       await refreshOutbox();
       resp.refetch?.();
     } finally {
@@ -351,11 +374,6 @@ export function OfflineInspection() {
 
   const inspections: InspectionRecord[] = useMemo(() => {
     const server = resp.data?.inspections ?? [];
-    // Codex PR #322 P2 #1: merge optimistic local-only inspections
-    // (de-duplicate by id so a server confirmation replaces the
-    // optimistic row instead of doubling it). Local optimistic rows
-    // are shown REGARDLESS of statusFilter so the inspector always
-    // sees "the session I just started" even from the Completadas tab.
     const seen = new Set(server.map((i) => i.id));
     const merged: InspectionRecord[] = [...server];
     for (const opt of optimistic) {
@@ -374,17 +392,17 @@ export function OfflineInspection() {
     [pendingInspections],
   );
 
+  const pendingCompletionIds = useMemo(
+    () => new Set(pendingCompletions.map((c) => c.inspectionId)),
+    [pendingCompletions],
+  );
+
   const handleStartInspection = async () => {
     if (!projectId) return;
     setCreating(true);
     setCreateError(null);
     try {
       const sessionId = randomId();
-      // Codex PR #322 P2 #3: use the actual signed-in caller as the
-      // responsibleUid (was hard-coded to 'self', which broke any
-      // downstream assignment / filtering logic). If no user is
-      // signed in we surface a clear error rather than silently
-      // persisting a bogus uid.
       const callerUid = auth.currentUser?.uid;
       if (!callerUid) {
         throw new Error(
@@ -402,14 +420,6 @@ export function OfflineInspection() {
         startedAt,
       } as const;
 
-      // Codex PR #322 P1 #3: enqueue in the outbox FIRST so the local
-      // session exists immediately even if the network call below
-      // fails. The server endpoint is idempotent by id, so retrying
-      // later with the same payload is safe.
-      //
-      // Codex round 2: tag the row with `ownerUid` so a different user
-      // on a shared device cannot accidentally flush this session under
-      // their bearer token.
       await enqueueInspectionStart({
         id: sessionId,
         projectId,
@@ -419,9 +429,6 @@ export function OfflineInspection() {
         startedAt,
       });
 
-      // Codex PR #322 P2 #1: optimistic local session, visible even
-      // when the toolbar filter excludes in_progress. The server
-      // confirmation will simply replace this row on next refetch.
       const optimisticRecord: InspectionRecord = {
         id: sessionId,
         templateId: selectedTemplateId,
@@ -441,8 +448,6 @@ export function OfflineInspection() {
         networkOk = true;
         await markInspectionSynced(sessionId);
       } catch (netErr) {
-        // Offline (or server error) — keep the outbox row in pending
-        // state. The auto-flush on next `online` event will retry.
         const msg = netErr instanceof Error ? netErr.message : String(netErr);
         await markInspectionFailed(sessionId, msg);
         logger.warn('offlineInspection.start.queued_locally', { msg });
@@ -450,10 +455,6 @@ export function OfflineInspection() {
 
       await refreshOutbox();
       setShowNewModal(false);
-      // Switch to a filter that contains the new session so the
-      // detail modal opens against a row that's actually visible in
-      // the underlying list (otherwise toggling between completedas/
-      // todas would hide it).
       if (statusFilter === 'completed') {
         setStatusFilter('in_progress');
       }
@@ -503,10 +504,6 @@ export function OfflineInspection() {
       className="flex-1 w-full p-4 sm:p-6 max-w-5xl mx-auto space-y-4"
       data-testid="offline-inspection-page"
     >
-      {/* Header with the OFFLINE chip — this is the value prop of F.6.
-          The chip is rendered ALWAYS (not just when offline) so the
-          inspector immediately sees the badge as a contract: "you can
-          work here without signal." */}
       <header className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center border border-blue-500/20">
           <ClipboardCheck className="w-5 h-5" aria-hidden="true" />
@@ -546,7 +543,6 @@ export function OfflineInspection() {
         </span>
       </header>
 
-      {/* Filter toolbar + Nueva inspección CTA */}
       <div
         className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface p-3"
         data-testid="offline-inspection-toolbar"
@@ -587,7 +583,6 @@ export function OfflineInspection() {
         </button>
       </div>
 
-      {/* Loading / error / list */}
       {resp.loading && (
         <div
           className="rounded-2xl border border-default-token bg-surface p-6 text-center text-sm text-secondary-token"
@@ -640,7 +635,8 @@ export function OfflineInspection() {
           {inspections.map((insp) => {
             const meta = STATUS_META[insp.status];
             const Icon = meta.icon;
-            const isPendingSync = pendingInspectionIds.has(insp.id);
+            const isPendingSync =
+              pendingInspectionIds.has(insp.id) || pendingCompletionIds.has(insp.id);
             return (
               <li
                 key={insp.id}
@@ -702,7 +698,6 @@ export function OfflineInspection() {
         </ul>
       )}
 
-      {/* Modal: Nueva inspección — template picker */}
       {showNewModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -741,9 +736,9 @@ export function OfflineInspection() {
                 className="w-full rounded-lg border border-default-token bg-surface-alt px-3 py-2 text-sm text-primary-token"
                 data-testid="offline-inspection-new-template-select"
               >
-                {LAUNCH_TEMPLATES.map((tpl) => (
+                {LAUNCH_INSPECTION_TEMPLATES.map((tpl) => (
                   <option key={tpl.id} value={tpl.id}>
-                    {tpl.title} ({tpl.itemCount} ítems)
+                    {tpl.title} ({tpl.items.length} ítems)
                   </option>
                 ))}
               </select>
@@ -780,24 +775,24 @@ export function OfflineInspection() {
         </div>
       )}
 
-      {/* Modal: detalle de inspección — lista de observaciones + form */}
       {detail && projectId && (
         <InspectionDetailModal
           inspection={detail}
           projectId={projectId}
           callerUid={callerUid}
+          isStartPending={pendingInspectionIds.has(detail.id)}
           pendingObservations={pendingObservations.filter(
             (o) => o.inspectionId === detail.id,
           )}
+          pendingCompletion={
+            pendingCompletions.find((c) => c.inspectionId === detail.id) ?? null
+          }
           isOnline={isOnline}
           onClose={() => setDetailId(null)}
           onRefetch={() => resp.refetch?.()}
           onOutboxChange={refreshOutbox}
+          onRetryFlush={() => void flushOutbox()}
           onObservationAdded={(observation) => {
-            // Codex PR #322 P2 #1 (detail flavor): optimistically push
-            // the newly captured observation into the same in-memory
-            // record we render, so the count + list update instantly
-            // without waiting for the server refetch round-trip.
             setOptimistic((prev) => {
               const existing = prev.find((p) => p.id === detail.id);
               if (existing) {
@@ -826,36 +821,36 @@ export function OfflineInspection() {
 interface InspectionDetailModalProps {
   inspection: InspectionRecord;
   projectId: string;
-  /**
-   * Codex round 2: the currently signed-in uid, used to tag enqueued
-   * observations with `ownerUid` so a multi-user device can't flush
-   * the wrong user's queue. Undefined when no user is signed in (the
-   * page hides the detail in that case, but the prop is optional for
-   * test stubs that don't initialise auth).
-   */
   callerUid: string | undefined;
-  /**
-   * Pending (un-synced) observations for THIS inspection, sourced from
-   * the local outbox. Used to gate the Completar button (P2 #4) and to
-   * surface a "Sincronizando N observaciones..." hint.
-   */
+  isStartPending?: boolean;
   pendingObservations: PendingObservation[];
+  pendingCompletion?: PendingCompletion | null;
   isOnline: boolean;
   onClose: () => void;
   onRefetch: () => void;
   onOutboxChange: () => void | Promise<void>;
+  onRetryFlush: () => void;
   onObservationAdded: (observation: InspectionObservationRecord) => void;
 }
+
+const CHECKLIST_ANSWERS: Array<{ value: 'yes' | 'no' | 'na'; label: string }> = [
+  { value: 'yes', label: 'Sí' },
+  { value: 'no', label: 'No' },
+  { value: 'na', label: 'N/A' },
+];
 
 function InspectionDetailModal({
   inspection,
   projectId,
   callerUid,
+  isStartPending = false,
   pendingObservations,
+  pendingCompletion = null,
   isOnline,
   onClose,
   onRefetch,
   onOutboxChange,
+  onRetryFlush,
   onObservationAdded,
 }: InspectionDetailModalProps) {
   const { t } = useTranslation();
@@ -867,18 +862,179 @@ function InspectionDetailModal({
   >('idle');
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [completing, setCompleting] = useState(false);
+  const [completionQueued, setCompletionQueued] = useState(false);
+  const [incompleteNotice, setIncompleteNotice] = useState<string | null>(null);
   const [obsError, setObsError] = useState<string | null>(null);
+  const [localAnswered, setLocalAnswered] = useState<Record<string, 'yes' | 'no' | 'na'>>({});
 
   const isCompleted = inspection.status === 'completed';
-  // Codex PR #322 P2 #4: completion is gated against (a) the in-flight
-  // observation save (so a click that races the save doesn't lose the
-  // note), AND (b) any un-synced rows in the outbox (otherwise the
-  // server marks the inspection completed before the queue flushes,
-  // and subsequent observation POSTs are rejected with
-  // inspection_already_completed → silent data loss).
   const pendingCount = pendingObservations.length;
-  const completionBlocked = saving || pendingCount > 0;
+  const deadLetterObservations = pendingObservations.filter(isDeadLetterRow);
+  const allPendingAreDeadLetter =
+    pendingCount > 0 && deadLetterObservations.length === pendingCount;
+  const completionBlocked =
+    saving || savingItemId !== null || pendingCount > 0 || isStartPending;
+  const showCompletionQueued = completionQueued || pendingCompletion !== null;
+  const completionIsDeadLetter =
+    pendingCompletion !== null && isDeadLetterRow(pendingCompletion);
+
+  // P42-01: resolve canonical template & validate required items via validateSession.
+  const template = useMemo(
+    () => getInspectionTemplate(inspection.templateId),
+    [inspection.templateId],
+  );
+
+  const answeredItemIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const o of inspection.observations) {
+      if (typeof o.itemId === 'string' && o.itemId.length > 0) ids.add(o.itemId);
+    }
+    for (const o of pendingObservations) {
+      if (typeof o.itemId === 'string' && o.itemId.length > 0) ids.add(o.itemId);
+    }
+    for (const id of Object.keys(localAnswered)) {
+      ids.add(id);
+    }
+    return ids;
+  }, [inspection.observations, pendingObservations, localAnswered]);
+
+  // P42-01: answers already persisted (server rows + pending outbox rows) so a
+  // reopened inspection shows the real yes/no/na instead of an unselected row.
+  const persistedAnswerByItem = useMemo(() => {
+    const map: Record<string, 'yes' | 'no' | 'na'> = {};
+    for (const o of inspection.observations) {
+      if (
+        typeof o.itemId === 'string' &&
+        o.itemId.length > 0 &&
+        (o.checklistAnswer === 'yes' ||
+          o.checklistAnswer === 'no' ||
+          o.checklistAnswer === 'na')
+      ) {
+        map[o.itemId] = o.checklistAnswer;
+      }
+    }
+    for (const o of pendingObservations) {
+      if (
+        typeof o.itemId === 'string' &&
+        o.itemId.length > 0 &&
+        o.itemId !== undefined &&
+        (o as { checklistAnswer?: unknown }).checklistAnswer !== undefined &&
+        ['yes', 'no', 'na'].includes(
+          (o as { checklistAnswer?: string }).checklistAnswer as string,
+        )
+      ) {
+        map[o.itemId] = (o as { checklistAnswer: 'yes' | 'no' | 'na' })
+          .checklistAnswer;
+      }
+    }
+    return map;
+  }, [inspection.observations, pendingObservations]);
+
+  const answerFor = (itemId: string): 'yes' | 'no' | 'na' | undefined =>
+    localAnswered[itemId] ?? persistedAnswerByItem[itemId];
+
+  const checklistValidation = useMemo(() => {
+    if (!template) return { valid: true, missingRequired: [] as string[] };
+    const session: InspectionSession = {
+      id: inspection.id,
+      templateId: inspection.templateId,
+      projectId,
+      workerUid: inspection.responsibleUid,
+      startedAt: Date.parse(inspection.startedAt) || 0,
+      syncStatus: 'draft',
+      observations: Array.from(answeredItemIds).map((itemId) => ({
+        itemId,
+        response: {
+          kind: 'yes_no' as const,
+          value: localAnswered[itemId] ?? persistedAnswerByItem[itemId] ?? 'yes',
+        },
+      })),
+    };
+    return validateSession(session, template);
+  }, [
+    template,
+    inspection.id,
+    inspection.templateId,
+    inspection.responsibleUid,
+    inspection.startedAt,
+    projectId,
+    answeredItemIds,
+    localAnswered,
+    persistedAnswerByItem,
+  ]);
+
+  const handleAnswerChecklistItem = async (
+    itemId: string,
+    itemLabel: string,
+    answer: 'yes' | 'no' | 'na',
+  ) => {
+    if (isCompleted || savingItemId !== null) return;
+    setSavingItemId(itemId);
+    setObsError(null);
+    setIncompleteNotice(null);
+    const answerLabel =
+      CHECKLIST_ANSWERS.find((a) => a.value === answer)?.label ?? answer;
+    const observationId = randomId();
+    const recordedAt = new Date().toISOString();
+    const itemNotes = `${itemLabel}: ${answerLabel}`;
+    try {
+      await enqueueObservation({
+        observationId,
+        inspectionId: inspection.id,
+        projectId,
+        itemId,
+        checklistAnswer: answer,
+        ...(callerUid !== undefined ? { ownerUid: callerUid } : {}),
+        notes: itemNotes,
+        recordedAt,
+      });
+      setLocalAnswered((prev) => ({ ...prev, [itemId]: answer }));
+      await onOutboxChange();
+
+      const saved = await addObservationAPI(projectId, inspection.id, {
+        observationId,
+        itemId,
+        checklistAnswer: answer,
+        notes: itemNotes,
+        recordedAt,
+      });
+      await markObservationSynced(observationId);
+      await onOutboxChange();
+      onObservationAdded(saved);
+      onRefetch();
+    } catch (err) {
+      const code = errorCodeOf(err);
+      if (code === 'inspection_already_completed') {
+        await markObservationFailed(
+          observationId,
+          'inspection_already_completed',
+          { deadLetter: true },
+        );
+        setObsError(ALREADY_COMPLETED_NOTICE);
+      } else {
+        const msg = humanErrorMessage(err);
+        await markObservationFailed(observationId, msg);
+      }
+      await onOutboxChange();
+      logger.warn('offlineInspection.checklistItem.queued_or_failed', err);
+    } finally {
+      setSavingItemId(null);
+    }
+  };
+
+  const handleRetryDeadLetter = async (observationId: string) => {
+    await retryObservation(observationId);
+    await onOutboxChange();
+    onRetryFlush();
+  };
+
+  const handleRetryCompletion = async () => {
+    await retryCompletion(inspection.id);
+    await onOutboxChange();
+    onRetryFlush();
+  };
 
   const handleAddObservation = async () => {
     const trimmedNotes = notes.trim();
@@ -897,9 +1053,6 @@ function InspectionDetailModal({
     let observationId = randomId();
     const recordedAt = new Date().toISOString();
     try {
-      // P42-03 + Codex PR #322 P1 #3: persist the observation AND raw photo
-      // Blob in IndexedDB first so offline capture never loses image bytes.
-      // Never send the raw client file name as `photoStoragePath`.
       await enqueueObservation({
         observationId,
         inspectionId: inspection.id,
@@ -917,9 +1070,6 @@ function InspectionDetailModal({
       });
       await onOutboxChange();
 
-      // P42-03: upload photo bytes to Storage BEFORE posting the observation.
-      // If upload fails (e.g., offline), keep the row pending with its Blob so
-      // flushOutbox retries automatically when connectivity returns.
       let uploadedPhotoPath: string | undefined;
       let uploadedPhotoMeta:
         | { path: string; size: number; contentType: string }
@@ -958,10 +1108,6 @@ function InspectionDetailModal({
         recordedAt,
       };
 
-      // Codex PR #322 P2 #2: 409 observation_id_conflict on the
-      // server (id collides with a DIFFERENT observation) is retried
-      // with a fresh UUID. We bound the loop to 3 attempts so a
-      // pathological server never spins us forever.
       let attempt = 0;
       let lastError: unknown = null;
       let success: InspectionObservationRecord | null = null;
@@ -974,8 +1120,7 @@ function InspectionDetailModal({
           success = result;
         } catch (err) {
           lastError = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          if (/observation_id_conflict/i.test(msg)) {
+          if (errorCodeOf(err) === 'observation_id_conflict') {
             const fresh = randomId();
             await rekeyObservation(observationId, fresh);
             observationId = fresh;
@@ -1003,30 +1148,86 @@ function InspectionDetailModal({
       setPhotoBlob(null);
       onRefetch();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await markObservationFailed(observationId, msg);
-      await onOutboxChange();
-      setObsError(msg);
+      const code = errorCodeOf(err);
+      if (code === 'inspection_already_completed') {
+        await markObservationFailed(
+          observationId,
+          'inspection_already_completed',
+          { deadLetter: true },
+        );
+        await onOutboxChange();
+        setObsError(ALREADY_COMPLETED_NOTICE);
+      } else {
+        const msg = humanErrorMessage(err);
+        await markObservationFailed(observationId, msg);
+        await onOutboxChange();
+        setObsError(msg);
+      }
       logger.error('offlineInspection.observation.failed', err);
     } finally {
       setSaving(false);
     }
   };
 
+  // P42-01 + P42-02: validate required checklist items BEFORE enqueueing or
+  // calling completeInspectionAPI. Never close modal on incomplete checklist.
   const handleComplete = async () => {
-    // Defense-in-depth — the button is disabled but a programmatic
-    // dispatch (or a stale render) shouldn't bypass the guard.
     if (completionBlocked) return;
+    if (!checklistValidation.valid) {
+      setIncompleteNotice(
+        `Checklist incompleto: faltan ${checklistValidation.missingRequired.length} ítems obligatorios por responder antes de cerrar la inspección.`,
+      );
+      return;
+    }
     setCompleting(true);
+    setObsError(null);
+    setIncompleteNotice(null);
+    const completedAt = new Date().toISOString();
     try {
-      await completeInspectionAPI(projectId, inspection.id);
+      await enqueueCompletion({
+        id: inspection.id,
+        projectId,
+        inspectionId: inspection.id,
+        ...(callerUid !== undefined ? { ownerUid: callerUid } : {}),
+        completedAt,
+      });
+      await onOutboxChange();
+
+      await completeInspectionAPI(projectId, inspection.id, completedAt);
+      await markCompletionSynced(inspection.id);
+      await onOutboxChange();
+      setCompletionQueued(false);
       onRefetch();
       onClose();
       logger.info('offlineInspection.complete.ok', { id: inspection.id });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setObsError(msg);
-      logger.error('offlineInspection.complete.failed', err);
+      const code = errorCodeOf(err);
+      if (code === 'inspection_already_completed') {
+        await markCompletionSynced(inspection.id);
+        await onOutboxChange();
+        setCompletionQueued(false);
+        onRefetch();
+        onClose();
+        return;
+      }
+      if (code === 'incomplete_checklist') {
+        await markCompletionFailed(inspection.id, 'incomplete_checklist', {
+          deadLetter: true,
+        });
+        await onOutboxChange();
+        setIncompleteNotice(
+          'El servidor rechazó el cierre porque faltan ítems obligatorios del checklist. Respóndelos y vuelve a intentar.',
+        );
+        return;
+      }
+      const msg = humanErrorMessage(err);
+      await markCompletionFailed(inspection.id, msg);
+      await onOutboxChange();
+      setCompletionQueued(true);
+      logger.warn('offlineInspection.complete.queued_offline', {
+        id: inspection.id,
+        msg,
+      });
     } finally {
       setCompleting(false);
     }
@@ -1059,6 +1260,81 @@ function InspectionDetailModal({
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
+
+        {/* P42-01: Real checklist items for known templates */}
+        {template && (
+          <div
+            className="space-y-2 rounded-xl border border-default-token bg-surface-alt p-3"
+            data-testid="offline-inspection-checklist"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-secondary-token">
+                {`Ítems del checklist (${template.items.length - checklistValidation.missingRequired.length}/${template.items.length})`}
+              </h3>
+              {!checklistValidation.valid && !isCompleted && (
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                  {`Faltan ${checklistValidation.missingRequired.length} obligatorios`}
+                </span>
+              )}
+            </div>
+            <ul className="space-y-1.5">
+              {template.items.map((item) => {
+                const answered = answeredItemIds.has(item.id);
+                const selectedVal = answerFor(item.id);
+                return (
+                  <li
+                    key={item.id}
+                    data-testid={`offline-inspection-item-${item.id}`}
+                    className="rounded-lg border border-default-token bg-surface p-2.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      {answered && (
+                        <CheckCircle2
+                          className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="text-primary-token">
+                        {item.label}
+                        {item.required && (
+                          <span className="ml-1 text-[10px] font-bold text-rose-500">
+                            *
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {!isCompleted && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {CHECKLIST_ANSWERS.map((ans) => (
+                          <button
+                            key={ans.value}
+                            type="button"
+                            disabled={savingItemId !== null}
+                            onClick={() =>
+                              void handleAnswerChecklistItem(
+                                item.id,
+                                item.label,
+                                ans.value,
+                              )
+                            }
+                            data-testid={`offline-inspection-item-${item.id}-${ans.value}`}
+                            className={`px-2 py-1 rounded text-[11px] font-bold border transition-colors ${
+                              selectedVal === ans.value
+                                ? 'bg-blue-500 text-white border-blue-500'
+                                : 'bg-surface-alt text-secondary-token border-default-token hover:border-blue-500/40'
+                            }`}
+                          >
+                            {ans.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
 
         {/* Observations list */}
         <div className="space-y-2">
@@ -1124,6 +1400,59 @@ function InspectionDetailModal({
           )}
         </div>
 
+        {/* P42-06: Supervisable dead-letter observations */}
+        {deadLetterObservations.length > 0 && (
+          <div
+            className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 space-y-2"
+            role="alert"
+            data-testid="offline-inspection-dead-letter-list"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {`Observaciones retenidas sin enviar (${deadLetterObservations.length})`}
+              </span>
+            </div>
+            <ul className="space-y-1.5">
+              {deadLetterObservations.map((ob) => {
+                const isAlreadyClosed =
+                  ob.lastError === 'inspection_already_completed';
+                return (
+                  <li
+                    key={ob.observationId}
+                    className="flex items-start justify-between gap-2 rounded-lg border border-rose-500/20 bg-surface p-2.5 text-xs"
+                    data-testid={`offline-inspection-dead-letter-${ob.observationId}`}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      {ob.notes && (
+                        <p className="font-medium text-primary-token truncate">
+                          {ob.notes}
+                        </p>
+                      )}
+                      <p className="text-rose-600 dark:text-rose-400">
+                        {isAlreadyClosed
+                          ? ALREADY_COMPLETED_NOTICE
+                          : humanErrorMessage(
+                              ob.lastError ??
+                                'No se pudo sincronizar esta observación tras varios intentos.',
+                            )}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryDeadLetter(ob.observationId)}
+                      className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide bg-rose-500 text-white hover:bg-rose-600"
+                      data-testid={`offline-inspection-retry-${ob.observationId}`}
+                    >
+                      {t('common.retry', 'Reintentar')}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
         {/* Add observation form (only when in_progress) */}
         {!isCompleted && (
           <div
@@ -1149,11 +1478,6 @@ function InspectionDetailModal({
             </label>
             <label className="block text-[11px] text-secondary-token">
               {t('inspections.detail.obs.photo', 'Foto (opcional)')}
-              {/*
-                `capture="environment"` opens the rear camera on mobile —
-                P42-03 keeps the actual File/Blob in state and IndexedDB and
-                uploads it to project-scoped Firebase Storage before POSTing.
-              */}
               <input
                 type="file"
                 accept="image/*"
@@ -1230,11 +1554,57 @@ function InspectionDetailModal({
           </div>
         )}
 
+        {/* P42-01: Incomplete checklist alert (never closes modal silently) */}
+        {!isCompleted && incompleteNotice && (
+          <div
+            className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 flex items-start gap-2 text-xs text-rose-600 dark:text-rose-300"
+            role="alert"
+            data-testid="offline-inspection-incomplete-alert"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{incompleteNotice}</span>
+          </div>
+        )}
+
+        {/* P42-02: Queued completion banner */}
+        {!isCompleted && showCompletionQueued && (
+          <div
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 flex items-center justify-between gap-2 text-xs text-amber-700 dark:text-amber-300"
+            role="status"
+            data-testid="offline-inspection-complete-queued"
+          >
+            <div className="flex items-center gap-2">
+              <CloudOff className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {completionIsDeadLetter
+                  ? pendingCompletion?.lastError === 'incomplete_checklist'
+                    ? 'El servidor rechazó el cierre por checklist incompleto. Completa los ítems obligatorios y reintenta.'
+                    : 'El cierre no pudo sincronizarse tras varios intentos. Reintenta cuando tengas señal.'
+                  : 'Cierre en cola — se enviará al reconectar.'}
+              </span>
+            </div>
+            {completionIsDeadLetter && (
+              <button
+                type="button"
+                onClick={() => void handleRetryCompletion()}
+                className="shrink-0 px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wide bg-amber-600 text-white hover:bg-amber-500"
+                data-testid="offline-inspection-retry-completion"
+              >
+                {t('common.retry', 'Reintentar')}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Complete action */}
         {!isCompleted && (
           <div className="pt-2 border-t border-default-token flex items-center justify-between gap-2">
             <p className="text-[11px] text-secondary-token">
-              {completionBlocked && pendingCount > 0
+              {isStartPending
+                ? 'La inspección aún no se ha sincronizado con el servidor — espera o reconecta antes de cerrar.'
+                : allPendingAreDeadLetter
+                ? `Hay ${deadLetterObservations.length} observación(es) retenida(s) con error; reinténtalas o revísalas antes de cerrar.`
+                : completionBlocked && pendingCount > 0
                 ? t(
                     'inspections.detail.complete.syncing',
                     'Sincronizando {{count}} observaciones… espera antes de cerrar.',
@@ -1258,7 +1628,7 @@ function InspectionDetailModal({
               data-testid="offline-inspection-detail-complete"
               title={
                 completionBlocked
-                  ? 'Hay observaciones sin sincronizar — espera o reconecta antes de cerrar.'
+                  ? 'Hay cambios pendientes de sincronizar — espera o reconecta antes de cerrar.'
                   : undefined
               }
             >
@@ -1268,8 +1638,6 @@ function InspectionDetailModal({
             </button>
           </div>
         )}
-        {/* Offline notice when there are pending obs (helps the inspector
-            understand why the close button is disabled). */}
         {!isCompleted && pendingCount > 0 && !isOnline && (
           <div
             className="text-[11px] text-amber-600 dark:text-amber-400 inline-flex items-center gap-1 -mt-1"

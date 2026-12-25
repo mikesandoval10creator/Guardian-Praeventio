@@ -1,23 +1,12 @@
 // Praeventio Guard — Sprint 42 Fase F.6: Modo Sin Señal para Inspecciones.
 //
-// Cierra Plan F.6 "Modo Sin Señal para Inspecciones".
-//
-// Permite que un inspector/supervisor ejecute una inspección de terreno
-// COMPLETA sin conexión: arranca sesión, registra observaciones (yes/no,
-// foto, texto, rating), valida obligatorios, y prepara un payload
-// JSON-safe para sync diferido cuando vuelva la señal.
+// Cierra Plan F.6 "Modo Sin Señal para Inspecciones" + P42-01 (templates con
+// ítems reales verificables por `validateSession`).
 //
 // El servicio es 100% determinístico y sin I/O:
 //   - No toca IndexedDB ni el FS (lo hace el caller).
 //   - No sube Blobs (los reemplaza por un placeholder de storage path).
 //   - Mismo input → mismo sessionId (content-addressed con sha256).
-//
-// Filosofía Praeventio:
-//   - Detección Predictiva: capturamos hallazgos en terreno aunque no
-//     haya señal → no perdemos riesgos detectados.
-//   - Respuesta Adaptativa: el caller decide cuándo y cómo sincronizar.
-//   - Consolidación de Conocimiento: las inspecciones se vuelven nodos
-//     auditables una vez sincronizadas.
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
@@ -80,11 +69,6 @@ export interface ValidationResult {
   missingRequired: string[];
 }
 
-/**
- * Payload listo para sync: sin Blobs binarios, photoBlobRef en
- * observation es reemplazado por placeholder de storage path; el
- * caller resuelve el upload real de la foto por separado.
- */
 export interface SyncReadyPayload {
   id: string;
   templateId: string;
@@ -101,15 +85,100 @@ export interface SyncReadyPayload {
 }
 
 // ────────────────────────────────────────────────────────────────────────
+// P42-01: Canonical launch checklist templates (shared by UI and server).
+// Every template carries real items (`items.length === itemCount`).
+// ────────────────────────────────────────────────────────────────────────
+
+export const LAUNCH_INSPECTION_TEMPLATES: readonly InspectionTemplate[] = [
+  {
+    id: 'tpl_altura_v1',
+    title: 'Inspección Trabajo en Altura',
+    items: [
+      { id: 'alt_1', label: 'Arnés de cuerpo completo inspeccionado y vigente', kind: 'yes_no', required: true },
+      { id: 'alt_2', label: 'Línea de vida / cabo de vida con amortiguador sin daños', kind: 'yes_no', required: true },
+      { id: 'alt_3', label: 'Punto de anclaje certificado (≥ 22 kN)', kind: 'yes_no', required: true },
+      { id: 'alt_4', label: 'Casco con barbiquejo ajustado', kind: 'yes_no', required: true },
+      { id: 'alt_5', label: 'Superficie o andamio nivelado y con rodapiés', kind: 'yes_no', required: true },
+      { id: 'alt_6', label: 'Zona inferior delimitada contra caída de objetos', kind: 'yes_no', required: true },
+      { id: 'alt_7', label: 'Permiso de trabajo en altura firmado', kind: 'yes_no', required: true },
+      { id: 'alt_8', label: 'Plan de rescate en altura disponible en terreno', kind: 'yes_no', required: true },
+    ],
+  },
+  {
+    id: 'tpl_loto_v1',
+    title: 'Inspección LOTO / Bloqueo',
+    items: [
+      { id: 'loto_1', label: 'Fuentes de energía identificadas y aisladas', kind: 'yes_no', required: true },
+      { id: 'loto_2', label: 'Candado personal instalado en punto de bloqueo', kind: 'yes_no', required: true },
+      { id: 'loto_3', label: 'Tarjeta de identificación legible y firmada', kind: 'yes_no', required: true },
+      { id: 'loto_4', label: 'Energía residual liberada o contenida', kind: 'yes_no', required: true },
+      { id: 'loto_5', label: 'Prueba de energía cero verificada', kind: 'yes_no', required: true },
+      { id: 'loto_6', label: 'Personal afectado notificado del bloqueo', kind: 'yes_no', required: true },
+    ],
+  },
+  {
+    id: 'tpl_caliente_v1',
+    title: 'Trabajo en Caliente',
+    items: [
+      { id: 'cal_1', label: 'Área despejada de materiales combustibles (radio 11 m)', kind: 'yes_no', required: true },
+      { id: 'cal_2', label: 'Extintor PQS/CO2 vigente y accesible en el punto', kind: 'yes_no', required: true },
+      { id: 'cal_3', label: 'Biombos o mantas ignífugas instalados', kind: 'yes_no', required: true },
+      { id: 'cal_4', label: 'Equipos de soldadura/oxicorte sin fugas ni cables dañados', kind: 'yes_no', required: true },
+      { id: 'cal_5', label: 'EPP de trabajo en caliente completo (careta, guantes, coleto)', kind: 'yes_no', required: true },
+      { id: 'cal_6', label: 'Vigilante de fuego asignado durante y post-trabajo', kind: 'yes_no', required: true },
+      { id: 'cal_7', label: 'Permiso de trabajo en caliente autorizado', kind: 'yes_no', required: true },
+    ],
+  },
+  {
+    id: 'tpl_confinado_v1',
+    title: 'Espacios Confinados',
+    items: [
+      { id: 'conf_1', label: 'Medición atmosférica inicial realizada (O2, LEL, CO, H2S)', kind: 'yes_no', required: true },
+      { id: 'conf_2', label: 'Monitoreo continuo de gases operativo', kind: 'yes_no', required: true },
+      { id: 'conf_3', label: 'Ventilación forzada instalada y verificada', kind: 'yes_no', required: true },
+      { id: 'conf_4', label: 'Aislamiento y bloqueo de líneas de entrada (LOTO)', kind: 'yes_no', required: true },
+      { id: 'conf_5', label: 'Vigía exterior asignado con comunicación permanente', kind: 'yes_no', required: true },
+      { id: 'conf_6', label: 'Trípode, winche y arnés de rescate listos', kind: 'yes_no', required: true },
+      { id: 'conf_7', label: 'Iluminación antiexplosiva o de bajo voltaje', kind: 'yes_no', required: true },
+      { id: 'conf_8', label: 'Control de ingreso y salida de personal activo', kind: 'yes_no', required: true },
+      { id: 'conf_9', label: 'Permiso de ingreso a espacio confinado firmado', kind: 'yes_no', required: true },
+    ],
+  },
+  {
+    id: 'tpl_epp_v1',
+    title: 'EPP — Recorrido General',
+    items: [
+      { id: 'epp_1', label: 'Casco de seguridad certificado en buen estado', kind: 'yes_no', required: true },
+      { id: 'epp_2', label: 'Lentes de seguridad con protección lateral', kind: 'yes_no', required: true },
+      { id: 'epp_3', label: 'Calzado de seguridad con puntera reforzada', kind: 'yes_no', required: true },
+      { id: 'epp_4', label: 'Chaleco o ropa de alta visibilidad', kind: 'yes_no', required: true },
+      { id: 'epp_5', label: 'Guantes y protección auditiva acordes a la tarea', kind: 'yes_no', required: true },
+    ],
+  },
+  {
+    id: 'tpl_orden_aseo_v1',
+    title: 'Orden y Aseo (5S)',
+    items: [
+      { id: 'oa_1', label: 'Pasillos y vías de evacuación despejados', kind: 'yes_no', required: true },
+      { id: 'oa_2', label: 'Herramientas almacenadas y sin cables atravesados', kind: 'yes_no', required: true },
+      { id: 'oa_3', label: 'Residuos segregados en contenedores rotulados', kind: 'yes_no', required: true },
+      { id: 'oa_4', label: 'Pisos secos y libres de derrames o tropiezos', kind: 'yes_no', required: true },
+      { id: 'oa_5', label: 'Extintores y salidas de emergencia visibles y sin obstrucciones', kind: 'yes_no', required: true },
+      { id: 'oa_6', label: 'Iluminación y señalética en buen estado', kind: 'yes_no', required: true },
+    ],
+  },
+];
+
+export function getInspectionTemplate(
+  templateId: string,
+): InspectionTemplate | undefined {
+  return LAUNCH_INSPECTION_TEMPLATES.find((tpl) => tpl.id === templateId);
+}
+
+// ────────────────────────────────────────────────────────────────────────
 // Public API
 // ────────────────────────────────────────────────────────────────────────
 
-/**
- * Arranca una nueva sesión de inspección.
- * `id` es content-addressed sobre {templateId, projectId, workerUid,
- * startedAt} → mismo input produce el mismo id (idempotencia + dedupe
- * en el server cuando el dispositivo reintenta la sync).
- */
 export function startInspection(
   templateId: string,
   ctx: InspectionContext,
@@ -126,11 +195,6 @@ export function startInspection(
   };
 }
 
-/**
- * Registra una observación. INMUTABLE: devuelve una nueva sesión, no
- * muta la original. Si ya existía una observación para ese itemId, se
- * reemplaza (última gana).
- */
 export function recordObservation(
   session: InspectionSession,
   itemId: string,
@@ -159,10 +223,6 @@ export function recordObservation(
   };
 }
 
-/**
- * Valida que todos los items `required` del template estén respondidos.
- * No bloquea — solo informa. El caller decide si permite sync incompleta.
- */
 export function validateSession(
   session: InspectionSession,
   template: InspectionTemplate,
@@ -182,12 +242,6 @@ export function validateSession(
   return { valid: missing.length === 0, missingRequired: missing };
 }
 
-/**
- * Convierte la sesión a un payload JSON-safe para sync. Reemplaza
- * cualquier `photoBlobRef` por un placeholder de storage path
- * determinístico: `inspections/{sessionId}/{itemId}.jpg`. El caller
- * sube el Blob real a ese path por su cuenta.
- */
 export function prepareForSync(session: InspectionSession): SyncReadyPayload {
   return {
     id: session.id,
@@ -200,7 +254,6 @@ export function prepareForSync(session: InspectionSession): SyncReadyPayload {
       const photoStoragePath = hasPhoto
         ? `inspections/${session.id}/${o.itemId}.jpg`
         : undefined;
-      // Nunca exponemos blobRef binario en el response.
       const response: InspectionResponse =
         o.response.kind === 'photo'
           ? { kind: 'photo', blobRef: photoStoragePath ?? '' }
@@ -218,9 +271,6 @@ export function prepareForSync(session: InspectionSession): SyncReadyPayload {
   };
 }
 
-/**
- * Marca la sesión como sincronizada. INMUTABLE.
- */
 export function markSynced(
   session: InspectionSession,
   syncedAt: number,
@@ -228,9 +278,6 @@ export function markSynced(
   return { ...session, syncStatus: 'synced', syncedAt };
 }
 
-/**
- * Marca la sesión como encolada para sync. INMUTABLE.
- */
 export function markQueued(session: InspectionSession): InspectionSession {
   return { ...session, syncStatus: 'queued' };
 }

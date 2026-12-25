@@ -298,6 +298,10 @@ router.post('/:projectId/evidence/:hash/replace', verifyAuth, async (req, res) =
     const adapter = adapterFor(g.tenantId);
     const original = await adapter.getArtifact(hash);
     if (!original) return res.status(404).json({ error: 'artifact_not_found' });
+    // Audit-2026-12-16: verify the replacement artifact exists in the same
+    // tenant before mutating the chain pointer (prevents dangling or cross-tenant links).
+    const target = await adapter.getArtifact(body.newArtifactHash);
+    if (!target) return res.status(404).json({ error: 'replacement_not_found' });
     // Engine enforces the invariants: not-already-replaced + reason ≥10 chars.
     const { artifact: updated, event } = replaceArtifact(
       original,
@@ -306,7 +310,24 @@ router.post('/:projectId/evidence/:hash/replace', verifyAuth, async (req, res) =
       body.reason,
     );
     const enrichedEvent: CustodyEvent = { ...event, actorRole: callerRole(req) };
-    await adapter.markReplaced(hash, body.newArtifactHash, updated.replacedAt!);
+    // Atomic transactional replace: re-validates original + target existence and
+    // `!original.replacedByHash` inside `runTransaction` so two concurrent replaces
+    // cannot overwrite each other's `replacedByHash`.
+    const txOutcome = await adapter.markReplacedTx(
+      hash,
+      body.newArtifactHash,
+      updated.replacedAt!,
+    );
+    if (!txOutcome.ok) {
+      if (txOutcome.reason === 'artifact_not_found') {
+        return res.status(404).json({ error: 'artifact_not_found' });
+      }
+      if (txOutcome.reason === 'replacement_not_found') {
+        return res.status(404).json({ error: 'replacement_not_found' });
+      }
+      return res.status(409).json({ error: 'custody_invalid', code: 'ALREADY_REPLACED' });
+    }
+    // Append-only event + audit run ONLY after the transaction commits.
     await adapter.appendEvent(enrichedEvent);
     try {
       await auditServerEvent(

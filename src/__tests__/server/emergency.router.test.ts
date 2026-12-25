@@ -679,6 +679,7 @@ describe('POST /api/emergency/notify-brigada', () => {
 
   it('200 happy path: all valid emergency types accepted — tsunami', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     seedMember(H.db!, 'p1', 'supA', 'supervisor', { fcmToken: 'tok-sup' });
     H.fcmSendEach.mockResolvedValueOnce({ successCount: 1, failureCount: 0, responses: [] });
 
@@ -695,6 +696,7 @@ describe('POST /api/emergency/notify-brigada', () => {
 
   it('200 happy path: notifies supervisors + writes audit log', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     seedMember(H.db!, 'p1', 'supA', 'supervisor', { fcmToken: 'tok-sup1' });
     seedMember(H.db!, 'p1', 'gerA', 'gerente', { fcmToken: 'tok-ger1' });
     H.fcmSendEach.mockResolvedValueOnce({ successCount: 2, failureCount: 0, responses: [] });
@@ -730,6 +732,7 @@ describe('POST /api/emergency/notify-brigada', () => {
 
   it('200 with optional message omitted — falls back to default body', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     seedMember(H.db!, 'p1', 'supA', 'supervisor', { fcmToken: 'tok-sup' });
     H.fcmSendEach.mockResolvedValueOnce({ successCount: 1, failureCount: 0, responses: [] });
 
@@ -748,6 +751,7 @@ describe('POST /api/emergency/notify-brigada', () => {
 
   it('200: notified:0 when no supervisor tokens found (empty brigade)', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     // Only an operario — no supervisors
 
     const res = await request(buildApp())
@@ -762,6 +766,7 @@ describe('POST /api/emergency/notify-brigada', () => {
 
   it('200: all new emergency types accepted (flood, earthquake, volcanic, storm)', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
 
     for (const emergencyType of ['flood', 'earthquake', 'volcanic', 'storm']) {
       H.fcmSendEach.mockClear();
@@ -775,6 +780,7 @@ describe('POST /api/emergency/notify-brigada', () => {
 
   it('200: cross-collection token lookup works for notify-brigada too', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     // supervisor with only canonical tokens (no legacy fcmToken on member doc)
     seedMember(H.db!, 'p1', 'supX', 'supervisor');
     seedUserTokens(H.db!, 'supX', ['canonical-tok-1', 'canonical-tok-2']);
@@ -811,6 +817,71 @@ describe('POST /api/emergency/notify-brigada', () => {
       .send({ projectId: 'p-nb-hang', emergencyType: 'fire' });
 
     expect(res.status).toBe(500);
+  });
+
+  // ── P130-01: simulation / dry-run + supervisor role gate ──────────────────
+
+  it('P130-01: simulation:true answers simulated with ZERO fan-out', async () => {
+    seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor');
+    seedMember(H.db!, 'p1', 'supA', 'supervisor', { fcmToken: 'tok-sup1' });
+
+    const res = await request(buildApp())
+      .post(NB)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1', emergencyType: 'tsunami', simulation: true });
+
+    expect(res.status).toBe(200);
+    const body = res.body as Record<string, unknown>;
+    expect(body.simulated).toBe(true);
+    expect(body.delivered).toBe(false);
+    expect(body.notified).toBe(0);
+    expect(body.failed).toBe(0);
+    expect(H.fcmSendEach).not.toHaveBeenCalled();
+  });
+
+  it('P130-01: real alert from a non-supervisor member is 403 with zero fan-out', async () => {
+    seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'worker');
+    seedMember(H.db!, 'p1', 'supA', 'supervisor', { fcmToken: 'tok-sup1' });
+
+    const res = await request(buildApp())
+      .post(NB)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1', emergencyType: 'tsunami' });
+
+    expect(res.status).toBe(403);
+    expect((res.body as Record<string, unknown>).error).toBe('forbidden');
+    expect(H.fcmSendEach).not.toHaveBeenCalled();
+  });
+
+  it('P130-01: a supervisor caller still fans out on a real alert', async () => {
+    seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor');
+    seedMember(H.db!, 'p1', 'supA', 'supervisor', { fcmToken: 'tok-sup1' });
+    H.fcmSendEach.mockResolvedValueOnce({ successCount: 1, failureCount: 0, responses: [] });
+
+    const res = await request(buildApp())
+      .post(NB)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1', emergencyType: 'tsunami' });
+
+    expect(res.status).toBe(200);
+    expect((res.body as Record<string, unknown>).notified).toBe(1);
+  });
+
+  it('P130-01: simulation:true is allowed for a non-supervisor member (drill stays open)', async () => {
+    seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'worker');
+
+    const res = await request(buildApp())
+      .post(NB)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1', emergencyType: 'tsunami', simulation: true });
+
+    expect(res.status).toBe(200);
+    expect((res.body as Record<string, unknown>).simulated).toBe(true);
+    expect(H.fcmSendEach).not.toHaveBeenCalled();
   });
 });
 
@@ -887,6 +958,7 @@ describe('emergency fan-out hardening', () => {
 
   it('notify-brigada: audit failure AFTER a successful push does NOT 500 (no retry-driven double fan-out)', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     seedMember(H.db!, 'p1', 'sup1', 'supervisor', { fcmToken: 'tok-sup1' });
     H.fcmSendEach.mockResolvedValueOnce({ successCount: 1, failureCount: 0, responses: [] });
 
@@ -909,6 +981,7 @@ describe('emergency fan-out hardening', () => {
 
   it('notify-brigada: reports delivered:false when nobody was reached', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     // No supervisors with tokens → zero reach.
 
     const res = await request(buildApp())
@@ -923,6 +996,7 @@ describe('emergency fan-out hardening', () => {
 
   it('notify-brigada: reports delivered:true when a push lands', async () => {
     seedProject(H.db!, 'p1', { tenantId: 'tA', createdBy: 'u1', members: ['u1'] });
+    seedMember(H.db!, 'p1', 'u1', 'supervisor'); // P130-01: real fan-out needs a supervisor caller
     seedMember(H.db!, 'p1', 'sup1', 'supervisor', { fcmToken: 'tok-sup1' });
     H.fcmSendEach.mockResolvedValueOnce({ successCount: 1, failureCount: 0, responses: [] });
 
