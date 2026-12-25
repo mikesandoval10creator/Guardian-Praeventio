@@ -292,6 +292,21 @@ const BERNOULLI_TYPE_TO_NODE_TYPE: Record<string, string> = {
   // matching what the old client-side `addNode({ type: NodeType.INCIDENT })`
   // wrote, instead of the generic 'Riesgo' fallback.
   'incident-reported': 'Incidente',
+  // PR 1A-1 — los 11 tipos del allowlist (SUPPORTED_RISK_NODE_TYPES, 31) que
+  // faltaban acá y caían al fallback 'Riesgo'. Una inspección de EPP se
+  // volvía un "Riesgo"; una micro-capacitación también. Verificado con el
+  // array real: 20 de 31 estaban mapeados.
+  'epp_inspection': 'Inspección',
+  'horometro-reading': 'Activo',
+  'maintenance-threshold-reached': 'Hallazgo',
+  'maintenance-task-created': 'Tarea',
+  'maintenance-task-completed': 'Tarea',
+  'investigation-opened': 'Incidente',
+  'root-cause-identified': 'Hallazgo',
+  'lesson-published': 'Lección Aprendida',
+  'microtraining-assigned': 'Capacitación',
+  'microtraining-completed': 'Capacitación',
+  'incident-investigation-closed': 'Incidente',
   'CLIMATE_RISK': 'Riesgo',
   'venturi-warning': 'Riesgo',
   'windload-warning': 'Riesgo',
@@ -299,6 +314,31 @@ const BERNOULLI_TYPE_TO_NODE_TYPE: Record<string, string> = {
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
   return BERNOULLI_TYPE_TO_NODE_TYPE[t] ?? 'Riesgo';
+}
+
+/**
+ * PR 1A-2 — homologaciones: el tipo emitido → el id del catálogo.
+ * `investigation-opened` y `lesson-published` son los 2 duplicados semánticos
+ * de la cadena de incidente (PR 1C los formaliza en el catálogo).
+ */
+const CANONICAL_KIND_ALIASES: Record<string, string> = {
+  'investigation-opened': 'incident-investigation-opened',
+  'lesson-published': 'lessons-learned-published',
+};
+
+/**
+ * PR 1A-2 — el id canónico del catálogo ZK. ESTRICTO: sólo un id válido del
+ * catálogo (o un alias homologado). Es el eje del filtro fino de la UI.
+ * Distinto de `flowStage` (sub-etapa operacional) y de `sourceType` (el tipo
+ * Bernoulli original, que dematerializeNode lee para el round-trip).
+ *
+ * `Object.hasOwn`: un tipo como `'toString'` o `'constructor'` NO debe devolver
+ * una función de Object.prototype como si fuera un id del catálogo.
+ */
+export function resolveCanonicalKind(rawType: string): string {
+  return Object.hasOwn(CANONICAL_KIND_ALIASES, rawType)
+    ? CANONICAL_KIND_ALIASES[rawType]
+    : rawType;
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -325,10 +365,25 @@ export function materializeNode(input: MaterializeInput): CanonicalNode {
     return true;
   });
 
+  // PR 1A-2 — flowStage: la sub-etapa operacional que un flujo envuelve (las 7
+  // etapas EPP viajan con payload.type='safety-learning' y la etapa real en
+  // metadata.sourceType). Se preserva aparte para NO ensuciar canonicalKind
+  // (que debe ser SOLO un id del catálogo) y para NO romper el round-trip:
+  // dematerializeNode lee metadata.sourceType y espera el payload.type.
+  const incomingSourceType = input.payload.metadata?.sourceType;
+  const flowStage =
+    typeof incomingSourceType === 'string' &&
+    incomingSourceType.length > 0 &&
+    incomingSourceType !== input.payload.type
+      ? incomingSourceType
+      : undefined;
+
   const metadata: Record<string, unknown> = {
     ...input.payload.metadata,
     references: input.payload.references,
-    sourceType: input.payload.type,
+    sourceType: input.payload.type, // ← NO TOCAR (round-trip dematerializeNode)
+    canonicalKind: resolveCanonicalKind(input.payload.type),
+    ...(flowStage !== undefined ? { flowStage } : {}),
   };
 
   return {
