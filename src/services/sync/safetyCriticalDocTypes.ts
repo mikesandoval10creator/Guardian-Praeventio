@@ -74,13 +74,62 @@ const SAFETY_DOC_TYPE_BY_NODE_TYPE: Record<string, SafetyCriticalDocType> = {
 };
 
 /**
+ * Canonical Zettelkasten catalog ids (kebab-case) that carry the SAME
+ * safety-critical semantics. Two layers, not one: `NodeType` (es-CL) is the
+ * presentation layer and the kebab ids are the domain layer (the ZK catalog
+ * and the incident/EPP flows emit kebab ids). Classifying only the es-CL
+ * labels meant a kebab `nodeType` returned `null` -> the sync pre-flush
+ * guard (`syncManager.checkSafetyCriticalConflict`) took the
+ * `if (!safetyDocType) return { kind: 'clean' }` branch and the
+ * life-safety protection was skipped in silence (last-write-wins over an
+ * incident / emergency / medical record).
+ *
+ * Every id below is REAL: measured against `ALL_FAMILY_NODES` (512) or
+ * verified as emitted by `CHAIN_TYPES` in `src/server/routes/incidentFlow.ts`
+ * (which the allowlist in `zettelkastenNodeTypes.ts` accepts even though it
+ * is not in the catalog yet).
+ */
+const SAFETY_DOC_TYPE_BY_CANONICAL_ID: Record<string, SafetyCriticalDocType> = {
+  // inspection
+  'inspection-pre-task': 'inspection',
+  'inspection-equipment': 'inspection',
+  'inspection-area': 'inspection',
+  // incident_report (catalog + emitted CHAIN_TYPES)
+  'incident-investigation-opened': 'incident_report',
+  'incident-investigation-closed': 'incident_report',
+  'incident-reported': 'incident_report',
+  'root-cause-identified': 'incident_report',
+  // emergency_alert
+  'evacuation-triggered': 'emergency_alert',
+  'evacuation-completed': 'emergency_alert',
+  'shelter-in-place-triggered': 'emergency_alert',
+  'lockdown-triggered': 'emergency_alert',
+  'rescue-team-dispatched': 'emergency_alert',
+  // medical_record
+  'medical-treatment-injury': 'medical_record',
+  'worker-medical-clearance': 'medical_record',
+  // training_completion
+  'training-induccion': 'training_completion',
+  'training-evacuacion': 'training_completion',
+  'microtraining-assigned': 'training_completion',
+  'microtraining-completed': 'training_completion',
+};
+
+/**
  * Classify a RiskNode `type` label. Returns the safety doc type when the
  * node is safety-critical (→ conflict diversion required), or `null` for
  * every other node type (→ existing sync behavior untouched).
+ *
+ * DUAL: accepts the es-CL `NodeType` labels AND the canonical kebab-case
+ * catalog ids. The es-CL map is untouched (no key removed, none renamed).
  */
 export function safetyDocTypeForNodeType(
   nodeType: string | undefined | null,
 ): SafetyCriticalDocType | null {
   if (!nodeType) return null;
-  return SAFETY_DOC_TYPE_BY_NODE_TYPE[nodeType] ?? null;
+  return (
+    SAFETY_DOC_TYPE_BY_NODE_TYPE[nodeType] ??
+    SAFETY_DOC_TYPE_BY_CANONICAL_ID[nodeType] ??
+    null
+  );
 }
