@@ -22,6 +22,11 @@
       "note": "PR F2-4: proyector puro del emisor temporal `precedes` (cadena de incidente por timestamp real), con su test. Nace sin consumidor productivo hasta conectar el proyector temporal al pipeline de incidentFlow/consolidacion. Mismo patron que F2-2 instanceOfProjector."
     },
     {
+      "path": "src/services/zettelkasten/physicalProximityProjector.ts",
+      "reason": "wired_next",
+      "note": "PR F2-3: proyector puro del emisor espacial `physical_proximity` (nodos con metadata.geo + haversineMeters), con su test. Nace sin consumidor productivo hasta conectar un batch/seeder que persista nodos geo y llame a emitPhysicalProximityEdges. Mismo patron que F2-2/F2-4."
+    },
+    {
       "path": "src/services/zettelkasten/centrality.ts",
       "reason": "orphan_zk_pending",
       "note": "Grado/centralidad del grafo, 0 consumidores. Deuda congelada (no crece). Se conecta en ola 3 (coachRag) o se borra."
