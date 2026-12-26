@@ -1,0 +1,35 @@
+{
+  "_doc": "Exclusiones del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cada entrada declara por QUE un archivo no debe contarse como hueco. GUARDA BIDIRECCIONAL: si un archivo marcado privacy_adr0012 / karin_anonymity / pre_auth / billing importa useRiskEngine, writeNode o serverWriteNodes, el ratchet FALLA EN ROJO (no lo ignora).",
+  "exclusions": [
+    {
+      "path": "src/services/zettelkasten/canonical/ontologyBridge.ts",
+      "reason": "wired_next",
+      "note": "PR 1A-2: modulo nuevo deliberadamente sin consumidores hasta 1B/1C. Cierra los 2 fallbacks silenciosos (resolveAnchorFromType, resolveNodeTypeFromKind). Se conecta cuando 1B/1C migren incidentPostmortem.ts y SmartConnectionsPanel.tsx."
+    },
+    {
+      "path": "src/services/zettelkasten/centrality.ts",
+      "reason": "orphan_zk_pending",
+      "note": "Grado/centralidad del grafo, 0 consumidores. Deuda congelada (no crece). Se conecta en ola 3 (coachRag) o se borra."
+    },
+    {
+      "path": "src/services/zettelkasten/fsrs.ts",
+      "reason": "orphan_zk_pending",
+      "note": "Repeticion espaciada FSRS, 0 consumidores (reviewFsrs). Deuda congelada; se conecta con el proyecto de estudio."
+    },
+    {
+      "path": "src/services/zettelkasten/path.ts",
+      "reason": "orphan_zk_pending",
+      "note": "Shortest-path del grafo (findShortestPath, reachableWithin, neighbors). 0 imports reales: `neighbors` del KnowledgeGraph es una variable local, no este export."
+    },
+    {
+      "path": "src/services/zettelkasten/edges.ts",
+      "reason": "public_api",
+      "note": "API publica del kernel ZK: EDGE_TYPES, EDGE_INVERSES, createEdge, buildEdge. No es un hueco, es el contrato."
+    },
+    {
+      "path": "src/services/zettelkasten/edgeStoreFirestore.ts",
+      "reason": "public_api",
+      "note": "Store de aristas (lo leen los endpoints y el MCP). Contrato, no hueco."
+    }
+  ]
+}

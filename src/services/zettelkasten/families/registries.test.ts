@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Integrity tests for the 8 family registries.
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
@@ -99,5 +99,33 @@ describe('Zettelkasten v2 family registries', () => {
       .filter((n) => !n.consumerHints || n.consumerHints.length === 0)
       .map((n) => n.id);
     expect(violations).toEqual([]);
+  });
+
+  // PR 0D — emision REAL, no solo que el archivo exista.
+  // El test anterior (existsSync) solo probaba que el producerHint apunta a un
+  // archivo que existe. NO probaba que ese archivo EMITA el id del nodo.
+  // Medido: solo 2 de 512 nodos tienen su id literal en su producerHint.
+  // El baseline congela los 510 que hoy no emiten (no puede EMPEORAR): si un
+  // PR nuevo agrega un nodo sin emisor, esto falla.
+  it('emision real: los nodos sin emisor no crecen mas alla del baseline (510)', () => {
+    const NOT_EMITTED_BASELINE = 510;
+    const srcCache = new Map<string, string>();
+    const readHint = (hint: string): string => {
+      if (!srcCache.has(hint)) {
+        const abs = resolve(process.cwd(), hint);
+        srcCache.set(hint, existsSync(abs) ? readFileSync(abs, 'utf8') : '');
+      }
+      return srcCache.get(hint)!;
+    };
+    const notEmitted = ALL_FAMILY_NODES.filter((n) => {
+      const src = readHint(n.producerHint);
+      return !(src.includes(`'${n.id}'`) || src.includes(`"${n.id}"`));
+    });
+    expect(notEmitted.length).toBeLessThanOrEqual(NOT_EMITTED_BASELINE);
+    // y el hueco solo puede BAJAR con el tiempo (si bajó, actualiza el baseline)
+    if (notEmitted.length < NOT_EMITTED_BASELINE) {
+      // eslint-disable-next-line no-console
+      console.warn(`[registries] emision real MEJORO: ${notEmitted.length} < ${NOT_EMITTED_BASELINE}. Baja el baseline.`);
+    }
   });
 });
