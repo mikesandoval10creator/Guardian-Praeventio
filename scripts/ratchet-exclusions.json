@@ -2,6 +2,11 @@
   "_doc": "Exclusiones del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cada entrada declara por QUE un archivo no debe contarse como hueco. GUARDA BIDIRECCIONAL: si un archivo marcado privacy_adr0012 / karin_anonymity / pre_auth / billing importa useRiskEngine, writeNode o serverWriteNodes, el ratchet FALLA EN ROJO (no lo ignora).",
   "exclusions": [
     {
+      "path": "src/services/zettelkasten/nodeTypes.ts",
+      "reason": "wired_next",
+      "note": "PR 1C-1: modulo derivado (CATALOG_NODE_TYPE_IDS/COUNT) deliberadamente sin consumidores hasta 1C-2, que unifica VALID_ZK_NODE_TYPES y SUPPORTED_RISK_NODE_TYPES contra el."
+    },
+    {
       "path": "src/services/zettelkasten/canonical/ontologyBridge.ts",
       "reason": "wired_next",
       "note": "PR 1A-2: modulo nuevo deliberadamente sin consumidores hasta 1B/1C. Cierra los 2 fallbacks silenciosos (resolveAnchorFromType, resolveNodeTypeFromKind). Se conecta cuando 1B/1C migren incidentPostmortem.ts y SmartConnectionsPanel.tsx."

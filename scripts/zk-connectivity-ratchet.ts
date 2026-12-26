@@ -123,6 +123,21 @@ function exportsOf(src: string): string[] {
 }
 const zkFiles = files.filter((f) => f.rel.startsWith('src/services/zettelkasten/'));
 const orphans: string[] = [];
+// PR 1C-1 — las exclusiones con motivo `wired_next` o `public_api` NO cuentan
+// como hueco: son API legitima o modulos que se conectan en un PR siguiente
+// (`ontologyBridge.ts` 1A-2, `nodeTypes.ts` 1C-1). Las de `orphan_zk_pending`
+// SI cuentan: esas son deuda real y el baseline debe verlas.
+const EXEMPT_REASONS = new Set(['wired_next', 'public_api']);
+const exemptPaths = new Set<string>();
+if (existsSync(EXCLUSIONS)) {
+  const exJson = JSON.parse(readFileSync(EXCLUSIONS, 'utf8')) as {
+    exclusions?: Array<{ path: string; reason: string }>;
+  };
+  for (const e of exJson.exclusions ?? []) {
+    if (EXEMPT_REASONS.has(e.reason)) exemptPaths.add(e.path);
+  }
+}
+
 for (const f of zkFiles) {
   const syms = exportsOf(f.src);
   if (syms.length === 0) continue;
@@ -133,7 +148,7 @@ for (const f of zkFiles) {
   const base = f.rel.replace(/^.*\//, '').replace(/\.tsx?$/, '');
   const importRe = new RegExp(`from\\s+['"][^'"]*/${base}(?:\\.js)?['"]`);
   const referenced = files.some((o) => o.rel !== f.rel && importRe.test(o.src));
-  if (!referenced) orphans.push(f.rel);
+  if (!referenced && !exemptPaths.has(f.rel)) orphans.push(f.rel);
 }
 
 // ── 9. zkModuleConsumers: archivos fuera de zettelkasten/ que lo importan ─
