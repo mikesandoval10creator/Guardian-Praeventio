@@ -155,7 +155,7 @@
     "reportability": "Relatórios",
     "ai_group": "Inteligência Artificial",
     "ai_hub": "AI Hub",
-    "zettelkasten": "Zettelkasten",
+    "zettelkasten": "Rede Neural",
     "academic_processor": "Processador Acadêmico",
     "ocr_motor": "Motor OCR",
     "ops_group": "Módulos Operacionais",
@@ -1217,7 +1217,7 @@
     "details_delete_message": "Tem certeza de que deseja excluir este evento do calendário?",
     "page": {
       "title": "Planejamento Estratégico",
-      "subtitle": "Calendário Operacional e Gráfico de Gantt (Zettelkasten)"
+      "subtitle": "Calendário Operacional e Gráfico de Gantt (Rede Neural)"
     },
     "view_toggle": {
       "calendar": "Calendário",
@@ -1232,7 +1232,7 @@
     },
     "weather": {
       "bulletin_title": "Boletim Climático (Próximos 3 Dias)",
-      "zettelkasten_active": "Zettelkasten Ativo",
+      "zettelkasten_active": "Rede Neural Ativa",
       "source_age": "{{project}} · atualizado há {{minutes}} min",
       "today": "Hoje",
       "tomorrow": "Amanhã",
@@ -2753,7 +2753,8 @@
       "graph": "Grafo 3D",
       "explorer": "Explorador",
       "health": "Saúde da Rede",
-      "manager": "Gestor"
+      "manager": "Gestor",
+      "consulta": "Consulta"
     },
     "graph_viz_heading": "Visualização do Grafo",
     "graph_viz_hint": "Interaja com os nós para ver detalhes",
@@ -4461,7 +4462,7 @@
     "mainNormative": "Normas Principais:",
     "nextStep": "Próximo Passo",
     "reviewData": "Revisar Dados",
-    "saved": "Salvo no Zettelkasten",
+    "saved": "Salvo na Rede Neural",
     "saving": "Salvando...",
     "subtitle": "Avaliação de Linha de Base e Pré-carga IPER",
     "summary": "Resumo da Análise de Base",

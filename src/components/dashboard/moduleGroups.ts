@@ -178,7 +178,6 @@ export const moduleGroups: ModuleGroup[] = [
       { title: 'Gamificación', icon: Award, path: '/gamification', color: 'text-cyan-500' },
       { title: 'Glosario', icon: Book, path: '/glossary', color: 'text-cyan-500' },
       { title: 'Red Neuronal', icon: Network, path: '/risk-network', color: 'text-cyan-500' },
-      { title: 'Zettelkasten', icon: Database, path: '/zettelkasten', color: 'text-cyan-500' },
       { title: 'Charlas Seg.', icon: MessageSquare, path: '/safety-talks', color: 'text-cyan-500' },
       { title: 'Curriculum', icon: ClipboardList, path: '/curriculum', color: 'text-cyan-500' },
       { title: 'Procesador Acad.', icon: FileText, path: '/academic-processor', color: 'text-cyan-500' },

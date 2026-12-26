@@ -1443,7 +1443,7 @@
   {
     "kind": "route",
     "surface": "ai-hub",
-    "sourceLine": 18,
+    "sourceLine": 16,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1454,7 +1454,7 @@
   {
     "kind": "route",
     "surface": "hub/:id",
-    "sourceLine": 19,
+    "sourceLine": 17,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1465,7 +1465,7 @@
   {
     "kind": "route",
     "surface": "predictive-guard",
-    "sourceLine": 20,
+    "sourceLine": 18,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1476,7 +1476,7 @@
   {
     "kind": "route",
     "surface": "knowledge-ingestion",
-    "sourceLine": 21,
+    "sourceLine": 19,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1487,7 +1487,7 @@
   {
     "kind": "route",
     "surface": "academic-processor",
-    "sourceLine": 22,
+    "sourceLine": 20,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1498,7 +1498,7 @@
   {
     "kind": "route",
     "surface": "risk-network",
-    "sourceLine": 23,
+    "sourceLine": 21,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1509,7 +1509,7 @@
   {
     "kind": "route",
     "surface": "glossary",
-    "sourceLine": 24,
+    "sourceLine": 22,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1520,7 +1520,7 @@
   {
     "kind": "route",
     "surface": "pizarra",
-    "sourceLine": 25,
+    "sourceLine": 23,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",
@@ -1531,18 +1531,7 @@
   {
     "kind": "route",
     "surface": "calculators",
-    "sourceLine": 26,
-    "sourceFile": "src/routes/AIRoutes.tsx",
-    "persistence": "unknown",
-    "authorization": "unknown",
-    "automation": "unknown",
-    "realTest": "unknown",
-    "productionEvidence": "unknown"
-  },
-  {
-    "kind": "route",
-    "surface": "zettelkasten",
-    "sourceLine": 27,
+    "sourceLine": 24,
     "sourceFile": "src/routes/AIRoutes.tsx",
     "persistence": "unknown",
     "authorization": "unknown",

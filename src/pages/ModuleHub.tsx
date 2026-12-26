@@ -294,16 +294,16 @@ export const hubsData: Record<string, any> = {
     color: 'from-cyan-400 to-cyan-600',
     bgColor: 'bg-cyan-600',
     textColor: 'text-cyan-500',
-    description: 'Biblioteca preventiva, grafo Zettelkasten, charlas diarias y capacitación continua del equipo.',
+    description: 'Biblioteca preventiva, Red Neuronal, charlas diarias y capacitación continua del equipo.',
     keywords: ['conocimiento', 'zettelkasten', 'capacitación', 'glosario', 'charla', 'red neuronal', 'curriculum'],
-    getIndustryContext: (industry: string) => `En ${industry || 'su operación'}, conectar lecciones aprendidas, charlas y normativa en el Zettelkasten evita repetir incidentes conocidos.`,
+    getIndustryContext: (industry: string) => `En ${industry || 'su operación'}, conectar lecciones aprendidas, charlas y normativa en la Red Neuronal evita repetir incidentes conocidos.`,
     frequentRisks: ['Lecciones aprendidas no difundidas al turno entrante', 'Personal sin inducción ODI actualizada', 'Procedimientos desactualizados en terreno'],
     criticalMaintenance: [
-      { equipment: 'Base Semántica Zettelkasten', status: 'Óptimo', date: 'Al día' },
+      { equipment: 'Base Semántica de la Red Neuronal', status: 'Óptimo', date: 'Al día' },
       { equipment: 'Biblioteca de Afiches y PTS', status: 'Revisión', date: 'Próx. semana' }
     ],
     responsibilities: [
-      { task: 'Curaduría de nodos Zettelkasten', responsible: 'Prevencionista', deadline: 'Semanal' },
+      { task: 'Curaduría de nodos de la Red Neuronal', responsible: 'Prevencionista', deadline: 'Semanal' },
       { task: 'Registro de charlas diarias de 5 min', responsible: 'Supervisores de Turno', deadline: 'Diario 08:00' }
     ],
     items: [
@@ -311,7 +311,6 @@ export const hubsData: Record<string, any> = {
       { title: 'Gamificación', icon: Award, path: '/gamification', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
       { title: 'Glosario', icon: Book, path: '/glossary', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
       { title: 'Red Neuronal', icon: Network, path: '/risk-network', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
-      { title: 'Zettelkasten', icon: Database, path: '/zettelkasten', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
       { title: 'Charlas Seg.', icon: MessageSquare, path: '/safety-talks', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
       { title: 'Curriculum', icon: ClipboardList, path: '/curriculum', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },
       { title: 'Procesador Acad.', icon: FileText, path: '/academic-processor', color: 'text-cyan-500', bg: 'bg-cyan-500/10' },

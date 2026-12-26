@@ -155,7 +155,7 @@
     "reportability": "Reporting",
     "ai_group": "Artificial Intelligence",
     "ai_hub": "AI Hub",
-    "zettelkasten": "Zettelkasten",
+    "zettelkasten": "Neural Network",
     "academic_processor": "Academic Processor",
     "ocr_motor": "OCR Engine",
     "ops_group": "Operations",
@@ -1217,7 +1217,7 @@
     "details_delete_message": "Are you sure you want to delete this event from the calendar?",
     "page": {
       "title": "Strategic Planning",
-      "subtitle": "Operational Calendar and Gantt Chart (Zettelkasten)"
+      "subtitle": "Operational Calendar and Gantt Chart (Neural Network)"
     },
     "view_toggle": {
       "calendar": "Calendar",
@@ -1232,7 +1232,7 @@
     },
     "weather": {
       "bulletin_title": "Weather Bulletin (Next 3 Days)",
-      "zettelkasten_active": "Zettelkasten Active",
+      "zettelkasten_active": "Neural Network Active",
       "source_age": "{{project}} · updated {{minutes}} min ago",
       "today": "Today",
       "tomorrow": "Tomorrow",
@@ -2753,7 +2753,8 @@
       "graph": "3D Graph",
       "explorer": "Explorer",
       "health": "Network Health",
-      "manager": "Manager"
+      "manager": "Manager",
+      "consulta": "Query"
     },
     "graph_viz_heading": "Graph Visualization",
     "graph_viz_hint": "Interact with the nodes to see details",
@@ -4461,7 +4462,7 @@
     "mainNormative": "Main Regulations:",
     "nextStep": "Next Step",
     "reviewData": "Review Data",
-    "saved": "Saved to Zettelkasten",
+    "saved": "Saved to Neural Network",
     "saving": "Saving...",
     "subtitle": "Baseline Assessment and IPER Preload",
     "summary": "Baseline Analysis Summary",

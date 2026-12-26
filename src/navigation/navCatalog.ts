@@ -211,7 +211,6 @@ export function buildNavCatalog(
     { title: t('nav.culture', 'Talento y Cultura'), icon: Users, path: '/hub/training', color: 'text-indigo-500' },
     { title: t('nav.lessons_learned', 'Lecciones Aprendidas'), icon: BookOpen, path: '/lessons', color: 'text-amber-500' },
     { title: t('nav.knowledge_base', 'Base de Conocimiento'), icon: Database, path: '/knowledge-base', color: 'text-violet-500' },
-    { title: t('nav.zettelkasten', 'Zettelkasten'), icon: Database, path: '/zettelkasten', color: 'text-blue-500' },
     { title: t('nav.academic_processor', 'Procesador Académico'), icon: BookOpen, path: '/academic-processor', color: 'text-violet-500' },
     { title: t('nav.data_confidence', 'Confianza de Datos'), icon: Database, path: '/data-confidence', color: 'text-violet-500' },
     { title: t('nav.apprenticeship', 'Aprendices y Mentores'), icon: UserCheck, path: '/apprenticeship', color: 'text-teal-500' },

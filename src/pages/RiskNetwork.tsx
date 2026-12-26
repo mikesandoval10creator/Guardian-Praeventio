@@ -10,6 +10,7 @@ const KnowledgeGraph = lazy(() =>
 import { RiskNetworkExplorer } from '../components/risk-network/RiskNetworkExplorer';
 import { RiskNetworkHealth } from '../components/risk-network/RiskNetworkHealth';
 import { RiskNetworkManager } from '../components/risk-network/RiskNetworkManager';
+import { NlQueryPanel } from '../components/zettelkasten/NlQueryPanel';
 import { Brain, Network, Zap, Info, Clock, Activity, ArrowRight, Sparkles, Loader2, Maximize2, Minimize2, Box, LayoutGrid, Settings } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useRiskEngine } from '../hooks/useRiskEngine';
@@ -54,7 +55,7 @@ export function RiskNetwork() {
   const { t } = useTranslation();
   const layoutClient = useMemo(() => createOptInForceGraphClient(import.meta.env.VITE_GRAPH_LAYOUT_WASM_SHA256), []);
   const { nodes, loading, error: nodesError } = useRiskEngine();
-  const [activeTab, setActiveTab] = useState<'graph' | 'explorer' | 'health' | 'manager'>('graph');
+  const [activeTab, setActiveTab] = useState<'graph' | 'explorer' | 'health' | 'manager' | 'consulta'>('graph');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [aiInsight, setAiInsight] = useState<any>(null);
   const [isPredicting, setIsPredicting] = useState(false);
@@ -198,6 +199,7 @@ export function RiskNetwork() {
           { id: 'explorer', label: t('risk_network.tabs.explorer'), icon: LayoutGrid },
           { id: 'health', label: t('risk_network.tabs.health'), icon: Activity },
           { id: 'manager', label: t('risk_network.tabs.manager'), icon: Settings },
+          { id: 'consulta', label: t('risk_network.tabs.consulta', 'Consulta'), icon: Sparkles },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -263,6 +265,17 @@ export function RiskNetwork() {
               animate={{ opacity: 1, y: 0 }}
             >
               <RiskNetworkManager />
+            </motion.div>
+          )}
+
+          {activeTab === 'consulta' && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+            >
+              {/* PR 1B — NlQueryPanel se movió de la vieja página /zettelkasten
+                  a este tab: es la "Consulta en lenguaje natural" de la Red Neuronal. */}
+              <NlQueryPanel />
             </motion.div>
           )}
         </ErrorBoundary>
