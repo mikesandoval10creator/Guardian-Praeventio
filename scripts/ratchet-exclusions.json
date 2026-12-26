@@ -17,6 +17,11 @@
       "note": "PR F2-2: proyector puro del emisor `instance_of` (artículo -> norma troncal), con su test. El emisor existe pero ningun consumidor lo importa todavia: falta el sembrador que materialice el catalogo (OHS_NORMATIVA_NODES) como nodos reales y llame a emitInstanceOfEdges. Mismo patron que los otros wired_next (1C-1 nodeTypes, 1A-2 ontologyBridge)."
     },
     {
+      "path": "src/services/zettelkasten/precedesProjector.ts",
+      "reason": "wired_next",
+      "note": "PR F2-4: proyector puro del emisor temporal `precedes` (cadena de incidente por timestamp real), con su test. Nace sin consumidor productivo hasta conectar el proyector temporal al pipeline de incidentFlow/consolidacion. Mismo patron que F2-2 instanceOfProjector."
+    },
+    {
       "path": "src/services/zettelkasten/centrality.ts",
       "reason": "orphan_zk_pending",
       "note": "Grado/centralidad del grafo, 0 consumidores. Deuda congelada (no crece). Se conecta en ola 3 (coachRag) o se borra."
