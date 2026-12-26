@@ -52,6 +52,7 @@ import {
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
 import { computeEdgeId } from '../../services/zettelkasten/edges.js';
+import { CURRENT_RISK_NODE_VERSION } from '../../services/migration/registry.js';
 
 function buildApp() {
   const app = express();
@@ -184,7 +185,9 @@ describe('POST /graph/migrations (real zettelkasten router)', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ migrated: ['legacy-1'] });
     expect(H.db!._dump()['nodes/legacy-1']).toMatchObject({
-      schemaVersion: 4,
+      // v5 — la constante, no un literal: si aparece una v6 el test no se
+      // vuelve a romper por el numero (fue exactamente el fallo de #2233).
+      schemaVersion: CURRENT_RISK_NODE_VERSION,
       tags: ['altura', 'borde'],
       connections: [],
       metadata: { authorId: 'u1', geo: null },
