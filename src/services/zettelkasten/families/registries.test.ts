@@ -17,6 +17,7 @@ import {
   WORKFLOW_COMPLIANCE_NODES,
   AI_ANALYTICS_NODES,
 } from './index';
+import { CATALOG_NODE_TYPE_IDS, CATALOG_NODE_TYPE_COUNT } from '../nodeTypes.js';
 
 // Each segment is either lowercase kebab or an uppercase acronym (DS, ISO,
 // NIOSH, NFPA, OSHA, NCh, etc.) — normativa codes preserve their conventional
@@ -126,6 +127,17 @@ describe('Zettelkasten v2 family registries', () => {
     if (notEmitted.length < NOT_EMITTED_BASELINE) {
       // eslint-disable-next-line no-console
       console.warn(`[registries] emision real MEJORO: ${notEmitted.length} < ${NOT_EMITTED_BASELINE}. Baja el baseline.`);
+    }
+  });
+
+  // PR 1C-1 — derivación de nodeTypes.ts desde ALL_FAMILY_NODES (fuente única).
+  it('derives CATALOG_NODE_TYPE_IDS and CATALOG_NODE_TYPE_COUNT from ALL_FAMILY_NODES (512)', () => {
+    expect(CATALOG_NODE_TYPE_COUNT).toBe(512);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(512);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(CATALOG_NODE_TYPE_COUNT);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(ALL_FAMILY_NODES.length);
+    for (const node of ALL_FAMILY_NODES) {
+      expect(CATALOG_NODE_TYPE_IDS.has(node.id)).toBe(true);
     }
   });
 });
