@@ -11,7 +11,7 @@
 
 import type { FamilyNodeSpec } from './climateNodeRegistry';
 
-interface NormaTrunk {
+export interface NormaTrunk {
   readonly id: string;
   readonly title: string;
   readonly source: string;
@@ -46,7 +46,7 @@ const TRUNKS: ReadonlyArray<NormaTrunk> = [
   { id: 'norma-resolucion-1500-SERNAGEOMIN', title: 'Resolucion 1500 SERNAGEOMIN — Depositos de relave.', source: 'SERNAGEOMIN' },
 ];
 
-interface ArticleSpec {
+export interface ArticleSpec {
   readonly id: string;
   readonly title: string;
   readonly source: string;
@@ -109,6 +109,33 @@ const ARTICLES: ReadonlyArray<ArticleSpec> = [
   { id: 'norma-SUSESO-Circular-3596', title: 'SUSESO Circular 3596 — Protocolo TMERT-EESS.', source: 'SUSESO' },
   { id: 'norma-SUSESO-Protocolo-PLANESI', title: 'SUSESO Protocolo PLANESI — Vigilancia silice.', source: 'SUSESO' },
 ];
+
+// PR F2-2 — exporta los agrupamientos y la resolucion articulo -> norma troncal
+// sin re-parsear IDs por regex. Los 3 nodos SUSESO no tienen trunk y quedan fuera.
+export const OHS_NORMATIVA_TRUNKS: ReadonlyArray<NormaTrunk> = TRUNKS;
+export const OHS_NORMATIVA_ARTICLES: ReadonlyArray<ArticleSpec> = ARTICLES;
+
+export interface NormativaArticleWithParent {
+  readonly id: string;
+  readonly parentId: string;
+  readonly source: string;
+}
+
+const TRUNK_ID_BY_SOURCE: ReadonlyMap<string, string | null> = (() => {
+  const map = new Map<string, string | null>();
+  for (const trunk of TRUNKS) {
+    // Si un source estuviera duplicado entre trunks, se marca ambiguo (null) para no adivinar.
+    map.set(trunk.source, map.has(trunk.source) ? null : trunk.id);
+  }
+  return map;
+})();
+
+export const OHS_NORMATIVA_ARTICLES_WITH_PARENT: ReadonlyArray<NormativaArticleWithParent> =
+  ARTICLES.flatMap((article) => {
+    const parentId = TRUNK_ID_BY_SOURCE.get(article.source);
+    if (!parentId || parentId === article.id) return [];
+    return [{ id: article.id, parentId, source: article.source }];
+  });
 
 export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ...TRUNKS.map<FamilyNodeSpec>((t) => ({
