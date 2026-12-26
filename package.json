@@ -42,6 +42,8 @@
     "lint:gates": "node scripts/check-convention-guard.cjs && node scripts/validate-i18n.cjs && node scripts/check-any-ratchet.cjs && node scripts/check-connectivity-ratchet.cjs && node scripts/check-render-ratchet.cjs && node scripts/check-router-test-ratchet.cjs && node scripts/precommit-allowbackup-guard.cjs && node scripts/gen-measured-state.cjs",
     "lint:fix": "eslint . --fix && eslint firestore.rules --fix",
     "lint:rules": "node scripts/check-open-reads-ratchet.cjs",
+    "lint:zk-connectivity": "tsx scripts/zk-connectivity-ratchet.ts",
+    "lint:zk-connectivity:write": "tsx scripts/zk-connectivity-ratchet.ts --write",
     "lint:rules:raw": "eslint firestore.rules",
     "test": "vitest run",
     "test:backup-integrity": "node scripts/test-backup-integrity.test.cjs",
