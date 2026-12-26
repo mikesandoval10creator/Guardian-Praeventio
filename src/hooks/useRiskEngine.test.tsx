@@ -37,6 +37,8 @@ vi.mock('../services/firebase', () => ({
   query: vi.fn(() => ({})),
   orderBy: vi.fn(() => ({})),
   where: vi.fn(() => ({})),
+  // PR 1D — el suscriptor ahora lleva limit().
+  limit: vi.fn(() => ({})),
   onSnapshot: vi.fn((_q: unknown, onNext: (s: unknown) => void, onErr: (e: unknown) => void) => {
     h.onNext = onNext;
     h.onErr = onErr;
