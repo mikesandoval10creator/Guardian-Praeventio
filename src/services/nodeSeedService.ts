@@ -1,6 +1,11 @@
 import { NodeType, type RiskNode } from '../types';
 import { risks } from '../data/risks';
-import { createGraphNode } from './zettelkasten/graphMutations';
+import { connectGraphNodes, createGraphNode } from './zettelkasten/graphMutations';
+import {
+  emitSeedGraphEdges,
+  projectSeedGraphEdges,
+  type SeedGraphNodeInput,
+} from './zettelkasten/seedGraphProjector';
 import { logger } from '../utils/logger';
 
 interface SeedNode {
@@ -57,6 +62,7 @@ const ALL_SEED_TEMPLATES: Array<SeedNode & { sourceTemplateId?: string }> = [
 export async function seedProjectNodes(projectId: string, userId: string): Promise<number> {
   const now = new Date().toISOString();
   let seeded = 0;
+  const seededNodes: SeedGraphNodeInput[] = [];
 
   for (const template of ALL_SEED_TEMPLATES) {
     try {
@@ -79,7 +85,8 @@ export async function seedProjectNodes(projectId: string, userId: string): Promi
         createdAt: now,
         updatedAt: now,
       };
-      await createGraphNode(node, projectId);
+      const nodeId = await createGraphNode(node, projectId);
+      seededNodes.push({ id: nodeId, type: template.type, title: template.title });
       seeded++;
     } catch (error) {
       // Non-fatal: continue seeding remaining nodes
@@ -89,6 +96,26 @@ export async function seedProjectNodes(projectId: string, userId: string): Promi
         error,
       });
     }
+  }
+
+  // PR F2-5 — Conectar los nodos recién sembrados (`regulates`: NORMATIVE -> RISK,
+  // `requires`: RISK -> EPP) usando los IDs devueltos por `createGraphNode`.
+  // Ambas mutaciones entran a la misma cola FIFO (`offlineSync.enqueue`), por lo
+  // que los nodos se crean en servidor antes de drenar las conexiones.
+  const seedEdges = projectSeedGraphEdges(seededNodes);
+  if (seedEdges.length > 0) {
+    await emitSeedGraphEdges(seedEdges, projectId, {
+      connectNodes: connectGraphNodes,
+      onError: (edge, error) => {
+        logger.warn('Project seed edge enqueue failed', {
+          projectId,
+          fromNodeId: edge.fromNodeId,
+          toNodeId: edge.toNodeId,
+          type: edge.type,
+          error,
+        });
+      },
+    });
   }
 
   return seeded;
