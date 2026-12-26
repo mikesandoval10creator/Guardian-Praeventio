@@ -133,6 +133,7 @@ describe('writeIncidentPostmortemNode', () => {
     expect(nodeWrite!.merge).toBe(true);
     expect(nodeWrite!.data.type).toBe('incident_postmortem');
     expect(nodeWrite!.data.embedding).toEqual([0.1, 0.2, 0.3]);
+    expect(nodeWrite!.data.projectId).toBe('p1');
     expect((nodeWrite!.data.metadata as any).projectId).toBe('p1');
     expect((nodeWrite!.data.metadata as any).incidentId).toBe('inc-001');
     expect((nodeWrite!.data.metadata as any).workerUid).toBe('u-7');
@@ -143,6 +144,22 @@ describe('writeIncidentPostmortemNode', () => {
     expect(EDGE_TYPES).toContain(edgeWrite!.data.label);
 
     expect(auditWrite!.data.action).toBe('zettelkasten.incident_postmortem_written');
+  });
+
+  it('PR 0C-1: el nodo del postmortem lleva projectId en la RAÍZ (no solo en metadata)', async () => {
+    const { store, writes } = makeFakeStore();
+    const genEmbedding = vi.fn(async () => [0.1, 0.2, 0.3]);
+
+    const res = await writeIncidentPostmortemNode(
+      { ...baseIncident, projectId: 'proj-1' },
+      { store, genEmbedding },
+    );
+
+    expect(res.ok).toBe(true);
+    const nodeWrite = writes.find((w) => w.collection === 'tenants/t1/zettelkasten_nodes');
+    expect(nodeWrite).toBeDefined();
+    expect(nodeWrite!.data.projectId).toBe('proj-1');
+    expect((nodeWrite!.data.metadata as { projectId: string }).projectId).toBe('proj-1');
   });
 
   it('Test 2: incident closed without rootCause → skip silent', async () => {
