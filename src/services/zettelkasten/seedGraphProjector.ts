@@ -10,7 +10,7 @@
 //   - Solo relaciones del catálogo existente (`regulates`, `requires`).
 //   - Ambos extremos deben existir en los nodos sembrados (nunca inventa destinos).
 //   - Determinista: ordena por `(type, fromNodeId, toNodeId)`.
-//   - Sin self-loops ni duplicados. Cero `as any`.
+//   - Sin self-loops ni duplicados. Y sin casts de tipo laxos.
 //
 // Nota de persistencia en `nodeSeedService.ts`:
 //   `createGraphNode` y `connectGraphNodes` (`graphMutations.ts`) encolan en la MISMA
