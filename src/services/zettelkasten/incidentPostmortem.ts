@@ -59,6 +59,8 @@ export interface PostmortemNode {
   anchorNodeId: string;
   /** Vector embedding del rootCause. */
   embedding: number[];
+  /** PR 0C-1 — el projectId aplanado a la raíz (es lo que lee firestore.rules). */
+  projectId: string;
   metadata: {
     projectId: string;
     incidentId: string;
@@ -258,6 +260,7 @@ export async function writeIncidentPostmortemNode(
     title: truncate(rootCause, 120),
     anchorNodeId,
     embedding,
+    projectId: incident.projectId,
     metadata: {
       projectId: incident.projectId,
       incidentId: incident.id,
