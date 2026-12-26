@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { RiskNode, NodeType } from '../types';
-import { db, collection, onSnapshot, query, orderBy, handleFirestoreError, OperationType, where } from '../services/firebase';
+import { db, collection, onSnapshot, query, orderBy, handleFirestoreError, OperationType, where, limit } from '../services/firebase';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { autoConnectNodes, enrichNodeData, generateEmbeddingsBatch } from '../services/geminiService';
 import { useOnlineStatus } from './useOnlineStatus';
@@ -11,6 +11,10 @@ import { logger } from '../utils/logger';
 import { connectGraphNodes } from '../services/zettelkasten/graphMutations';
 import { isNodeActiveForCalculations } from '../services/knowledge/ingestionReview';
 import type { EdgeType } from '../services/zettelkasten/edges';
+
+// PR 1D — tope del suscriptor de nodos. Antes el onSnapshot no tenia limit y
+// bajaba el grafo entero del proyecto al cliente (bomba de escala).
+export const RISK_ENGINE_NODE_LIMIT = 2000;
 
 export const useRiskEngine = () => {
   const [fetchedNodes, setFetchedNodes] = useState<RiskNode[]>([]);
@@ -46,10 +50,18 @@ export const useRiskEngine = () => {
     const q = query(
       collection(db, 'nodes'), 
       where('projectId', '==', selectedProject.id),
-      orderBy('updatedAt', 'desc')
+      orderBy('updatedAt', 'desc'),
+      // PR 1D — tope duro al suscriptor: antes bajaba el grafo ENTERO.
+      limit(RISK_ENGINE_NODE_LIMIT),
     );
     
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      if (snapshot.docs.length >= RISK_ENGINE_NODE_LIMIT) {
+        logger.warn('useRiskEngine: nodes subscription hit the cap', {
+          limit: RISK_ENGINE_NODE_LIMIT,
+          projectId: selectedProject.id,
+        });
+      }
       const newNodes = snapshot.docs.map(doc => {
         const data = doc.data();
         return {

@@ -599,10 +599,12 @@ router.post(
       const nodesSnap = await db
         .collection('nodes')
         .where('projectId', '==', projectId)
-        .limit(STRUCTURED_QUERY_NODE_SCAN_LIMIT)
+        // PR 1D — limit + 1: el documento sonda nos dice si el scan se cortó.
+        .limit(STRUCTURED_QUERY_NODE_SCAN_LIMIT + 1)
         .get();
+      const nodeScanTruncated = nodesSnap.docs.length > STRUCTURED_QUERY_NODE_SCAN_LIMIT;
       const nodes: QueryableNode[] = [];
-      for (const doc of nodesSnap.docs) {
+      for (const doc of nodesSnap.docs.slice(0, STRUCTURED_QUERY_NODE_SCAN_LIMIT)) {
         const data = doc.data() as Record<string, unknown> | undefined;
         if (!data || typeof data.type !== 'string') continue;
         // Las aristas referencian el zkNodeId (campo `id` del canonical),
@@ -636,6 +638,11 @@ router.post(
           direction: m.direction,
           edgeType: m.edge.type,
         })),
+        // PR 1D — truncamiento honesto: si el scan de nodos toco el tope, el
+        // resultado es PARCIAL y el cliente tiene que saberlo (un riesgo real
+        // reportado como "sin control" es un falso negativo de seguridad).
+        truncated: nodeScanTruncated,
+        scanLimit: STRUCTURED_QUERY_NODE_SCAN_LIMIT,
       });
     } catch (err) {
       logger.error?.('zettelkasten_structured_query_failed', { err: String(err) });
@@ -700,8 +707,10 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
     const nodesSnap = await db
       .collection('nodes')
       .where('projectId', '==', projectId)
-      .limit(EDGES_NODE_SCAN_LIMIT)
+      // PR 1D — limit + 1: documento sonda para detectar el corte del scan.
+      .limit(EDGES_NODE_SCAN_LIMIT + 1)
       .get();
+    const nodesTruncated = nodesSnap.docs.length > EDGES_NODE_SCAN_LIMIT;
 
     // Privacy-minimized graph DTO for read-only guidance. A raw RUT in metadata
     // is medical/injury PII: it must neither make client LIST fail nor cross this
@@ -713,7 +722,7 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
       connections: string[];
     }>();
     const rawConnectionsByZkId = new Map<string, string[]>();
-    for (const doc of nodesSnap.docs) {
+    for (const doc of nodesSnap.docs.slice(0, EDGES_NODE_SCAN_LIMIT)) {
       const data = doc.data() as Record<string, unknown> | undefined;
       const metadata = data?.metadata;
       if (metadata && typeof metadata === 'object' && !Array.isArray(metadata) && 'workerRut' in metadata) {
@@ -748,10 +757,13 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
       typeof store.listByProject === 'function'
         ? store.listByProject(tenantId, projectId)
         : Promise.resolve([]),
-      store.listByTenant(tenantId, EDGES_SCAN_LIMIT),
+      store.listByTenant(tenantId, EDGES_SCAN_LIMIT + 1),
     ]);
+    // PR 1D — el doc sonda del scan de tenant: si vino, el scan se corto.
+    const edgesTruncated = tenantEdges.length > EDGES_SCAN_LIMIT;
     const edgesById = new Map(projectEdges.map((edge) => [edge.id, edge]));
-    for (const edge of tenantEdges) {
+    // El elemento +1 es SOLO sonda: no puede filtrarse a la respuesta.
+    for (const edge of tenantEdges.slice(0, EDGES_SCAN_LIMIT)) {
       // A legacy scan can contain the same document id as the direct
       // project-scoped query (for example during a migration or in a fake
       // adapter that returns a broader view). Never let the compatibility
@@ -770,7 +782,16 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
       return [{ source, target, type: e.type }];
     });
 
-    return res.json({ nodes: Array.from(safeNodesByZkId.values()), edges });
+    return res.json({
+      nodes: Array.from(safeNodesByZkId.values()),
+      edges,
+      // PR 1D — truncamiento honesto.
+      truncated: nodesTruncated || edgesTruncated,
+      nodesTruncated,
+      edgesTruncated,
+      nodeScanLimit: EDGES_NODE_SCAN_LIMIT,
+      edgeScanLimit: EDGES_SCAN_LIMIT,
+    });
   } catch (err) {
     logger.error?.('zettelkasten_edges_failed', { err: String(err) });
     return res.status(500).json({ error: 'internal_error' });
@@ -852,17 +873,22 @@ router.post(
         });
         return res.status(500).json({ error: 'internal_error' });
       }
-      const edges = await store.listByProject(tenantId, projectId, limit ?? 2000);
+      // PR 1D — truncamiento honesto: pedimos limit + 1 para saber si habia mas.
+      const effectiveLimit = limit ?? 2000;
+      const edges = await store.listByProject(tenantId, projectId, effectiveLimit + 1);
+      const truncated = edges.length > effectiveLimit;
       logger.info?.('zettelkasten_get_edges_succeeded', {
         callerUid,
         projectId,
         tenantId,
-        count: edges.length,
+        count: Math.min(edges.length, effectiveLimit),
+        truncated,
       });
       // Retornar el shape COMPLETO de ZkEdge (NO el DTO privacy-minimized
       // del POST /edges). RiskNetworkHealth.tsx lee peso/decay para el
       // cálculo de effectiveWeight.
-      return res.json({ edges });
+      // El elemento +1 es SOLO sonda: no se devuelve.
+      return res.json({ edges: edges.slice(0, effectiveLimit), truncated, limit: effectiveLimit });
     } catch (err) {
       logger.error?.('zettelkasten_get_edges_failed', {
         callerUid,

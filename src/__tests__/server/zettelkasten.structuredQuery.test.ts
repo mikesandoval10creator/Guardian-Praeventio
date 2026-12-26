@@ -189,5 +189,26 @@ describe('POST /api/zettelkasten/structured-query (real router)', () => {
     expect(res.status).toBe(200);
     expect(res.body.count).toBe(0);
     expect(res.body.matches).toEqual([]);
+    // PR 1D — el campo honesto viaja siempre, en false cuando no se corto.
+    expect(res.body.truncated).toBe(false);
+    expect(res.body.scanLimit).toBe(2000);
+  });
+
+  it('PR 1D — 2001 nodos: el scan se corta y truncated lo dice', async () => {
+    // 2001 nodos (uno mas que STRUCTURED_QUERY_NODE_SCAN_LIMIT = 2000). El doc
+    // sonda (limit + 1) es el que revela el corte.
+    for (let i = 0; i < 2001; i += 1) {
+      H.db!._seed(`nodes/t1_p1_n${i}`, {
+        id: `n${i}`, type: 'Riesgo', title: `Riesgo ${i}`, projectId: 'p1',
+      });
+    }
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1', pattern: '(:Control)-[:mitigates]->(:Riesgo)' });
+    expect(res.status).toBe(200);
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.scanLimit).toBe(2000);
   });
 });
