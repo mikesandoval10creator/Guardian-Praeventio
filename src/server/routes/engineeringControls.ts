@@ -39,6 +39,15 @@ import {
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { createEdge } from '../../services/zettelkasten/edges.js';
+import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import {
+  buildControlNodeDoc,
+  controlNodeIdFor,
+  emitMitigatesEdges,
+  projectMitigatesEdges,
+  type CreateMitigatesEdgeFn,
+} from '../../services/engineeringControls/engineeringControlMitigatesProjector.js';
 
 
 const router = Router();
@@ -135,6 +144,136 @@ class EngineeringControlDuplicateError extends Error {
     super(`engineering control already exists: ${controlId}`);
     this.name = 'EngineeringControlDuplicateError';
     this.controlId = controlId;
+  }
+}
+
+// ── ZK Control materialization + mitigates projection (PR F2-1) ───────
+
+const RISK_NODE_LOOKUP_LIMIT = 500;
+
+function buildCreateEdgeAdapter(db: Firestore): CreateMitigatesEdgeFn {
+  const store = buildEdgeStore(db);
+  return async (input) => {
+    await createEdge(store, {
+      fromNodeId: input.fromNodeId,
+      toNodeId: input.toNodeId,
+      type: input.type,
+      tenantId: input.tenantId,
+      createdBy: input.createdBy,
+      projectId: input.projectId,
+    });
+  };
+}
+
+function indexRiskNodesByCategory(
+  docs: ReadonlyArray<{ id: string; data: () => Record<string, unknown> | undefined }>,
+): Map<string, string> {
+  const byCategory = new Map<string, string>();
+  const register = (rawKey: unknown, nodeId: string) => {
+    if (typeof rawKey !== 'string') return;
+    const trimmed = rawKey.trim();
+    if (!trimmed) return;
+    if (!byCategory.has(trimmed)) byCategory.set(trimmed, nodeId);
+    const lower = trimmed.toLowerCase();
+    if (!byCategory.has(lower)) byCategory.set(lower, nodeId);
+  };
+
+  for (const doc of docs) {
+    const data = doc.data();
+    if (!data || data.type !== 'Riesgo') continue;
+    const meta =
+      typeof data.metadata === 'object' && data.metadata !== null
+        ? (data.metadata as Record<string, unknown>)
+        : null;
+    register(meta?.riskCategory, doc.id);
+    register(meta?.category, doc.id);
+    register(data.title, doc.id);
+    if (Array.isArray(data.tags)) {
+      for (const tag of data.tags) register(tag, doc.id);
+    }
+  }
+  return byCategory;
+}
+
+/**
+ * Materializa el control de ingeniería como nodo `Control` (idempotente) y
+ * proyecta la arista `CONTROL --mitigates--> RIESGO` hacia el nodo riesgo
+ * correspondiente del proyecto. Best-effort: nunca falla el alta ni el verify.
+ */
+async function projectControlMitigatesBestEffort(
+  db: Firestore,
+  tenantId: string,
+  projectId: string,
+  callerUid: string,
+  control: StoredEngineeringControl,
+  status: 'operativo' | 'mantenimiento_pendiente' | 'fuera_servicio',
+): Promise<void> {
+  try {
+    const controlNodeId = controlNodeIdFor(projectId, control.id);
+    const nodeRef = db.collection('nodes').doc(controlNodeId);
+    const existingNode = await nodeRef.get();
+    if (!existingNode.exists) {
+      const nowIso = new Date().toISOString();
+      const controlNodeDoc = buildControlNodeDoc({
+        controlId: control.id,
+        projectId,
+        tenantId,
+        name: control.name,
+        description: control.description,
+        level: control.level,
+        riskCategory: control.riskCategory,
+        responsibleUid: control.responsibleUid,
+        createdBy: control.createdBy,
+        createdAt: control.createdAt,
+        updatedAt: nowIso,
+      });
+      await nodeRef.set(controlNodeDoc);
+    }
+
+    if (status !== 'operativo') return;
+
+    const projectNodesSnap = await db
+      .collection('nodes')
+      .where('projectId', '==', projectId)
+      .limit(RISK_NODE_LOOKUP_LIMIT)
+      .get();
+
+    const riskNodeIdByCategory = indexRiskNodesByCategory(projectNodesSnap.docs);
+    const edgeSpecs = projectMitigatesEdges(
+      [
+        {
+          id: control.id,
+          controlNodeId,
+          mitigatesRiskCategory: control.riskCategory,
+          status,
+        },
+      ],
+      riskNodeIdByCategory,
+    );
+
+    if (edgeSpecs.length === 0) return;
+
+    await emitMitigatesEdges(
+      edgeSpecs,
+      { tenantId, projectId, createdBy: callerUid },
+      {
+        createEdge: buildCreateEdgeAdapter(db),
+        onError: (edge, err) => {
+          logger.warn?.('engineeringControls.mitigatesEdge.failed', {
+            controlId: control.id,
+            fromNodeId: edge.fromNodeId,
+            toNodeId: edge.toNodeId,
+            err,
+          });
+        },
+      },
+    );
+  } catch (err) {
+    logger.warn?.('engineeringControls.zkProjection.failed', {
+      controlId: control.id,
+      projectId,
+      err,
+    });
   }
 }
 
@@ -288,6 +427,14 @@ router.post(
         }
         throw err;
       }
+      await projectControlMitigatesBestEffort(
+        db,
+        g.tenantId,
+        projectId,
+        callerUid,
+        doc,
+        'operativo',
+      );
       await auditServerEvent(req, 'engineeringControls.create', 'engineeringControls', {
         projectId,
         controlId: body.id,
@@ -323,7 +470,8 @@ router.post(
     const g = await guard(callerUid, projectId, res);
     if (!g) return undefined;
     try {
-      const ref = getFirestore()
+      const db = getFirestore();
+      const ref = db
         .collection(
           `tenants/${g.tenantId}/projects/${projectId}/engineering_controls`,
         )
@@ -350,6 +498,22 @@ router.post(
         updatePayload.lastVerifiedAt = now;
       }
       await ref.update(updatePayload);
+      if (body.result === 'pass') {
+        const storedData = snap.data() as Omit<StoredEngineeringControl, 'id'>;
+        const verifiedControl: StoredEngineeringControl = {
+          id,
+          ...storedData,
+          lastVerifiedAt: now,
+        };
+        await projectControlMitigatesBestEffort(
+          db,
+          g.tenantId,
+          projectId,
+          callerUid,
+          verifiedControl,
+          'operativo',
+        );
+      }
       await auditServerEvent(req, 'engineeringControls.verify', 'engineeringControls', {
         projectId,
         controlId: id,
