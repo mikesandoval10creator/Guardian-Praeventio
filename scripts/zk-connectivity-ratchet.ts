@@ -161,7 +161,6 @@ const measured = {
 
 // ── guarda bidireccional de las exclusiones ─────────────────────────────
 // Un archivo exento por privacidad/auth/billing NO debe importar el motor.
-const GUARDED = ['useRiskEngine', 'writeNode', 'serverWriteNodes'];
 const FORBIDDEN_IMPORT = new RegExp(
   `from ['"][^'"]*(useRiskEngine|writeNode|serverWriteNodes)['"]`,
 );
