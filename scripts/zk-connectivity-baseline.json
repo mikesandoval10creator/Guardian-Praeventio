@@ -1,6 +1,6 @@
 {
   "_doc": "Baseline del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cobertura (nodeIdsCited, nodesEmittedByHint, producerFilesWithId, edgeTypesWithEmitter, zkModuleConsumers, canonicalKindCoverage) solo puede SUBIR. Hueco (nodesNotEmitted, edgeTypesUnemitted, orphanZkServices) solo puede BAJAR. Regenerar con: npx tsx scripts/zk-connectivity-ratchet.ts --write",
-  "measuredAt": "35497d02",
+  "measuredAt": "c985ba47",
   "catalogTotal": 528,
   "nodeIdsCited": 63,
   "nodesEmittedByHint": 17,
@@ -8,8 +8,8 @@
   "producerFilesWithId": 4,
   "producerHintsTotal": 41,
   "edgeTypesTotal": 13,
-  "edgeTypesWithEmitter": 12,
-  "edgeTypesUnemitted": 1,
+  "edgeTypesWithEmitter": 13,
+  "edgeTypesUnemitted": 0,
   "orphanZkServices": 3,
   "zkModuleConsumers": 44,
   "canonicalKindCoverage": 4,
@@ -18,7 +18,5 @@
     "src/services/zettelkasten/fsrs.ts",
     "src/services/zettelkasten/path.ts"
   ],
-  "edgeTypesUnemittedList": [
-    "physical_proximity"
-  ]
+  "edgeTypesUnemittedList": []
 }
