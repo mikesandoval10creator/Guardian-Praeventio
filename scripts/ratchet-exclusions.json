@@ -12,6 +12,11 @@
       "note": "PR 1A-2: modulo nuevo deliberadamente sin consumidores hasta 1B/1C. Cierra los 2 fallbacks silenciosos (resolveAnchorFromType, resolveNodeTypeFromKind). Se conecta cuando 1B/1C migren incidentPostmortem.ts y SmartConnectionsPanel.tsx."
     },
     {
+      "path": "src/services/zettelkasten/instanceOfProjector.ts",
+      "reason": "wired_next",
+      "note": "PR F2-2: proyector puro del emisor `instance_of` (artículo -> norma troncal), con su test. El emisor existe pero ningun consumidor lo importa todavia: falta el sembrador que materialice el catalogo (OHS_NORMATIVA_NODES) como nodos reales y llame a emitInstanceOfEdges. Mismo patron que los otros wired_next (1C-1 nodeTypes, 1A-2 ontologyBridge)."
+    },
+    {
       "path": "src/services/zettelkasten/centrality.ts",
       "reason": "orphan_zk_pending",
       "note": "Grado/centralidad del grafo, 0 consumidores. Deuda congelada (no crece). Se conecta en ola 3 (coachRag) o se borra."
