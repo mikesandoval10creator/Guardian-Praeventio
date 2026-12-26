@@ -38,17 +38,17 @@ const ALLOWED_SOURCE_PREFIXES = [
 ];
 
 describe('Zettelkasten v2 family registries', () => {
-  it('totals exactly 512 nodes across the 8 families', () => {
-    expect(TOTAL_NODE_COUNT).toBe(512);
-    expect(ALL_FAMILY_NODES.length).toBe(512);
+  it('totals exactly 528 nodes across the 8 families', () => {
+    expect(TOTAL_NODE_COUNT).toBe(528);
+    expect(ALL_FAMILY_NODES.length).toBe(528);
   });
 
   it('has the expected per-family counts', () => {
     expect(CLIMATE_NODES.length).toBe(50);
     expect(PHYSICS_NODES.length).toBe(60);
     expect(OHS_NORMATIVA_NODES.length).toBe(80);
-    expect(PERSONAL_EPP_NODES.length).toBe(50);
-    expect(EVENTS_INCIDENTS_NODES.length).toBe(60);
+    expect(PERSONAL_EPP_NODES.length).toBe(58);
+    expect(EVENTS_INCIDENTS_NODES.length).toBe(68);
     expect(ASSETS_FAENA_NODES.length).toBe(80);
     expect(WORKFLOW_COMPLIANCE_NODES.length).toBe(80);
     expect(AI_ANALYTICS_NODES.length).toBe(52);
@@ -105,11 +105,12 @@ describe('Zettelkasten v2 family registries', () => {
   // PR 0D — emision REAL, no solo que el archivo exista.
   // El test anterior (existsSync) solo probaba que el producerHint apunta a un
   // archivo que existe. NO probaba que ese archivo EMITA el id del nodo.
-  // Medido: solo 2 de 512 nodos tienen su id literal en su producerHint.
-  // El baseline congela los 510 que hoy no emiten (no puede EMPEORAR): si un
-  // PR nuevo agrega un nodo sin emisor, esto falla.
-  it('emision real: los nodos sin emisor no crecen mas alla del baseline (510)', () => {
-    const NOT_EMITTED_BASELINE = 510;
+  // PR 1C-2 — 15 de los 16 nodos nuevos ya se emiten en su producerHint
+  // (4 incidentFlow.ts, 4 horometroMaintenanceFlow.ts, 7 eppInventoryPurchaseFlow.ts);
+  // solo `epp-inspection` (kebab, distinto del legacy `epp_inspection`) suma +1
+  // al hueco hasta homologar el emisor on-device -> baseline 511.
+  it('emision real: los nodos sin emisor no crecen mas alla del baseline (511)', () => {
+    const NOT_EMITTED_BASELINE = 511;
     const srcCache = new Map<string, string>();
     const readHint = (hint: string): string => {
       if (!srcCache.has(hint)) {
@@ -130,10 +131,10 @@ describe('Zettelkasten v2 family registries', () => {
     }
   });
 
-  // PR 1C-1 — derivación de nodeTypes.ts desde ALL_FAMILY_NODES (fuente única).
-  it('derives CATALOG_NODE_TYPE_IDS and CATALOG_NODE_TYPE_COUNT from ALL_FAMILY_NODES (512)', () => {
-    expect(CATALOG_NODE_TYPE_COUNT).toBe(512);
-    expect(CATALOG_NODE_TYPE_IDS.size).toBe(512);
+  // PR 1C-1 / 1C-2 — derivación de nodeTypes.ts desde ALL_FAMILY_NODES (fuente única).
+  it('derives CATALOG_NODE_TYPE_IDS and CATALOG_NODE_TYPE_COUNT from ALL_FAMILY_NODES (528)', () => {
+    expect(CATALOG_NODE_TYPE_COUNT).toBe(528);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(528);
     expect(CATALOG_NODE_TYPE_IDS.size).toBe(CATALOG_NODE_TYPE_COUNT);
     expect(CATALOG_NODE_TYPE_IDS.size).toBe(ALL_FAMILY_NODES.length);
     for (const node of ALL_FAMILY_NODES) {

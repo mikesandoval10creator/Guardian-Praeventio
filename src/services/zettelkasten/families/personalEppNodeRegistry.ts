@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Static catalog for the PERSONAL & EPP family (50 nodes).
+// Static catalog for the PERSONAL & EPP family (58 nodes).
 //
 // NOTA REGULATORIA: el código de `source` 'DS-40' es una clave taxonómica
 // estable (legacy). La materia que regulaba (Prevención de Riesgos / ODI,
@@ -64,4 +64,13 @@ export const PERSONAL_EPP_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('worker-overtime-alert', 'Alerta de sobretiempo sostenido.', 'Ley-20949'),
   ROW('subcontractor-credential', 'Credencial vigente de subcontratista.', 'DS-76'),
   ROW('visitor-induction', 'Induccion entregada a visitante en faena.', 'DS-40'),
+  // PR 1C-2 — epp-inspection + las 7 etapas EPP (eppInventoryPurchaseFlow.ts, size 7)
+  ROW('epp-inspection', 'Inspeccion de EPP en dispositivo (VisionAnalyzer/BioAnalysis).', 'internal'),
+  ROW('epp-inspection-event', 'Etapa 1: inspeccion EPP completa.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
+  ROW('epp-item-failed', 'Etapa 2: item de EPP falla la inspeccion.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
+  ROW('inventory-adjusted', 'Etapa 3: stock ajustado tras la inspeccion.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
+  ROW('inventory-below-threshold', 'Etapa 4: stock bajo el umbral.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
+  ROW('purchase-order-suggested', 'Etapa 5: orden de compra sugerida.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
+  ROW('purchase-order-signed', 'Etapa 6: orden de compra firmada.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
+  ROW('purchase-order-pdf-generated', 'Etapa 7: PDF de la orden generado.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
 ];
