@@ -146,4 +146,64 @@ describe('consolidateZettelkasten', () => {
     expect(targetRef.set).toHaveBeenCalled();
     expect(report.consolidated).toBe(1);
   });
+
+  it('PR 0C-2: aplana projectId a la raíz al consolidar (si viene solo en metadata)', async () => {
+    const { db, targetRef } = makeFakeDb({
+      legacyNodes: [
+        makeFakeDoc('n1', {
+          tenantId: 'tA',
+          idempotencyKey: 'k1',
+          title: 'X',
+          metadata: { projectId: 'p1' },
+        }),
+      ],
+      topLevel: [],
+    });
+    const report = await consolidateZettelkasten({ db, mode: 'commit', confirmMigration: true });
+    expect(report.consolidated).toBe(1);
+    expect(targetRef.set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        metadata: { projectId: 'p1' },
+      }),
+      { merge: true },
+    );
+  });
+
+  it('PR 0C-2: preserva projectId de la raíz cuando ya existe', async () => {
+    const { db, targetRef } = makeFakeDb({
+      legacyNodes: [
+        makeFakeDoc('n1', {
+          tenantId: 'tA',
+          idempotencyKey: 'k1',
+          projectId: 'p-root',
+          metadata: { projectId: 'p-meta' },
+        }),
+      ],
+      topLevel: [],
+    });
+    await consolidateZettelkasten({ db, mode: 'commit', confirmMigration: true });
+    expect(targetRef.set).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p-root' }),
+      { merge: true },
+    );
+  });
+
+  it('PR 0C-2: no inventa projectId si falta en raíz y en metadata', async () => {
+    const { db, setSpy } = makeFakeDb({
+      legacyNodes: [
+        makeFakeDoc('n1', {
+          tenantId: 'tA',
+          idempotencyKey: 'k1',
+          title: 'Sin proyecto',
+          metadata: { note: 'legacy' },
+        }),
+      ],
+      topLevel: [],
+    });
+    await consolidateZettelkasten({ db, mode: 'commit', confirmMigration: true });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    const writtenPayload = setSpy.mock.calls[0][0] as Record<string, unknown>;
+    expect(writtenPayload).not.toHaveProperty('projectId');
+  });
 });

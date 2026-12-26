@@ -197,6 +197,20 @@ export async function consolidateZettelkasten(
       }
 
       try {
+        // PR 0C-2: flatten projectId to the root when present only in metadata
+        // (legacy / postmortem shape) so Firestore rules' root guard matches.
+        // Never invent a default when absent in both root and metadata.
+        const rawMetadata =
+          data.metadata && typeof data.metadata === 'object' && !Array.isArray(data.metadata)
+            ? (data.metadata as Record<string, unknown>)
+            : undefined;
+        const rootProjectId =
+          typeof data.projectId === 'string' && data.projectId.length > 0
+            ? data.projectId
+            : typeof rawMetadata?.projectId === 'string' && rawMetadata.projectId.length > 0
+              ? rawMetadata.projectId
+              : null;
+
         // Stamp tenantId so subsequent reads via collectionGroup can
         // filter on it consistently.
         await targetRef.set(
@@ -204,6 +218,7 @@ export async function consolidateZettelkasten(
             ...data,
             tenantId,
             idempotencyKey,
+            ...(rootProjectId !== null ? { projectId: rootProjectId } : {}),
             consolidatedFrom: source.collection,
             consolidatedAt: FieldValue.serverTimestamp(),
           },
