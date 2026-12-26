@@ -95,4 +95,19 @@ describe('migration registry', () => {
       expect(versions[i]).toBe(i + 1);
     }
   });
+
+  it('v5 adds metadata.canonicalKind from sourceType', () => {
+    const node = { id: 'n1', type: 'Riesgo', metadata: { sourceType: 'incident-reported' } };
+    const up = applyMigrations(node, 4, 5);
+    expect(up.schemaVersion).toBe(5);
+    expect(up.metadata.canonicalKind).toBe('incident-reported');
+  });
+
+  it('v5 is idempotent — applying twice is a no-op', () => {
+    const node = { id: 'n1', type: 'Riesgo', metadata: { sourceType: 'investigation-opened' } };
+    const once = applyMigrations(node, 4, 5);
+    const twice = applyMigrations(once, 4, 5);
+    expect(twice.metadata.canonicalKind).toBe(once.metadata.canonicalKind);
+    expect(once.metadata.canonicalKind).toBe('incident-investigation-opened');
+  });
 });

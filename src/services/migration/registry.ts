@@ -31,6 +31,8 @@
 //   throwing during a Firestore onSnapshot callback would tear down the
 //   live subscription for an entire project.
 
+import { resolveCanonicalKind } from '../zettelkasten/canonicalKindAlias.js';
+
 export interface Migration {
   /** Monotonic, dense version this migration upgrades TO. */
   version: number;
@@ -97,13 +99,37 @@ export const RISK_NODE_MIGRATIONS: Migration[] = [
       connections: Array.isArray(n.connections) ? n.connections : [],
     }),
   },
+  {
+    version: 5,
+    description: 'Add metadata.canonicalKind (the fine catalog id) to legacy nodes',
+    up: (n) => {
+      const meta = n.metadata ?? {};
+      const already = meta.canonicalKind;
+      const seed =
+        typeof already === 'string' && already.length > 0
+          ? already
+          : typeof meta.sourceType === 'string' && meta.sourceType.length > 0
+            ? meta.sourceType
+            : n.type;
+      return {
+        ...n,
+        schemaVersion: 5,
+        metadata: { ...meta, canonicalKind: resolveCanonicalKind(String(seed ?? '')) },
+      };
+    },
+    down: (n) => {
+      const meta = { ...(n.metadata ?? {}) };
+      delete meta.canonicalKind;
+      return { ...n, schemaVersion: 4, metadata: meta };
+    },
+  },
 ];
 
 /**
  * Latest schema version the app knows how to read. Bump in lockstep when
  * appending to RISK_NODE_MIGRATIONS.
  */
-export const CURRENT_RISK_NODE_VERSION = 4;
+export const CURRENT_RISK_NODE_VERSION = 5;
 
 export function getCurrentVersion(): number {
   return CURRENT_RISK_NODE_VERSION;
