@@ -7,7 +7,7 @@
 ## Measurement
 
 - Source files scanned: 8 route files + 8 background capabilities.
-- Route declarations: 255.
+- Route declarations: 254.
 - Background capabilities tracked: 8.
 - `unknown` means this pass did not find authoritative evidence; it must not be read as pass.
 - Evidence classes are intentionally separate: code presence, persistence, tenant-scoped authorization, provisioned automation, real test execution, and production evidence.
@@ -147,16 +147,15 @@
 | route | `src/AppRoutes.tsx` | `sun-tracker` | `531` | unknown | unknown | unknown | unknown | unknown |
 | route | `src/AppRoutes.tsx` | `safety-coach` | `532` | unknown | unknown | unknown | unknown | unknown |
 | route | `src/AppRoutes.tsx` | `profile` | `533` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `ai-hub` | `18` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `hub/:id` | `19` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `predictive-guard` | `20` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `knowledge-ingestion` | `21` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `academic-processor` | `22` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `risk-network` | `23` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `glossary` | `24` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `pizarra` | `25` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `calculators` | `26` | unknown | unknown | unknown | unknown | unknown |
-| route | `src/routes/AIRoutes.tsx` | `zettelkasten` | `27` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `ai-hub` | `16` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `hub/:id` | `17` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `predictive-guard` | `18` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `knowledge-ingestion` | `19` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `academic-processor` | `20` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `risk-network` | `21` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `glossary` | `22` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `pizarra` | `23` | unknown | unknown | unknown | unknown | unknown |
+| route | `src/routes/AIRoutes.tsx` | `calculators` | `24` | unknown | unknown | unknown | unknown | unknown |
 | route | `src/routes/ComplianceRoutes.tsx` | `normatives` | `55` | unknown | unknown | unknown | unknown | unknown |
 | route | `src/routes/ComplianceRoutes.tsx` | `normatives/:id` | `56` | unknown | unknown | unknown | unknown | unknown |
 | route | `src/routes/ComplianceRoutes.tsx` | `minsal-protocols` | `57` | unknown | unknown | unknown | unknown | unknown |

@@ -51,8 +51,8 @@ describe('ModuleGroupsGrid (carrusel → página dedicada, glove-friendly)', () 
     const missing = moduleGroups.filter((g) => !hubsData[g.id]);
     expect(missing).toEqual([]);
   });
-  it('el hub knowledge incluye /zettelkasten (puerta al Zettelkasten)', () => {
-    expect(hubsData['knowledge'].items.some((i: any) => i.path === '/zettelkasten')).toBe(true);
+  it('el hub knowledge NO expone /zettelkasten (PR 1B: la superficie es Red Neuronal)', () => {
+    expect(hubsData['knowledge'].items.some((i: any) => i.path === '/zettelkasten')).toBe(false);
   });
   it('renderiza ModuleHub para id="knowledge" sin mostrar modulehub-notfound', () => {
     const { unmount } = render(
@@ -63,7 +63,9 @@ describe('ModuleGroupsGrid (carrusel → página dedicada, glove-friendly)', () 
       </MemoryRouter>,
     );
     expect(screen.queryByTestId('modulehub-notfound')).toBeNull();
-    expect(screen.getByText('Zettelkasten')).toBeTruthy();
+    // PR 1B — el usuario NUNCA lee "Zettelkasten"
+    expect(screen.queryByText('Zettelkasten')).toBeNull();
+    expect(screen.getByText('Red Neuronal')).toBeTruthy();
     unmount();
   });
   it('al tocar CADA grupo se navega a /hub/:id (parametrized, not only first)', () => {
