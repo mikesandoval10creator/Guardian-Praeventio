@@ -135,7 +135,11 @@ function inferConfidence(
 // Causal chain traversal (PR F2-7 — pure BFS via `path.ts`)
 // ────────────────────────────────────────────────────────────────────────
 
-const ZK_CITATION_RE = /\(zk:([^)\s]+)\)/;
+// CodeQL js/polynomial-redos: el rango tiene que excluir '(' para que el
+// motor no pueda recorrer el mismo tramo dos veces (mismo patron que
+// src/services/mcp/projectAnalysis.ts:119). Las citas validas son (zk:id)
+// con ids sin parentesis, asi que no cambia el comportamiento.
+const ZK_CITATION_RE = /\(zk:([^()\s]+)\)/;
 
 function extractEvidenceNodeIds(
   evidences: ReadonlyArray<Evidence>,
