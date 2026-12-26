@@ -9,6 +9,7 @@ import {
   ACCEPTED_NODE_TYPE_IDS,
 } from './nodeTypes.js';
 import { VALID_ZK_NODE_TYPES } from '../../server/routes/zettelkastenNodeTypes.js';
+import { isKnownRiskNodeType } from './canonical/materializer.js';
 
 describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
   it('unions the 528 catalog IDs with the 20 legacy emitted IDs without overlap', () => {
@@ -37,5 +38,14 @@ describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
     }
 
     expect(VALID_ZK_NODE_TYPES.has('unknown-untrusted-type')).toBe(false);
+  });
+
+  it('materializer isKnownRiskNodeType accepts the same 548 IDs (no drift)', () => {
+    for (const id of ACCEPTED_NODE_TYPE_IDS) {
+      expect(isKnownRiskNodeType(id)).toBe(true);
+    }
+    expect(isKnownRiskNodeType('unknown-untrusted-type')).toBe(false);
+    expect(isKnownRiskNodeType('')).toBe(false);
+    expect(isKnownRiskNodeType(undefined)).toBe(false);
   });
 });
