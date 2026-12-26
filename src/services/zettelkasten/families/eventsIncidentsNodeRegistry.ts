@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Static catalog for the EVENTS & INCIDENTS family (60 nodes).
+// Static catalog for the EVENTS & INCIDENTS family (68 nodes).
 
 import type { FamilyNodeSpec } from './climateNodeRegistry';
 
@@ -68,4 +68,13 @@ export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('incident-investigation-opened', 'Investigacion de incidente abierta.', 'Ley-16744'),
   ROW('incident-investigation-closed', 'Investigacion de incidente cerrada.', 'Ley-16744'),
   ROW('falling-objects', 'Objetos en caida desde altura (riesgo derivado).', 'OSHA-1926-451'),
+  // PR 1C-2 — la cadena de incidente (CHAIN_TYPES, incidentFlow.ts:945) y horómetro
+  ROW('incident-reported', 'Incidente reportado (antes de la investigacion).', 'Ley-16744', 'src/server/routes/incidentFlow.ts'),
+  ROW('root-cause-identified', 'Causa raiz identificada en la investigacion.', 'ISO-45001', 'src/server/routes/incidentFlow.ts'),
+  ROW('microtraining-assigned', 'Microcapacitacion asignada tras la leccion.', 'Ley-16744', 'src/server/routes/incidentFlow.ts'),
+  ROW('microtraining-completed', 'Microcapacitacion completada.', 'Ley-16744', 'src/server/routes/incidentFlow.ts'),
+  ROW('horometro-reading', 'Lectura de horometro de un activo.', 'internal', 'src/services/zettelkasten/flows/horometroMaintenanceFlow.ts'),
+  ROW('maintenance-threshold-reached', 'Umbral de mantenimiento alcanzado.', 'internal', 'src/services/zettelkasten/flows/horometroMaintenanceFlow.ts'),
+  ROW('maintenance-task-created', 'Tarea de mantenimiento creada.', 'internal', 'src/services/zettelkasten/flows/horometroMaintenanceFlow.ts'),
+  ROW('maintenance-task-completed', 'Tarea de mantenimiento completada.', 'internal', 'src/services/zettelkasten/flows/horometroMaintenanceFlow.ts'),
 ];
