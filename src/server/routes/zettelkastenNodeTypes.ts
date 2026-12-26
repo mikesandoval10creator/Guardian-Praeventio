@@ -8,46 +8,9 @@
 // `safety-learning` and `epp_inspection`), which let a write pass locally but
 // be rejected in production.
 //
-// Adding a new generator type = add it here once.
+// PR 1C-3 — derived directly from `ACCEPTED_NODE_TYPE_IDS` (union of the
+// canonical catalog `CATALOG_NODE_TYPE_IDS` + the 20 legacy emitted types).
 
-export const VALID_ZK_NODE_TYPES: ReadonlySet<string> = new Set([
-  // Bernoulli physics generators.
-  'hidrante-pressure',
-  'misting-suppression',
-  'scaffold-uplift',
-  'confined-space-vent',
-  'gas-leak-anomaly',
-  'mining-extraction',
-  'hazmat-pipe',
-  'structural-wind',
-  'respirator-fatigue',
-  'pulmonary-altitude',
-  'micro-wind-energy',
-  'slope-stability',
-  'slam-mesh',
-  'dike-hydrostatic',
-  'gas-dispersion',
-  // Sprint 16 — wisdom-capsule learning node emitted by /api/wisdom-capsule.
-  'safety-learning',
-  // B3 (Fase 5) — on-device EPP inspection node emitted by VisionAnalyzer
-  // and BioAnalysis (`buildEppInspectionNode`). The image never leaves the
-  // device; only the classification + métricas are persisted.
-  'epp_inspection',
-  // Rescue-450 — equipment horometer maintenance flow.
-  'horometro-reading',
-  'maintenance-threshold-reached',
-  'maintenance-task-created',
-  'maintenance-task-completed',
-  // Incident-Lesson-Training PDCA flow.
-  'incident-reported',
-  'investigation-opened',
-  'root-cause-identified',
-  'lesson-published',
-  'microtraining-assigned',
-  'microtraining-completed',
-  'incident-investigation-closed',
-  // Climate/environment producer contract.
-  'CLIMATE_RISK',
-  'venturi-warning',
-  'windload-warning',
-]);
+import { ACCEPTED_NODE_TYPE_IDS } from '../../services/zettelkasten/nodeTypes.js';
+
+export const VALID_ZK_NODE_TYPES: ReadonlySet<string> = ACCEPTED_NODE_TYPE_IDS;
