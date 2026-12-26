@@ -10,8 +10,20 @@
 //   - WHEN: ventana temporal aplicable
 //   - DETERMINISTIC vs INFERRED: marca qué partes son reglas duras vs IA
 //
+// PR F2-7: conecta `findShortestPath` y `findPathToAny` (`../zettelkasten/path.js`)
+// para calcular la cadena causal real cuando el caller provee el sub-grafo en
+// memoria (`input.graph`). Sigue 100% puro (sin Firestore ni IO) y retrocompatible:
+// cuando `input.graph` se omite, el output es idéntico al anterior.
+//
 // 100% determinístico. Cada hecho se cita con (zk:id) — política
 // heredada de la contextualAssistant (C.10).
+
+import {
+  findPathToAny,
+  findShortestPath,
+  type PathNode,
+} from '../zettelkasten/path.js';
+import type { ZkEdge } from '../zettelkasten/edges.js';
 
 // ────────────────────────────────────────────────────────────────────────
 // Public types
@@ -52,6 +64,17 @@ export interface Recommendation {
   category: string;
 }
 
+export interface ExplainGraphContext {
+  /** Nodos del sub-grafo en memoria (mínimo `{ id }`). */
+  nodes: ReadonlyArray<PathNode>;
+  /** Aristas tipadas del sub-grafo en memoria. */
+  edges: ReadonlyArray<ZkEdge>;
+  /** Nodo origen explícito (opcional). */
+  fromNodeId?: string;
+  /** Nodo destino explícito (opcional). */
+  toNodeId?: string;
+}
+
 export interface ExplainedRecommendation {
   recommendation: Recommendation;
   /** WHY: hechos que respaldan la recomendación. */
@@ -67,6 +90,14 @@ export interface ExplainedRecommendation {
   llmInferenceShare: number;
   /** LLM share exacto (sin redondeo) — usar para comparaciones de umbrales. */
   llmInferenceShareExact: number;
+  /**
+   * Cadena causal ordenada de nodeIds calculada vía BFS (`path.ts`).
+   * Solo se incluye cuando `input.graph` fue provisto. Vacía si el grafo está
+   * vacío o los nodos están desconectados (nunca inventa caminos).
+   */
+  causalChain?: string[];
+  /** Citas `(zk:id)` en orden correspondientes a `causalChain`. */
+  causalChainCitations?: string[];
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -101,12 +132,122 @@ function inferConfidence(
 }
 
 // ────────────────────────────────────────────────────────────────────────
+// Causal chain traversal (PR F2-7 — pure BFS via `path.ts`)
+// ────────────────────────────────────────────────────────────────────────
+
+// CodeQL js/polynomial-redos: el rango tiene que excluir '(' para que el
+// motor no pueda recorrer el mismo tramo dos veces (mismo patron que
+// src/services/mcp/projectAnalysis.ts:119). Las citas validas son (zk:id)
+// con ids sin parentesis, asi que no cambia el comportamiento.
+const ZK_CITATION_RE = /\(zk:([^()\s]+)\)/;
+
+function extractEvidenceNodeIds(
+  evidences: ReadonlyArray<Evidence>,
+  nodeIdSet: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string | undefined) => {
+    if (!id || seen.has(id) || !nodeIdSet.has(id)) return;
+    seen.add(id);
+    out.push(id);
+  };
+
+  for (const e of evidences) {
+    const match = typeof e.citation === 'string' ? ZK_CITATION_RE.exec(e.citation) : null;
+    if (match?.[1]) {
+      push(match[1]);
+    } else if (e.kind === 'graph_node') {
+      push(e.id);
+    }
+  }
+  return out;
+}
+
+function resolveCausalChain(
+  recommendation: Recommendation,
+  evidences: ReadonlyArray<Evidence>,
+  graph: ExplainGraphContext,
+): string[] {
+  if (!graph.nodes || graph.nodes.length === 0 || !graph.edges || graph.edges.length === 0) {
+    return [];
+  }
+
+  const nodeIdSet = new Set<string>();
+  for (const n of graph.nodes) {
+    if (typeof n.id === 'string' && n.id.length > 0) {
+      nodeIdSet.add(n.id);
+    }
+  }
+  if (nodeIdSet.size === 0) return [];
+
+  const evidenceNodeIds = extractEvidenceNodeIds(evidences, nodeIdSet);
+  const explicitFrom = graph.fromNodeId && nodeIdSet.has(graph.fromNodeId)
+    ? graph.fromNodeId
+    : undefined;
+  const explicitTo = graph.toNodeId && nodeIdSet.has(graph.toNodeId)
+    ? graph.toNodeId
+    : undefined;
+
+  if (explicitFrom && explicitTo) {
+    return findShortestPath(graph.nodes, graph.edges, explicitFrom, explicitTo) ?? [];
+  }
+
+  if (explicitFrom) {
+    const targets = new Set<string>(
+      evidenceNodeIds.filter((id) => id !== explicitFrom),
+    );
+    if (nodeIdSet.has(recommendation.id) && recommendation.id !== explicitFrom) {
+      targets.add(recommendation.id);
+    }
+    return findPathToAny(graph.nodes, graph.edges, explicitFrom, targets)?.path ?? [];
+  }
+
+  if (explicitTo) {
+    for (const startId of evidenceNodeIds) {
+      if (startId === explicitTo) continue;
+      const found = findShortestPath(graph.nodes, graph.edges, startId, explicitTo);
+      if (found) return found;
+    }
+    return [];
+  }
+
+  if (evidenceNodeIds.length >= 2) {
+    for (const startId of evidenceNodeIds) {
+      const targetSet = new Set<string>(
+        evidenceNodeIds.filter((id) => id !== startId),
+      );
+      const hit = findPathToAny(graph.nodes, graph.edges, startId, targetSet);
+      if (hit) return hit.path;
+    }
+    return [];
+  }
+
+  if (
+    evidenceNodeIds.length === 1
+    && nodeIdSet.has(recommendation.id)
+    && recommendation.id !== evidenceNodeIds[0]
+  ) {
+    const onlyEvidenceId = evidenceNodeIds[0];
+    return (
+      findShortestPath(graph.nodes, graph.edges, onlyEvidenceId, recommendation.id)
+      ?? findShortestPath(graph.nodes, graph.edges, recommendation.id, onlyEvidenceId)
+      ?? []
+    );
+  }
+
+  return [];
+}
+
+// ────────────────────────────────────────────────────────────────────────
 // Builder
 // ────────────────────────────────────────────────────────────────────────
 
 export interface ExplainInput {
   recommendation: Recommendation;
   evidences: Evidence[];
+  /** Sub-grafo opcional en memoria para derivar la cadena causal real con `path.ts`. */
+  graph?: ExplainGraphContext;
 }
 
 const KIND_LABEL: Record<EvidenceKind, string> = {
@@ -120,7 +261,7 @@ const KIND_LABEL: Record<EvidenceKind, string> = {
 };
 
 export function explainRecommendation(input: ExplainInput): ExplainedRecommendation {
-  const { recommendation, evidences } = input;
+  const { recommendation, evidences, graph } = input;
   // Codex P2 PR #107: si caller proporciona weight, usar weighted share.
   // Sin weights → fallback a count-based.
   const totalWeight = evidences.reduce((s, e) => s + (e.weight ?? 1), 0);
@@ -165,6 +306,24 @@ export function explainRecommendation(input: ExplainInput): ExplainedRecommendat
     }
   }
 
+  // PR F2-7 — Cadena causal opcional cuando `input.graph` viene presente.
+  let causalChain: string[] | undefined;
+  let causalChainCitations: string[] | undefined;
+  if (graph !== undefined) {
+    causalChain = resolveCausalChain(recommendation, evidences, graph);
+    causalChainCitations = causalChain.map((id) => `(zk:${id})`);
+    if (causalChainCitations.length > 0) {
+      md += '\n#### Cadena causal\n';
+      md += `${causalChainCitations.join(' → ')}\n`;
+      for (const cite of causalChainCitations) {
+        if (!seen.has(cite)) {
+          seen.add(cite);
+          citations.push(cite);
+        }
+      }
+    }
+  }
+
   const isFullyDeterministic = llmCount === 0 && evidences.length > 0;
 
   return {
@@ -179,6 +338,7 @@ export function explainRecommendation(input: ExplainInput): ExplainedRecommendat
     // (redondeado, solo para UI).
     llmInferenceShare: Math.round(llmShare * 100) / 100,
     llmInferenceShareExact: llmShare,
+    ...(causalChain !== undefined ? { causalChain, causalChainCitations } : {}),
   };
 }
 
