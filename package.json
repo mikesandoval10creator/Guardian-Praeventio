@@ -137,7 +137,7 @@
     "@capacitor-community/sqlite": "^8.1.1",
     "@capacitor/android": "^8.6.2",
     "@capacitor/core": "8.5.1",
-    "@capacitor/geolocation": "^8.2.4",
+    "@capacitor/geolocation": "^9.0.1",
     "@capacitor/ios": "^8.6.2",
     "@capacitor/motion": "^8.0.1",
     "@capacitor/preferences": "^8.0.1",
