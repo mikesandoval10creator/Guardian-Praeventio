@@ -18,6 +18,8 @@
 // hermets + reuso en migración offline (CLI) sin tocar emulador.
 
 import type { RiskNodePayload, RiskNodeSeverity, RiskNodeType } from '../types.js';
+// PR 1C-3 — allowlist unificado: catálogo (528) + los 20 legacy que se emiten hoy.
+import { ACCEPTED_NODE_TYPE_IDS } from '../nodeTypes.js';
 
 // ────────────────────────────────────────────────────────────────────────
 // Public types
@@ -83,39 +85,10 @@ export const MATERIALIZER_LIMITS = {
   extraTag: 128,
 } as const;
 
-const SUPPORTED_RISK_NODE_TYPES = new Set<string>([
-  'hidrante-pressure',
-  'misting-suppression',
-  'scaffold-uplift',
-  'confined-space-vent',
-  'gas-leak-anomaly',
-  'mining-extraction',
-  'hazmat-pipe',
-  'structural-wind',
-  'respirator-fatigue',
-  'pulmonary-altitude',
-  'micro-wind-energy',
-  'slope-stability',
-  'slam-mesh',
-  'dike-hydrostatic',
-  'gas-dispersion',
-  'safety-learning',
-  'epp_inspection',
-  'horometro-reading',
-  'maintenance-threshold-reached',
-  'maintenance-task-created',
-  'maintenance-task-completed',
-  'incident-reported',
-  'investigation-opened',
-  'root-cause-identified',
-  'lesson-published',
-  'microtraining-assigned',
-  'microtraining-completed',
-  'incident-investigation-closed',
-  'CLIMATE_RISK',
-  'venturi-warning',
-  'windload-warning',
-]);
+// PR 1C-3 — derivado del allowlist unificado (catálogo 528 + 20 legacy). Antes era
+// un Set literal de 31 que quedaba atrás del catálogo; ahora es la misma fuente
+// que VALID_ZK_NODE_TYPES, así los dos no pueden driftar.
+const SUPPORTED_RISK_NODE_TYPES: ReadonlySet<string> = ACCEPTED_NODE_TYPE_IDS;
 
 const VALID_SEVERITIES = new Set<RiskNodeSeverity>([
   'info',
