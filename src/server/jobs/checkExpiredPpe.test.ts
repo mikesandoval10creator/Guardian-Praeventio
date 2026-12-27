@@ -11,8 +11,17 @@
 // DETERMINISTIC id (`epp-expiry_{assignmentId}`), so expiry → hallazgo no
 // longer depends on a human remembering the push notification.
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { checkExpiredPpe } from './checkExpiredPpe';
+
+// Fase 3 (2026-12-27) — el job ahora emite `epp-replacement-due` al ZK via
+// serverWriteNodes. Sin este mock los tests intentarían escribir con el
+// firebase-admin real (no inicializado). El default resuelve; se sobreescribe
+// por test con mockResolvedValueOnce / mockRejectedValueOnce.
+const serverWriteNodesMock = vi.hoisted(() => vi.fn());
+vi.mock('../services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: serverWriteNodesMock,
+}));
 
 interface AssignmentSeed {
   id: string;
@@ -591,5 +600,128 @@ describe('checkExpiredPpe', () => {
     expect(result.expired).toBe(201);
     expect(new Set(assignmentUpdates.map((u) => u.assignmentId)).size).toBe(201);
     expect(findingsSet).toHaveLength(201);
+  });
+});
+
+// ── Fase 3 (2026-12-27) — emisión al grafo (epp-replacement-due) ─────────────
+// El job escribe el nodo al Zettelkasten tras el flip a `expired`. Best-effort:
+// el assignment y el finding ya quedaron hechos, así que un fallo del grafo no
+// revierte nada ni bloquea el audit.
+describe('checkExpiredPpe — emisión al grafo', () => {
+  const NOW = new Date('2026-05-05T12:00:00Z');
+
+  beforeEach(() => {
+    serverWriteNodesMock.mockReset();
+    serverWriteNodesMock.mockResolvedValue({ ok: true, ids: ['n-1'], queued: 0 });
+  });
+
+  it('emite epp-replacement-due con el projectId y actor de sistema', async () => {
+    const { db } = makeFakeDb([
+      {
+        id: 'p-zk',
+        assignments: [
+          {
+            id: 'a-zk',
+            data: {
+              workerId: 'w1',
+              workerName: 'Alice',
+              eppItemId: 'casco',
+              eppItemName: 'Casco',
+              expiresAt: '2026-04-01T00:00:00Z',
+              status: 'active',
+              criticality: 'critical',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const result = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+    });
+
+    expect(result.expired).toBe(1);
+    expect(serverWriteNodesMock).toHaveBeenCalledOnce();
+    const [nodes, ctx, actor] = serverWriteNodesMock.mock.calls[0];
+    expect(ctx).toEqual({ projectId: 'p-zk' });
+    expect(actor).toEqual({ createdBy: 'system', createdByEmail: null });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'epp-replacement-due',
+      severity: 'high',
+      metadata: expect.objectContaining({
+        assignmentId: 'a-zk',
+        workerId: 'w1',
+        eppItemId: 'casco',
+        eppItemName: 'Casco',
+        expiresAt: '2026-04-01T00:00:00Z',
+      }),
+    });
+    expect(nodes[0].connections).toEqual([]);
+    expect(nodes[0].title).toContain('Casco');
+  });
+
+  it('si la escritura al grafo falla, el assignment igual queda expired (best-effort)', async () => {
+    serverWriteNodesMock.mockRejectedValue(new Error('zk down'));
+    const { db, auditAdded, findingsSet, assignmentUpdates } = makeFakeDb([
+      {
+        id: 'p-zk2',
+        assignments: [
+          {
+            id: 'a-zk2',
+            data: {
+              workerId: 'w2',
+              eppItemName: 'Guantes',
+              expiresAt: '2026-04-01T00:00:00Z',
+              status: 'active',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const result = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+    });
+
+    // El reapeo NO se rompe por el grafo.
+    expect(result.expired).toBe(1);
+    expect(assignmentUpdates).toHaveLength(1);
+    expect(assignmentUpdates[0].patch.status).toBe('expired');
+    expect(findingsSet).toHaveLength(1);
+    expect(auditAdded).toHaveLength(1);
+    expect(auditAdded[0].action).toBe('ppe.expired');
+  });
+
+  it('un assignment NO vencido no emite nada al grafo', async () => {
+    const { db } = makeFakeDb([
+      {
+        id: 'p-zk3',
+        assignments: [
+          {
+            id: 'a-zk3',
+            data: {
+              workerId: 'w3',
+              eppItemName: 'Arnés',
+              expiresAt: '2027-01-01T00:00:00Z',
+              status: 'active',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const result = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+    });
+
+    expect(result.expired).toBe(0);
+    expect(serverWriteNodesMock).not.toHaveBeenCalled();
   });
 });
