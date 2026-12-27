@@ -39,6 +39,8 @@ import {
   type ShiftWorker,
 } from '../../services/circadian/circadianRhythmService.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 
 const router = Router();
@@ -112,6 +114,50 @@ router.post(
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const report = assessAlertness(body);
+      // Best-effort ZK node emission: severity maps from report.level (not raw
+      // alertnessScore), recommendations array is flattened to a scalar string,
+      // and actor is the calling human user (not 'system').
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Alerta circadiana: ${report.level} (${report.window})`,
+          description:
+            `Ventana ${report.window}, alerta ${report.alertnessScore}/100, nivel ${report.level}.` +
+            (report.blockCriticalOps ? ' Bloquea operaciones criticas.' : ''),
+          type: 'circadian-alertness-assessment',
+          severity:
+            report.level === 'critical'
+              ? 'high'
+              : report.level === 'low'
+                ? 'medium'
+                : report.level === 'moderate'
+                  ? 'low'
+                  : 'info',
+          metadata: {
+            window: report.window,
+            alertnessScore: report.alertnessScore,
+            level: report.level,
+            blockCriticalOps: report.blockCriticalOps,
+            recommendations: report.recommendations.join(' | '),
+            localHour: body.localHour,
+            sleepHoursLast24h: body.sleepHoursLast24h,
+            consecutiveNightShifts: body.consecutiveNightShifts,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('circadian.assessAlertness.zk_node_write_failed', {
+          projectId,
+          level: report.level,
+          err: String(zkErr),
+        });
+      }
       return res.json({ report });
     } catch (err) {
       logger.error?.('circadian.assessAlertness.error', err);

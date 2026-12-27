@@ -19,6 +19,7 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -29,7 +30,11 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
   verifyAuth: (req: Request, res: Response, next: NextFunction) => {
     const uid = req.header('x-test-uid');
     if (!uid) return void res.status(401).json({ error: 'unauthorized' });
-    (req as Request & { user: { uid: string } }).user = { uid };
+    const email = req.header('x-test-email');
+    (req as Request & { user: { uid: string; email?: string } }).user = {
+      uid,
+      ...(email ? { email } : {}),
+    };
     next();
   },
 }));
@@ -39,8 +44,12 @@ vi.mock('../../utils/logger.js', () => ({
 vi.mock('../../services/observability/index.js', () => ({
   getErrorTracker: () => ({ captureException: vi.fn() }),
 }));
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
 
 import circadianRouter from '../../server/routes/circadian.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 import {
   classifyCircadianWindow,
@@ -61,6 +70,8 @@ const uid = { 'x-test-uid': 'u1' };
 
 beforeEach(() => {
   H.db = createFakeFirestore();
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-circ-1'] });
+  vi.mocked(logger.warn).mockClear();
   // Caller u1 is a member of project p1; project p2 exists but excludes u1.
   H.db._seed('projects/p1', { members: ['u1'], createdBy: 'owner' });
   H.db._seed('projects/p2', { members: ['someone-else'], createdBy: 'owner' });
@@ -225,6 +236,84 @@ describe('POST /:projectId/circadian/assess-alertness', () => {
       .send({ localHour: 10, sleepHoursLast24h: 8, consecutiveNightShifts: 0 });
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('forbidden');
+  });
+
+  it('emits circadian-alertness-assessment node for a fatigued night worker (localHour 3)', async () => {
+    const input: CircadianInput = {
+      localHour: 3,
+      sleepHoursLast24h: 3,
+      consecutiveNightShifts: 6,
+      mentalLoadRating: 9,
+    };
+    const res = await request(buildApp())
+      .post(url)
+      .set({ ...uid, 'x-test-email': 'sup@example.com' })
+      .send(input);
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: 'p1' });
+    expect(actor).toEqual({ createdBy: 'u1', createdByEmail: 'sup@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'circadian-alertness-assessment',
+      severity: 'high',
+      title: 'Alerta circadiana: critical (low_alert)',
+      connections: [],
+      references: [],
+      metadata: {
+        window: 'low_alert',
+        alertnessScore: 0,
+        level: 'critical',
+        blockCriticalOps: true,
+        localHour: 3,
+        sleepHoursLast24h: 3,
+        consecutiveNightShifts: 6,
+        projectId: 'p1',
+      },
+    });
+    expect(typeof nodes[0].metadata.recommendations).toBe('string');
+  });
+
+  it('still returns 200 with report when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+    const input: CircadianInput = {
+      localHour: 10,
+      sleepHoursLast24h: 8,
+      consecutiveNightShifts: 0,
+    };
+    const res = await request(buildApp()).post(url).set(uid).send(input);
+
+    expect(res.status).toBe(200);
+    expect(res.body.report).toEqual(assessAlertness(input));
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'circadian.assessAlertness.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: 'p1',
+        level: 'high',
+      }),
+    );
+  });
+
+  it('does not emit a ZK node on invalid input (400)', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set(uid)
+      .send({ localHour: 10, sleepHoursLast24h: 25, consecutiveNightShifts: 0 });
+    expect(res.status).toBe(400);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 });
 
