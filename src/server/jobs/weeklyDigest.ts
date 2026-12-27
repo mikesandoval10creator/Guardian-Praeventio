@@ -32,6 +32,8 @@ import {
   awardDaysMilestones,
   type MinimalDb,
 } from '../../services/gamification/daysWithoutIncident.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 const SUPERVISOR_ROLES = new Set([
   'supervisor',
@@ -382,6 +384,50 @@ export async function runWeeklyDigest(
       errors: batch.failed,
       stats,
     });
+
+    // Best-effort ZK snapshot after email delivery so a graph write error
+    // never blocks or delays the supervisor digest. Uses fixed weekStart/
+    // weekEnd (no generatedAt/new Date()) so nodeIdFor SHA-256 is stable on
+    // re-runs of the same week. topRisks is flattened to a scalar string
+    // because RiskNodePayload.metadata forbids nested arrays/objects.
+    try {
+      const topRisksSummary = stats.topRisks
+        .map((r) => `${r.label}:${r.count}`)
+        .join('|');
+      const zkNodePayload: RiskNodePayload = {
+        title: `Digest semanal: ${stats.projectName} (${stats.weekStart.slice(0, 10)})`,
+        description:
+          `Semana ${stats.weekStart.slice(0, 10)}..${stats.weekEnd.slice(0, 10)}: ` +
+          `${stats.findingsCreated} hallazgos, ${stats.processesCompleted} procesos, ` +
+          `${stats.daysWithoutIncident} dias sin incidente.`,
+        type: 'weekly-digest-snapshot',
+        severity: stats.partial ? 'low' : 'info',
+        metadata: {
+          weekStart: stats.weekStart,
+          weekEnd: stats.weekEnd,
+          findingsCreated: stats.findingsCreated,
+          findingsClosed: stats.findingsClosed,
+          processesCompleted: stats.processesCompleted,
+          crewXpGained: stats.crewXpGained,
+          daysWithoutIncident: stats.daysWithoutIncident,
+          partial: stats.partial === true,
+          topRisks: topRisksSummary,
+          projectId,
+        },
+        connections: [],
+        references: [],
+      };
+      await serverWriteNodes(
+        [zkNodePayload],
+        { projectId },
+        { createdBy: 'system', createdByEmail: null },
+      );
+    } catch (zkErr) {
+      logger.warn?.('weekly_digest.zk_node_write_failed', {
+        projectId,
+        err: String(zkErr),
+      });
+    }
   }
 
   return result;
