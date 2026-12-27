@@ -63,6 +63,12 @@ export type RiskNodeType =
   | 'maintenance-task-created'
   | 'maintenance-task-completed'
   | IncidentLessonTrainingNodeType
+  // Fase 3 (2026-12-27) — man-down graduated escalation cron. El id ya existe en
+  // el catálogo (families/eventsIncidentsNodeRegistry.ts:13) y en el allowlist
+  // unificado (ACCEPTED_NODE_TYPE_IDS), pero `RiskNodePayload.type` exige la
+  // unión TypeScript, que no lo incluía: `runManDownEscalation` emitía nada.
+  // Ver `src/server/routes/maintenance.ts` (closure `notify`).
+  | 'man-down-confirmed'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

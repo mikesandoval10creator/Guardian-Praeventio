@@ -50,6 +50,8 @@ const H = vi.hoisted(() => ({
   // Ticket 3cdaa66d-73fe-813d-acc0-c492f677ee16: el housekeeping ahora audita
   // la expiracion de work permits con actor de sistema.
   auditServerEvent: vi.fn(),
+  // Fase 3 (2026-12-27): el closure notify del man-down emite un nodo al grafo.
+  serverWriteNodes: vi.fn(),
 }));
 
 // ── firebase-admin mock ───────────────────────────────────────────────────────
@@ -139,6 +141,12 @@ vi.mock("../../server/jobs/runLoneWorkerEscalation.js", () => ({
 
 vi.mock("../../server/jobs/runManDownEscalation.js", () => ({
   runManDownEscalationCron: H.runManDownEscalationCron,
+}));
+
+// Fase 3 (2026-12-27) — el closure notify del man-down emite man-down-confirmed
+// al grafo via serverWriteNodes. Mock para poder asertar la llamada.
+vi.mock("../../server/services/serverZkNodeWriter.js", () => ({
+  serverWriteNodes: H.serverWriteNodes,
 }));
 
 vi.mock("../../server/jobs/runExceptionAutoExpire.js", () => ({
@@ -1215,6 +1223,145 @@ describe("POST /api/maintenance/run-man-down-escalation", () => {
       },
     });
     expect(res.body.notifications.delivered).toBe(1);
+  });
+
+  // ── Fase 3 (2026-12-27) — emisión al grafo (man-down-confirmed) ────────────
+  // El closure notify escribe el nodo al Zettelkasten. Best-effort: el page FCM
+  // y el marker ya ocurrieron, así que un fallo del grafo NO rompe el flujo.
+
+  it("200 — el escalation emite man-down-confirmed al grafo con el projectId", async () => {
+    H.serverWriteNodes.mockResolvedValueOnce({ ok: true, ids: ["n-1"], queued: 0 });
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({ id: "proj-md-zk", data: () => ({}) });
+        return 1;
+      },
+    );
+    H.runManDownEscalationCron.mockImplementationOnce(
+      async (deps: { notify?: (info: unknown) => Promise<void> }) => {
+        await deps.notify?.({
+          eventId: "evt-zk-1",
+          workerId: "w-zk-1",
+          workerName: "Ana",
+          level: "emergency_services",
+          triggeredAtIso: "2026-05-12T11:58:00Z",
+          message: "Protocolo emergencia",
+          location: { lat: -33.45, lng: -70.66 },
+        });
+        return {
+          eventsScanned: 1,
+          escalationsEmitted: 1,
+          escalationsSkippedIdempotent: 0,
+          byLevel: { supervisor: 0, brigade: 0, emergency_services: 1 },
+          startedAtIso: new Date().toISOString(),
+          finishedAtIso: new Date().toISOString(),
+          errors: 0,
+        };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledOnce();
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0];
+    expect(ctx).toEqual({ projectId: "proj-md-zk" });
+    expect(actor).toEqual({ createdBy: "system", createdByEmail: null });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: "man-down-confirmed",
+      severity: "high",
+      metadata: expect.objectContaining({
+        eventId: "evt-zk-1",
+        workerId: "w-zk-1",
+        level: "emergency_services",
+        triggeredAtIso: "2026-05-12T11:58:00Z",
+      }),
+    });
+    expect(nodes[0].connections).toEqual([]);
+  });
+
+  it("200 — si la escritura al grafo falla, el flujo sigue (best-effort)", async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error("zk down"));
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({ id: "proj-md-zk2", data: () => ({}) });
+        return 1;
+      },
+    );
+    H.runManDownEscalationCron.mockImplementationOnce(
+      async (deps: { notify?: (info: unknown) => Promise<void> }) => {
+        await deps.notify?.({
+          eventId: "evt-zk-2",
+          workerId: "w-zk-2",
+          workerName: "Luis",
+          level: "supervisor",
+          triggeredAtIso: "2026-05-12T11:58:00Z",
+          message: "Alerta supervisor",
+          location: null,
+        });
+        return {
+          eventsScanned: 1,
+          escalationsEmitted: 1,
+          escalationsSkippedIdempotent: 0,
+          byLevel: { supervisor: 1, brigade: 0, emergency_services: 0 },
+          startedAtIso: new Date().toISOString(),
+          finishedAtIso: new Date().toISOString(),
+          errors: 0,
+        };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    // El FCM page se entregó y el audit_logs corrió — el fallo del grafo no rompe.
+    expect(res.status).toBe(200);
+    expect(H.sendMulticastChunked).toHaveBeenCalledOnce();
+    expect(res.body.errors).toBe(0);
+  });
+
+  it("200 — sin escalaciones (skippedIdempotent) NO emite nodo al grafo", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({ id: "proj-md-zk3", data: () => ({}) });
+        return 1;
+      },
+    );
+    H.runManDownEscalationCron.mockImplementationOnce(async () => ({
+      eventsScanned: 1,
+      escalationsEmitted: 0,
+      escalationsSkippedIdempotent: 1,
+      byLevel: { supervisor: 0, brigade: 0, emergency_services: 0 },
+      startedAtIso: new Date().toISOString(),
+      finishedAtIso: new Date().toISOString(),
+      errors: 0,
+    }));
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 
   // Drive the REAL notify closure through a cron mock that propagates notify's
