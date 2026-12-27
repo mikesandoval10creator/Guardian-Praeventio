@@ -120,6 +120,11 @@ export type RiskNodeType =
   // mismo PR: el diagrama corbatín no tenía id. Ver `src/server/routes/bowtie.ts`
   // (`build`).
   | 'bowtie-analysis'
+  // Fase 4 (2026-12-27) — BBS (Behavior-Based Safety) observation route. Nodo
+  // NUEVO del catálogo (families/workflowComplianceNodeRegistry.ts), agregado en
+  // este mismo PR: solo existía anomaly-detection-behavior. Privacidad: areaId,
+  // nunca workerUid. Ver `src/server/routes/bbs.ts` (`record-observation`).
+  | 'bbs-observation'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'
