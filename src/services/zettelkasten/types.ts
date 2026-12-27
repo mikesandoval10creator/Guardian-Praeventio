@@ -74,6 +74,11 @@ export type RiskNodeType =
   // `RiskNodePayload.type` exige la unión TypeScript, que no lo incluía:
   // `checkExpiredPpe` no emitía nada. Ver `src/server/jobs/checkExpiredPpe.ts`.
   | 'epp-replacement-due'
+  // Fase 3 (2026-12-27) — work permit auto-expire cron. El id ya existe en el
+  // catálogo (families/eventsIncidentsNodeRegistry.ts:62, «Permiso expirado»),
+  // pero `RiskNodePayload.type` exige la unión TypeScript, que no lo incluía.
+  // Ver el closure `notifyExpired` en `src/server/routes/maintenance.ts`.
+  | 'permit-expired'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

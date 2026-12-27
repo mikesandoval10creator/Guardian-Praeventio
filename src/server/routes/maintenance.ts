@@ -1305,6 +1305,46 @@ router.post(
                   permitId: docId,
                   workerUid: doc?.workerUid ?? null,
                 });
+              // Fase 3 (2026-12-27) — emitir el nodo `permit-expired` al grafo.
+              // Best-effort y fault-isolated: el permiso ya quedó `expired` y la
+              // notificación in-app ya se escribió — un fallo del grafo no revierte
+              // nada. El audit `work_permits.auto_expired` viene después (regla #3).
+              // La emisión usa campos fijos del doc: el barrido es idempotente
+              // (status 'active' -> 'expired'), así que un nodo por permiso.
+              try {
+                const zkNodePayload: RiskNodePayload = {
+                  title: `Permiso de trabajo vencido: ${docId}`,
+                  description:
+                    `El permiso de trabajo ${docId}${doc.kind ? ` (${doc.kind})` : ""} ` +
+                    `venció el ${doc.validUntil ?? "fecha no registrada"}. ` +
+                    `Renovar o retirar la autorización antes de continuar la faena.`,
+                  type: "permit-expired",
+                  severity: "high",
+                  metadata: {
+                    permitId: docId,
+                    workerUid: doc.workerUid ?? null,
+                    kind: doc.kind ?? null,
+                    validUntil: doc.validUntil ?? null,
+                    expiredAt: new Date().toISOString(),
+                  },
+                  connections: [],
+                  references: [],
+                };
+                await serverWriteNodes(
+                  [zkNodePayload],
+                  { projectId },
+                  { createdBy: "system", createdByEmail: null },
+                );
+              } catch (zkErr) {
+                logger.warn?.(
+                  "[maintenance] work-permit zk node write failed",
+                  {
+                    projectId,
+                    permitId: docId,
+                    err: String(zkErr),
+                  },
+                );
+              }
             },
           });
           workPermits.scanned += r.scanned;
