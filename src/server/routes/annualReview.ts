@@ -28,6 +28,8 @@ import {
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 
 const router = Router();
@@ -444,6 +446,43 @@ router.post(
       }
       if (result.kind === 'concluded') {
         return res.status(409).json({ error: 'review_already_concluded' });
+      }
+      // Best-effort ZK node emission BEFORE auditServerEvent (rule #3).
+      // Idempotency is guaranteed by the transaction's isConcluded check
+      // (a second conclude returns 409). Severity 'info': governance milestone.
+      try {
+        const snap = result.next;
+        const zkNodePayload: RiskNodePayload = {
+          title: `Revision anual SGI ${snap.fiscalYear}`,
+          description:
+            `Revision anual ${snap.fiscalYear}: ${snap.objectives.length} objetivos, ` +
+            `conclusion firmada por ${snap.signedOffByName ?? snap.signedOffByUid ?? 'sin firmante'}.`,
+          type: 'annual-sgi-review',
+          severity: 'info',
+          metadata: {
+            fiscalYear: snap.fiscalYear,
+            objectiveCount: snap.objectives.length,
+            evidenceCount: snap.evidences.length,
+            signedOffByUid: snap.signedOffByUid ?? null,
+            signedOffByName: snap.signedOffByName ?? null,
+            concludedAt: snap.concludedAt,
+            isConcluded: snap.isConcluded,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('annualReview.conclude.zk_node_write_failed', {
+          projectId,
+          year: body.year,
+          err: String(zkErr),
+        });
       }
       await auditServerEvent(req, 'annualReview.conclude', 'annual_review', {
         year: body.year,

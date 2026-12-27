@@ -14,6 +14,7 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -27,9 +28,11 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
-    (req as Request & { user: { uid: string; role?: string } }).user = {
+    const email = req.header('x-test-email');
+    (req as Request & { user: { uid: string; role?: string; email?: string } }).user = {
       uid,
       role: req.header('x-test-role') ?? undefined,
+      ...(email ? { email } : {}),
     };
     next();
   },
@@ -52,8 +55,12 @@ vi.mock('../../services/auth/projectMembership.js', async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return { ...actual, assertProjectMember: vi.fn(async () => undefined) };
 });
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
 
 import annualReviewRouter from '../../server/routes/annualReview.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 import {
   assertProjectMember,
@@ -156,6 +163,8 @@ function seedReviewWithObjective() {
 
 beforeEach(() => {
   vi.mocked(assertProjectMember).mockReset().mockResolvedValue(undefined as never);
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-ar-1'] });
+  vi.mocked(logger.warn).mockClear();
   H.db = createFakeFirestore();
   seedProject();
 });
@@ -661,6 +670,87 @@ describe('POST /annual-review/conclude', () => {
     expect(res.body).not.toHaveProperty('submittedTo');
     expect(res.body).not.toHaveProperty('pushedTo');
     expect(res.body).not.toHaveProperty('sentToOrganismo');
+  });
+
+  it('emits annual-sgi-review node with governance metadata and human actor on conclude', async () => {
+    seedReviewWithObjective();
+    const res = await request(buildApp())
+      .post(`${BASE}/conclude`)
+      .set({ ...AUTH, 'x-test-email': 'gerente@example.com' })
+      .send(validBody);
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: P });
+    expect(actor).toEqual({ createdBy: UID, createdByEmail: 'gerente@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'annual-sgi-review',
+      severity: 'info',
+      title: `Revision anual SGI ${YEAR}`,
+      connections: [],
+      references: [],
+      metadata: {
+        fiscalYear: YEAR,
+        objectiveCount: 1,
+        evidenceCount: 0,
+        signedOffByUid: 'manager1',
+        signedOffByName: 'Ana González',
+        isConcluded: true,
+        projectId: P,
+      },
+    });
+    expect(typeof nodes[0].metadata.concludedAt).toBe('string');
+  });
+
+  it('still returns 200 and writes audit_logs when serverWriteNodes rejects (best-effort)', async () => {
+    seedOpenReview();
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+
+    const res = await request(buildApp())
+      .post(`${BASE}/conclude`)
+      .set(AUTH)
+      .send(validBody);
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    const audits = Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('audit_logs/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    expect(audits.some((r) => r.action === 'annualReview.conclude')).toBe(true);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'annualReview.conclude.zk_node_write_failed',
+      expect.objectContaining({ projectId: P, year: YEAR }),
+    );
+  });
+
+  it('does not emit a ZK node on 404 (missing) or 409 (already concluded)', async () => {
+    const notFound = await request(buildApp())
+      .post(`${BASE}/conclude`)
+      .set(AUTH)
+      .send(validBody);
+    expect(notFound.status).toBe(404);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
+
+    seedConcludedReview();
+    const conflict = await request(buildApp())
+      .post(`${BASE}/conclude`)
+      .set(AUTH)
+      .send(validBody);
+    expect(conflict.status).toBe(409);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 });
 
