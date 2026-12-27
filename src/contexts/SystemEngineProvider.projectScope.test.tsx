@@ -59,6 +59,7 @@ import {
   SystemEngineProvider,
   __resetSystemEngineProviderForTests,
 } from './SystemEngineProvider';
+import { listPolicies, policiesFor } from '../services/systemEngine/policies';
 
 beforeEach(() => {
   __resetSystemEngineProviderForTests();
@@ -90,5 +91,25 @@ describe('SystemEngineProvider — project scoping', () => {
 
     const filter = H.useSystemEvent.mock.calls[0][0] as Record<string, unknown>;
     expect(filter.projectId).toBeUndefined();
+  });
+
+  it('registers zettelkasten_health alongside the existing default policies', () => {
+    render(
+      <SystemEngineProvider tenantId="default" enabled>
+        <div />
+      </SystemEngineProvider>,
+    );
+
+    const ids = listPolicies().map((p) => p.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        'geofence_to_sos',
+        'tier_change_reactivity',
+        'zettelkasten_health',
+      ]),
+    );
+    expect(policiesFor('zettelkasten_health_changed').map((p) => p.id)).toEqual([
+      'zettelkasten_health',
+    ]);
   });
 });
