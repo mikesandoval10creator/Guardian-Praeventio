@@ -38,6 +38,7 @@ import { ALL_EVENT_TYPES } from '../services/systemEngine/eventTypes';
 import { registerPolicy, __resetRegistryForTests } from '../services/systemEngine/policies';
 import { geofenceToSosPolicy } from '../services/systemEngine/policies/geofenceToSos';
 import { tierChangeReactivityPolicy } from '../services/systemEngine/policies/tierChangeReactivity';
+import { zettelkastenHealthPolicy } from '../services/systemEngine/policies/zettelkastenHealthPolicy';
 import { logger } from '../utils/logger';
 
 export interface SystemEngineProviderProps {
@@ -59,6 +60,7 @@ function registerDefaultPolicies(): void {
   try {
     registerPolicy(geofenceToSosPolicy);
     registerPolicy(tierChangeReactivityPolicy);
+    registerPolicy(zettelkastenHealthPolicy);
     policiesRegistered = true;
   } catch (err) {
     // Idempotent: if a hot reload re-registers, the duplicate-id check
