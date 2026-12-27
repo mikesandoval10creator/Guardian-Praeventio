@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Static catalog for the WORKFLOW & COMPLIANCE family (85 nodes).
+// Static catalog for the WORKFLOW & COMPLIANCE family (86 nodes).
 //
 // NOTA REGULATORIA: los códigos de `source` 'DS-54' y 'DS-40' son claves
 // taxonómicas estables (legacy). La materia que regulaban — Comités
@@ -100,4 +100,5 @@ export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('ergonomics-assessment', 'Evaluacion ergonomica de puesto: REBA o RULA con nivel de accion.', 'internal', 'src/server/routes/ergonomics.ts'),
   ROW('weekly-digest-snapshot', 'Foto semanal del proyecto: hallazgos, procesos, dias sin incidente y top riesgos.', 'internal', 'src/server/jobs/weeklyDigest.ts'),
   ROW('circadian-alertness-assessment', 'Evaluacion de alerta circadiana del trabajador (ventana, sueno, turnos).', 'internal', 'src/server/routes/circadian.ts'),
+  ROW('bowtie-analysis', 'Analisis Bowtie de riesgo: amenazas, consecuencias y barreras con su estado.', 'internal', 'src/server/routes/bowtie.ts'),
 ];
