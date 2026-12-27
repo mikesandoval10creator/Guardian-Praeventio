@@ -58,11 +58,14 @@ import {
   rateEntry,
   summarizeAiQuality,
   BlacklistedAiActionError,
+  BLACKLISTED_AI_ACTIONS,
   type AiAuditEntry,
   type AiRating,
   type HumanDecision,
 } from '../../services/aiQuality/aiAuditLog.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 
 const router = Router();
@@ -159,6 +162,42 @@ router.post(
         recipientRole: body.recipientRole,
         now: body.now ? new Date(body.now) : undefined,
       });
+      // Best-effort ZK node emission: blacklisted AI kinds emit severity 'high',
+      // others 'info'. Response text is truncated to 500 chars; actor is the
+      // receiving human user (not 'system').
+      try {
+        const blacklistedAction = BLACKLISTED_AI_ACTIONS.includes(entry.kind);
+        const zkNodePayload: RiskNodePayload = {
+          title: `Calidad IA: ${entry.kind} (${entry.source})`,
+          description: entry.response.slice(0, 500),
+          type: 'ai-quality-audit',
+          severity: blacklistedAction ? 'high' : 'info',
+          metadata: {
+            aiAuditId: entry.id,
+            source: entry.source,
+            kind: entry.kind,
+            recipientUid: entry.recipientUid,
+            recipientRole: entry.recipientRole,
+            presentedAsSuggestion: entry.presentedAsSuggestion,
+            blacklistedAction,
+            timestamp: entry.timestamp,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('aiQuality.logResponse.zk_node_write_failed', {
+          projectId,
+          aiAuditId: entry.id,
+          err: String(zkErr),
+        });
+      }
       return res.json({ entry });
     } catch (err) {
       logger.error?.('aiQuality.logResponse.error', err);

@@ -20,6 +20,7 @@ import type { AiAuditEntry } from '../../services/aiQuality/aiAuditLog.js';
 // ── hoisted db holder ──────────────────────────────────────────────────────
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
+  serverWriteNodes: vi.fn(),
 }));
 
 // ── firebase-admin → fakeFirestore ─────────────────────────────────────────
@@ -40,6 +41,7 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
       uid,
       role: req.header('x-test-role') ?? undefined,
       tenantId: req.header('x-test-tenant') ?? undefined,
+      email: req.header('x-test-email') ?? undefined,
     };
     next();
   },
@@ -58,8 +60,13 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
+
 // ── imports (after mocks) ──────────────────────────────────────────────────
 import aiQualityRouter from '../../server/routes/aiQuality.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 
 // ── app factory ────────────────────────────────────────────────────────────
@@ -110,6 +117,8 @@ const validLogBody = {
 
 beforeEach(() => {
   H.db = createFakeFirestore();
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-aiq-1'] });
+  vi.mocked(logger.warn).mockClear();
   seedProject(H.db);
 });
 
@@ -211,6 +220,81 @@ describe('POST /:projectId/ai-quality/log-response', () => {
     expect(res.status).toBe(200);
     expect(res.body.entry.timestamp).toBe(now);
     expect(res.body.entry.contextDigest).toBe('sha256-abc');
+  });
+
+  it('emits ai-quality-audit node with severity=high for blacklisted kind and human actor', async () => {
+    const now = '2026-05-15T12:00:00.000Z';
+    const longResponse = 'A'.repeat(700);
+    const res = await request(buildApp())
+      .post(LOG_URL)
+      .set('x-test-uid', CALLER)
+      .set('x-test-email', 'reviewer@example.com')
+      .send({ ...validLogBody, kind: 'work_approval', response: longResponse, now });
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        description: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: PROJECT });
+    expect(actor).toEqual({ createdBy: CALLER, createdByEmail: 'reviewer@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'ai-quality-audit',
+      severity: 'high',
+      title: 'Calidad IA: work_approval (gemini)',
+      connections: [],
+      references: [],
+      metadata: {
+        aiAuditId: validLogBody.id,
+        source: 'gemini',
+        kind: 'work_approval',
+        recipientUid: CALLER,
+        recipientRole: 'supervisor',
+        presentedAsSuggestion: true,
+        blacklistedAction: true,
+        timestamp: now,
+        projectId: PROJECT,
+      },
+    });
+    expect(nodes[0].description.length).toBe(500);
+  });
+
+  it('still returns 200 with entry when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+    const res = await request(buildApp())
+      .post(LOG_URL)
+      .set('x-test-uid', CALLER)
+      .send(validLogBody);
+
+    expect(res.status).toBe(200);
+    expect(res.body.entry.id).toBe(validLogBody.id);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'aiQuality.logResponse.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: PROJECT,
+        aiAuditId: validLogBody.id,
+      }),
+    );
+  });
+
+  it('does not emit a ZK node on invalid input (400)', async () => {
+    const res = await request(buildApp())
+      .post(LOG_URL)
+      .set('x-test-uid', CALLER)
+      .send({ source: 'gemini' });
+    expect(res.status).toBe(400);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 });
 
