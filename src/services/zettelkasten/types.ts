@@ -84,6 +84,12 @@ export type RiskNodeType =
   // PR: el vencimiento de un recurso de emergencia no tenía id. Ver
   // `src/server/jobs/checkExpiredBrigadeResources.ts`.
   | 'brigade-resource-expired'
+  // Fase 3 (2026-12-27) — lone-worker escalation cron. Nodo NUEVO del catálogo
+  // (families/eventsIncidentsNodeRegistry.ts), agregado en este mismo PR: el
+  // escalamiento de un trabajador solo no tenía id. La emisión va en el closure
+  // `notifyForLevel` de `src/server/routes/maintenance.ts` (el job no tiene
+  // projectId). El nivel (supervisor/brigade/emergency_services) va en metadata.
+  | 'lone-worker-escalated'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

@@ -831,6 +831,51 @@ router.post(
                 `failed=${result.failureCount})`,
             );
           }
+          // Fase 3 (2026-12-27) — emitir el nodo `lone-worker-escalated` al grafo.
+          // Best-effort y fault-isolated: el FCM ya se entregó y el marker del job
+          // ya se reclamó — un fallo del grafo no revierte nada. No usa new Date():
+          // el metadata sale solo de `decision` (campos fijos que el job deriva de
+          // la sesión) para que el hash SHA-256 de `nodeIdFor` sea estable y un
+          // reintento de notifyForLevel no duplique el doc.
+          try {
+            const zkNodePayload: RiskNodePayload = {
+              title: `Trabajador solo escalado (${decision.level})`,
+              description: decision.message,
+              type: "lone-worker-escalated",
+              severity:
+                decision.level === "emergency_services" ? "high" : "medium",
+              metadata: {
+                sessionId,
+                level: decision.level,
+                triggeredAtIso: decision.triggeredAt,
+                message: decision.message,
+                ...(decision.lastKnownLocation
+                  ? {
+                      lat: decision.lastKnownLocation.lat,
+                      lng: decision.lastKnownLocation.lng,
+                      locAt: decision.lastKnownLocation.at,
+                    }
+                  : {}),
+              },
+              connections: [],
+              references: [],
+            };
+            await serverWriteNodes(
+              [zkNodePayload],
+              { projectId },
+              { createdBy: "system", createdByEmail: null },
+            );
+          } catch (zkErr) {
+            logger.warn?.(
+              "[maintenance] lone-worker zk node write failed",
+              {
+                projectId,
+                sessionId,
+                level: decision.level,
+                err: String(zkErr),
+              },
+            );
+          }
         };
 
         await runLoneWorkerEscalationCron({

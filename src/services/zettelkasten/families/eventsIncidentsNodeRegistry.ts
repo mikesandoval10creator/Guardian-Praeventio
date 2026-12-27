@@ -11,6 +11,10 @@ export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('man-down-event', 'Evento man-down detectado por beacon BLE.', 'internal', 'src/services/loneWorker/manDownTimer.ts'),
   ROW('man-down-cancelled-by-user', 'Man-down cancelado manualmente por el usuario.', 'internal', 'src/services/loneWorker/manDownTimer.ts'),
   ROW('man-down-confirmed', 'Man-down confirmado tras ventana de gracia.', 'internal', 'src/services/loneWorker/manDownTimer.ts'),
+  // Fase 3 (2026-12-27) — lone-worker escalation cron (el job no tiene projectId:
+  // la emision va en el closure notifyForLevel de routes/maintenance.ts, que si
+  // lo tiene, y ahi se cita el id).
+  ROW('lone-worker-escalated', 'Escalamiento de trabajador solo sin check-in o con pedido de ayuda.', 'internal', 'src/server/routes/maintenance.ts'),
   ROW('geofence-breach-entry', 'Entrada a geofence restringida.', 'internal', 'src/services/systemEngine/policies/geofenceToSos.ts'),
   ROW('geofence-breach-exit', 'Salida no autorizada de geofence.', 'internal', 'src/services/systemEngine/policies/geofenceToSos.ts'),
   ROW('geofence-restricted-zone-violation', 'Violacion a zona restringida (ATEX, voladura).', 'DS-132', 'src/services/systemEngine/policies/geofenceToSos.ts'),
