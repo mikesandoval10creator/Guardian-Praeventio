@@ -105,6 +105,11 @@ export type RiskNodeType =
   // este mismo PR: el cálculo no tenía id (solo existía vision-detection-posture-bad).
   // El método ('reba' | 'rula') va en metadata. Ver `src/server/routes/ergonomics.ts`.
   | 'ergonomics-assessment'
+  // Fase 4 (2026-12-27) — weekly digest cron job. Nodo NUEVO del catálogo
+  // (families/workflowComplianceNodeRegistry.ts), agregado en este mismo PR:
+  // el digest semanal solo mandaba email y no dejaba foto en el grafo.
+  // Ver `src/server/jobs/weeklyDigest.ts`.
+  | 'weekly-digest-snapshot'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

@@ -17,8 +17,15 @@ import type { BatchResult } from '../../services/email/resendService.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import { logger } from '../../utils/logger.js';
 
+const H = vi.hoisted(() => ({
+  serverWriteNodes: vi.fn(),
+}));
+
 vi.mock('../../utils/logger.js', () => ({
   logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
+}));
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
 }));
 
 // ---------------------------------------------------------------------------
@@ -270,6 +277,7 @@ describe('runWeeklyDigest — a source collection query fails', () => {
   const NOW = makeDate('2026-05-12T09:00:00Z'); // window 2026-05-04 .. 2026-05-10
 
   beforeEach(() => {
+    H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-digest-1'] });
     vi.mocked(logger.warn).mockClear();
   });
 
@@ -763,5 +771,134 @@ describe('runWeeklyDigest — tenantId fallback', () => {
 
     expect(result.projectsProcessed).toBe(1);
     expect(result.perProject[0].stats?.findingsCreated).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// runWeeklyDigest — Zettelkasten weekly snapshot emission (F4-5)
+// ---------------------------------------------------------------------------
+
+describe('runWeeklyDigest — Zettelkasten node emission', () => {
+  const NOW = makeDate('2026-05-12T09:00:00Z'); // window 2026-05-04 .. 2026-05-10
+
+  beforeEach(() => {
+    H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-digest-1'] });
+    vi.mocked(logger.warn).mockClear();
+  });
+
+  it('emits weekly-digest-snapshot with system actor, flat topRisks, and fixed week window', async () => {
+    const db = createFakeFirestore();
+    seedProject(db, 'proj-zk', {
+      tenantId: 'tenant-zk',
+      name: 'Faena Norte',
+      daysWithoutIncident: 14,
+      supervisors: [{ role: 'supervisor', email: 'sup@zk.cl' }],
+    });
+    seedFinding(db, 'tenant-zk', 'f1', {
+      projectId: 'proj-zk',
+      createdAt: '2026-05-05T10:00:00Z',
+      riskLabel: 'Altura',
+    });
+    seedProcess(db, 'tenant-zk', 'p1', {
+      projectId: 'proj-zk',
+      status: 'completed',
+      endedAt: '2026-05-06T12:00:00Z',
+      xpAwardedAtClose: 50,
+    });
+
+    const fakeEmail = makeFakeEmailService();
+    await runWeeklyDigest({
+      getDb: () => db as any,
+      emailService: fakeEmail as any,
+      now: () => NOW,
+      projectIds: ['proj-zk'],
+    });
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: 'proj-zk' });
+    expect(actor).toEqual({ createdBy: 'system', createdByEmail: null });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'weekly-digest-snapshot',
+      severity: 'info',
+      title: 'Digest semanal: Faena Norte (2026-05-04)',
+      connections: [],
+      references: [],
+      metadata: {
+        weekStart: '2026-05-04T00:00:00.000Z',
+        weekEnd: '2026-05-10T23:59:59.999Z',
+        findingsCreated: 1,
+        findingsClosed: 0,
+        processesCompleted: 1,
+        crewXpGained: 50,
+        partial: false,
+        topRisks: 'Altura:1',
+        projectId: 'proj-zk',
+      },
+    });
+    expect(typeof nodes[0].metadata.daysWithoutIncident).toBe('number');
+    expect(nodes[0].metadata.generatedAt).toBeUndefined();
+  });
+
+  it('still sends the email when serverWriteNodes rejects (best-effort)', async () => {
+    const db = createFakeFirestore();
+    seedProject(db, 'proj-fail-zk', {
+      tenantId: 'tenant-zk',
+      name: 'Faena Sur',
+      supervisors: [{ role: 'supervisor', email: 'sup@zk.cl' }],
+    });
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+
+    const fakeEmail = makeFakeEmailService();
+    const result = await runWeeklyDigest({
+      getDb: () => db as any,
+      emailService: fakeEmail as any,
+      now: () => NOW,
+      projectIds: ['proj-fail-zk'],
+    });
+
+    expect(fakeEmail.sendBatch).toHaveBeenCalledTimes(1);
+    expect(result.totalEmailsSent).toBe(1);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'weekly_digest.zk_node_write_failed',
+      expect.objectContaining({ projectId: 'proj-fail-zk' }),
+    );
+  });
+
+  it('sets severity=low and metadata.partial=true when stats.partial is true', async () => {
+    const db = createFakeFirestore();
+    seedProject(db, 'proj-partial-zk', {
+      tenantId: 'tenant-zk',
+      name: 'Faena Oeste',
+      supervisors: [{ role: 'supervisor', email: 'sup@zk.cl' }],
+    });
+    const failDb = dbWithFailingTenantCollection(db, 'findings');
+    const fakeEmail = makeFakeEmailService();
+
+    await runWeeklyDigest({
+      getDb: () => failDb,
+      emailService: fakeEmail as any,
+      now: () => NOW,
+      projectIds: ['proj-partial-zk'],
+    });
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{ severity: string; metadata: Record<string, unknown> }>,
+    ];
+    expect(nodes[0].severity).toBe('low');
+    expect(nodes[0].metadata.partial).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Static catalog for the WORKFLOW & COMPLIANCE family (83 nodes).
+// Static catalog for the WORKFLOW & COMPLIANCE family (84 nodes).
 //
 // NOTA REGULATORIA: los códigos de `source` 'DS-54' y 'DS-40' son claves
 // taxonómicas estables (legacy). La materia que regulaban — Comités
@@ -98,4 +98,5 @@ export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('compliance-category-status', 'Estado diario del semaforo de cumplimiento por categoria.', 'internal', 'src/server/jobs/runComplianceSnapshot.ts'),
   ROW('operational-change-declared', 'Cambio operacional declarado en el MOC (gestion de cambios).', 'internal', 'src/server/routes/operationalChange.ts'),
   ROW('ergonomics-assessment', 'Evaluacion ergonomica de puesto: REBA o RULA con nivel de accion.', 'internal', 'src/server/routes/ergonomics.ts'),
+  ROW('weekly-digest-snapshot', 'Foto semanal del proyecto: hallazgos, procesos, dias sin incidente y top riesgos.', 'internal', 'src/server/jobs/weeklyDigest.ts'),
 ];
