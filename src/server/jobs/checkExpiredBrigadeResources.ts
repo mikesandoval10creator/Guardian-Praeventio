@@ -33,6 +33,11 @@ import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import { getMessaging, Messaging } from 'firebase-admin/messaging';
 import { tracedAsync } from '../../services/observability/tracing.js';
 import { logger } from '../../utils/logger.js';
+// Fase 3 (2026-12-27) — el recurso de brigada vencido ahora emite
+// `brigade-resource-expired` al Zettelkasten (nodo nuevo del catalogo).
+// Best-effort: la escritura al grafo nunca bloquea el reapeo ni el audit.
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 import type { SupervisorNotifier } from './checkExpiredPpe.js';
 import {
   ensureExpiryFinding,
@@ -204,6 +209,45 @@ async function checkExpiredBrigadeResourcesInner(
       // Stamp the marker so the next pass doesn't re-notify.
       await resourceDoc.ref.update({ expiryFindingAt: nowIso });
       expired += 1;
+
+      // Fase 3 (2026-12-27) — emitir el nodo `brigade-resource-expired` al grafo.
+      // Va ANTES del audit_logs para que la auditoría registre la mutación ya
+      // hecha (CLAUDE.md #3). Best-effort y fault-isolated: el finding y el
+      // marker ya quedaron hechos — un fallo del grafo no revierte nada. El
+      // marker expiryFindingAt hace el barrido idempotente (un nodo por recurso).
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Recurso de emergencia vencido: ${kindLabel}`,
+          description:
+            `El recurso "${kindLabel}" ubicado en ${locationLabel} tiene su ` +
+            `carga/certificación vencida desde el ` +
+            `${formatDateCl(r.nextExpirationAt)}. Recargar o recertificar el ` +
+            `equipo y registrar la inspección en el módulo de brigada.`,
+          type: 'brigade-resource-expired',
+          severity: CRITICAL_KINDS.has(kind) ? 'high' : 'medium',
+          metadata: {
+            resourceId: resourceDoc.id,
+            resourceKind: kind,
+            location: r.location ?? null,
+            nextExpirationAt: r.nextExpirationAt,
+            findingId,
+            expiredDetectedAt: nowIso,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: 'system', createdByEmail: null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('brigade_resource_expired.zk_node_write_failed', {
+          projectId,
+          resourceId: resourceDoc.id,
+          err: String(zkErr),
+        });
+      }
 
       // Audit row — server-stamped, no req context (mirrors ppe.expired).
       await db.collection('audit_logs').add({

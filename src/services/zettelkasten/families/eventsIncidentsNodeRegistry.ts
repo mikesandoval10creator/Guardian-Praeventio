@@ -60,6 +60,10 @@ export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('permit-issued', 'Permiso emitido.', 'internal', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
   ROW('permit-revoked', 'Permiso revocado.', 'internal', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
   ROW('permit-expired', 'Permiso expirado.', 'internal', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
+  // Fase 3 (2026-12-27) — brigade resource expiry reaper
+  // (`checkExpiredBrigadeResources.ts`). Vencimiento de un recurso de emergencia
+  // (extintor, DEA, botiquin, lavaojos, ducha, red humeda, kit antiderrame).
+  ROW('brigade-resource-expired', 'Recurso de emergencia de brigada con carga/certificacion vencida.', 'internal', 'src/server/jobs/checkExpiredBrigadeResources.ts'),
   ROW('stop-work-issued', 'Detencion de trabajo (Stop Work) emitida.', 'ISO-45001', 'src/server/routes/incidents.ts'),
   ROW('stop-work-lifted', 'Detencion de trabajo levantada.', 'ISO-45001', 'src/server/routes/incidents.ts'),
   ROW('sif-precursor', 'Precursor de lesion grave/fatalidad (SIF).', 'internal'),

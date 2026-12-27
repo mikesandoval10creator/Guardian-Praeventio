@@ -11,8 +11,16 @@
 // resource, deterministic finding in `projects/{pid}/findings`, audit
 // row, in-app notification, best-effort supervisor push.
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { checkExpiredBrigadeResources } from './checkExpiredBrigadeResources';
+
+// Fase 3 (2026-12-27) — el job ahora emite `brigade-resource-expired` al ZK via
+// serverWriteNodes. Sin este mock los tests intentarian escribir con el
+// firebase-admin real (no inicializado).
+const serverWriteNodesMock = vi.hoisted(() => vi.fn());
+vi.mock('../services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: serverWriteNodesMock,
+}));
 
 interface ResourceSeed {
   id: string;
@@ -508,5 +516,133 @@ describe('checkExpiredBrigadeResources', () => {
     expect(result.findingsCreated).toBe(2);
     expect(resourceUpdates).toHaveLength(2);
     expect(auditAdded).toHaveLength(2);
+  });
+});
+
+// ── Fase 3 (2026-12-27) — emisión al grafo (brigade-resource-expired) ───────
+// El job escribe el nodo al Zettelkasten tras estampar el marker
+// expiryFindingAt. Best-effort: el finding y el marker ya quedaron hechos.
+describe('checkExpiredBrigadeResources — emisión al grafo', () => {
+  const NOW = new Date('2026-05-05T12:00:00Z');
+
+  beforeEach(() => {
+    serverWriteNodesMock.mockReset();
+    serverWriteNodesMock.mockResolvedValue({ ok: true, ids: ['n-1'], queued: 0 });
+  });
+
+  it('emite brigade-resource-expired con el projectId y actor de sistema', async () => {
+    const { db } = makeFakeDb([
+      {
+        id: 'p-zk',
+        tenantId: 't-zk',
+        resources: [
+          {
+            id: 'r-zk',
+            data: {
+              docType: 'resource',
+              kind: 'extinguisher',
+              location: 'Bodega Sur',
+              nextExpirationAt: '2026-04-01T00:00:00Z',
+              operational: true,
+            },
+          },
+        ],
+      },
+    ]);
+
+    const result = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+    });
+
+    expect(result.expired).toBe(1);
+    expect(serverWriteNodesMock).toHaveBeenCalledOnce();
+    const [nodes, ctx, actor] = serverWriteNodesMock.mock.calls[0];
+    expect(ctx).toEqual({ projectId: 'p-zk' });
+    expect(actor).toEqual({ createdBy: 'system', createdByEmail: null });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'brigade-resource-expired',
+      severity: 'high',
+      metadata: expect.objectContaining({
+        resourceId: 'r-zk',
+        resourceKind: 'extinguisher',
+        location: 'Bodega Sur',
+        nextExpirationAt: '2026-04-01T00:00:00Z',
+      }),
+    });
+    expect(nodes[0].connections).toEqual([]);
+    expect(nodes[0].title).toContain('Extintor');
+  });
+
+  it('si la escritura al grafo falla, el resource igual queda reapeado', async () => {
+    serverWriteNodesMock.mockRejectedValue(new Error('zk down'));
+    const { db, auditAdded, findingsSet, resourceUpdates } = makeFakeDb([
+      {
+        id: 'p-zk2',
+        tenantId: 't-zk2',
+        resources: [
+          {
+            id: 'r-zk2',
+            data: {
+              docType: 'resource',
+              kind: 'first_aid_kit',
+              location: 'Enfermeria',
+              nextExpirationAt: '2026-04-01T00:00:00Z',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const result = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+    });
+
+    expect(result.expired).toBe(1);
+    expect(resourceUpdates).toHaveLength(1);
+    expect(findingsSet).toHaveLength(1);
+    expect(auditAdded).toHaveLength(1);
+    expect(auditAdded[0].action).toBe('brigade.resource_expired');
+  });
+
+  it('un resource con nextExpirationAt futuro o con marker ya estampado no emite', async () => {
+    const { db } = makeFakeDb([
+      {
+        id: 'p-zk3',
+        tenantId: 't-zk3',
+        resources: [
+          {
+            id: 'r-futuro',
+            data: {
+              docType: 'resource',
+              kind: 'aed',
+              nextExpirationAt: '2027-01-01T00:00:00Z',
+            },
+          },
+          {
+            id: 'r-marcado',
+            data: {
+              docType: 'resource',
+              kind: 'aed',
+              nextExpirationAt: '2026-04-01T00:00:00Z',
+              expiryFindingAt: '2026-04-02T00:00:00Z',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const result = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+    });
+
+    expect(result.expired).toBe(0);
+    expect(serverWriteNodesMock).not.toHaveBeenCalled();
   });
 });
