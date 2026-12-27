@@ -110,6 +110,11 @@ export type RiskNodeType =
   // el digest semanal solo mandaba email y no dejaba foto en el grafo.
   // Ver `src/server/jobs/weeklyDigest.ts`.
   | 'weekly-digest-snapshot'
+  // Fase 4 (2026-12-27) — circadian alertness assessment route. Nodo NUEVO del
+  // catálogo (families/workflowComplianceNodeRegistry.ts), agregado en este
+  // mismo PR: el cálculo circadiano no tenía id. Ver `src/server/routes/circadian.ts`
+  // (`assess-alertness`).
+  | 'circadian-alertness-assessment'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'
