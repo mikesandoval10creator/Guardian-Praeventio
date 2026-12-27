@@ -83,6 +83,11 @@ import {
   runManDownEscalationCron,
   type ManDownEscalationInfo,
 } from "../jobs/runManDownEscalation.js";
+// Fase 3 (2026-12-27) — el man-down escalado ahora emite un nodo al grafo
+// (`man-down-confirmed`, id del catálogo en eventsIncidentsNodeRegistry.ts:13).
+// Best-effort: la escritura al ZK nunca puede bloquear el page ni el marker.
+import { serverWriteNodes } from "../services/serverZkNodeWriter.js";
+import type { RiskNodePayload } from "../../services/zettelkasten/types.js";
 // Plan v2 Bloque F6 — wire 3 jobs implementados pero no montados (Sprint 39):
 // excepciones expiradas, work_permits expirados, recordatorios obligaciones
 // legales. El motor puro deriva el estado, pero hasta que el cron materialize
@@ -1034,6 +1039,43 @@ router.post(
                 `(attempted=${result.attempted}, delivered=${result.successCount}, ` +
                 `failed=${result.failureCount})`,
             );
+          }
+          // Fase 3 (2026-12-27) — emitir el nodo `man-down-confirmed` al grafo.
+          // Va ANTES del audit_logs para que la auditoría registre la mutación ya
+          // hecha (CLAUDE.md #3). Best-effort y fault-isolated: si la escritura al
+          // ZK falla, se loguea y el flujo sigue — el page FCM y el marker ya
+          // ocurrieron y vidas dependen de ellos. El marker atómico
+          // (claimEscalationMarker) garantiza un nodo por (evento, nivel, día):
+          // el sweep de cada minuto no duplica.
+          try {
+            const zkNodePayload: RiskNodePayload = {
+              title: `Hombre caído sin confirmación (${info.level})`,
+              description: info.message,
+              type: "man-down-confirmed",
+              severity: info.level === "emergency_services" ? "high" : "medium",
+              metadata: {
+                eventId: info.eventId,
+                workerId: info.workerId,
+                workerName: info.workerName,
+                level: info.level,
+                triggeredAtIso: info.triggeredAtIso,
+                escalatedAtIso: new Date().toISOString(),
+              },
+              connections: [],
+              references: [],
+            };
+            await serverWriteNodes(
+              [zkNodePayload],
+              { projectId },
+              { createdBy: "system", createdByEmail: null },
+            );
+          } catch (zkErr) {
+            logger.warn("[maintenance] man-down zk node write failed", {
+              projectId,
+              eventId: info.eventId,
+              level: info.level,
+              err: String(zkErr),
+            });
           }
           // CLAUDE.md #3/#14 — record the escalation in the append-only audit
           // trail. A Ley 16.744 / DS 44 post-incident review needs WHEN the
