@@ -69,6 +69,11 @@ export type RiskNodeType =
   // unión TypeScript, que no lo incluía: `runManDownEscalation` emitía nada.
   // Ver `src/server/routes/maintenance.ts` (closure `notify`).
   | 'man-down-confirmed'
+  // Fase 3 (2026-12-27) — EPP expiry reaper. El id ya existe en el catálogo
+  // (families/personalEppNodeRegistry.ts:59) y en el allowlist unificado, pero
+  // `RiskNodePayload.type` exige la unión TypeScript, que no lo incluía:
+  // `checkExpiredPpe` no emitía nada. Ver `src/server/jobs/checkExpiredPpe.ts`.
+  | 'epp-replacement-due'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

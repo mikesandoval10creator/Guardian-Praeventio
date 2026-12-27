@@ -31,6 +31,11 @@ import {
   formatDateCl,
   priorityFromCriticality,
 } from './expiryFindings.js';
+// Fase 3 (2026-12-27) — el EPP vencido ahora emite `epp-replacement-due` al
+// Zettelkasten (id del catálogo en families/personalEppNodeRegistry.ts:59).
+// Best-effort: la escritura al grafo nunca bloquea el reapeo ni el audit.
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 
 /** Lazy accessors — keep firebase-admin out of import cycles. */
 type FirestoreFactory = () => Firestore;
@@ -184,6 +189,48 @@ async function checkExpiredPpeInner(
         expiredDetectedAt: nowIso,
       });
       expired += 1;
+
+      // Fase 3 (2026-12-27) — emitir el nodo `epp-replacement-due` al grafo.
+      // Va ANTES del audit_logs para que la auditoría registre la mutación ya
+      // hecha (CLAUDE.md #3). Best-effort y fault-isolated: el assignment ya
+      // quedó `expired` y el finding ya se creó — un fallo del grafo no puede
+      // revertir eso ni bloquear el audit. El reapeo es idempotente (sólo
+      // `active` → `expired`), así que el nodo se emite una vez por assignment.
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `EPP vencido: ${itemLabel}`,
+          description:
+            `El EPP "${itemLabel}" asignado a ${workerLabel} venció el ` +
+            `${formatDateCl(a.expiresAt)}. Reemplazar o recertificar el equipo ` +
+            `y registrar la nueva entrega al trabajador.`,
+          type: 'epp-replacement-due',
+          severity:
+            a.criticality === 'high' || a.criticality === 'critical'
+              ? 'high'
+              : 'medium',
+          metadata: {
+            assignmentId: assignmentDoc.id,
+            workerId: a.workerId ?? null,
+            eppItemId: a.eppItemId ?? null,
+            eppItemName: a.eppItemName ?? null,
+            expiresAt: a.expiresAt,
+            expiredDetectedAt: nowIso,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: 'system', createdByEmail: null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('checkExpiredPpe.zk_node_write_failed', {
+          projectId,
+          assignmentId: assignmentDoc.id,
+          err: String(zkErr),
+        });
+      }
 
       // Audit row — server-stamped, no req context here so we mirror the
       // `khipu_ipn_completed` audit shape (userId/email null, projectId set).
