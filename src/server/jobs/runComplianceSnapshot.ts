@@ -39,6 +39,8 @@ import {
 } from '../../services/compliance/trafficLightEngine.js';
 import { applyCoverage } from '../../services/compliance/trafficLightCoverage.js';
 import { resolveComplianceSector } from '../../services/compliance/sectorMapping.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -186,6 +188,52 @@ async function runComplianceSnapshotInner(
         date,
         overallStatus: view.overall,
       });
+
+      // Best-effort ZK node emission: one node per project/day mirroring the
+      // snapshot doc. Categories are flattened into scalar keys because
+      // RiskNodePayload.metadata forbids nested objects. Uses `date` (not
+      // `capturedAt`) so nodeIdFor SHA-256 stays idempotent within the same
+      // UTC day. Also emits when overall === 'unknown' so lack of wired data
+      // is explicitly visible in the graph (never silent or fabricated green).
+      try {
+        const categoryLights: Record<string, string> = {};
+        for (const cat of view.byCategory) {
+          categoryLights[cat.category] = cat.light;
+        }
+        const zkNodePayload: RiskNodePayload = {
+          title: `Cumplimiento: ${view.overall}`,
+          description: `Estado de cumplimiento del proyecto al ${date}: overall ${view.overall}.`,
+          type: 'compliance-category-status',
+          severity:
+            view.overall === 'red'
+              ? 'high'
+              : view.overall === 'yellow'
+                ? 'medium'
+                : 'info',
+          metadata: {
+            projectId,
+            date,
+            overall: view.overall,
+            score: view.score,
+            sourcedCount: view.sourcedCount,
+            totalCount: view.totalCount,
+            ...categoryLights,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: 'system', createdByEmail: null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('compliance_snapshot.zk_node_write_failed', {
+          projectId,
+          date,
+          err: String(zkErr),
+        });
+      }
     } catch (err) {
       logger.error('compliance_snapshot.project_failed', {
         projectId,

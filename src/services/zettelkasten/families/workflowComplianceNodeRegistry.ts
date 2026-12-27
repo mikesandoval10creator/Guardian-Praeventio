@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Static catalog for the WORKFLOW & COMPLIANCE family (80 nodes).
+// Static catalog for the WORKFLOW & COMPLIANCE family (81 nodes).
 //
 // NOTA REGULATORIA: los códigos de `source` 'DS-54' y 'DS-40' son claves
 // taxonómicas estables (legacy). La materia que regulaban — Comités
@@ -95,4 +95,5 @@ export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('historial-medico-pre-ocupacional', 'Historial medico pre-ocupacional.', 'DS-594'),
   ROW('historial-medico-ocupacional', 'Historial medico ocupacional.', 'DS-594'),
   ROW('historial-medico-egreso', 'Historial medico de egreso.', 'DS-594'),
+  ROW('compliance-category-status', 'Estado diario del semaforo de cumplimiento por categoria.', 'internal', 'src/server/jobs/runComplianceSnapshot.ts'),
 ];
