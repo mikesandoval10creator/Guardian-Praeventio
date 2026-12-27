@@ -79,6 +79,11 @@ export type RiskNodeType =
   // pero `RiskNodePayload.type` exige la unión TypeScript, que no lo incluía.
   // Ver el closure `notifyExpired` en `src/server/routes/maintenance.ts`.
   | 'permit-expired'
+  // Fase 3 (2026-12-27) — brigade resource expiry reaper. Nodo NUEVO del
+  // catálogo (families/eventsIncidentsNodeRegistry.ts), agregado en este mismo
+  // PR: el vencimiento de un recurso de emergencia no tenía id. Ver
+  // `src/server/jobs/checkExpiredBrigadeResources.ts`.
+  | 'brigade-resource-expired'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'
