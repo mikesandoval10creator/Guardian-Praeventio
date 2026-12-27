@@ -14,6 +14,7 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -32,6 +33,7 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
       uid,
       role: req.header('x-test-role') || undefined,
       tenantId: req.header('x-test-tenant') || undefined,
+      email: req.header('x-test-email') || undefined,
     };
     next();
   },
@@ -49,7 +51,12 @@ vi.mock('../../services/observability/index.js', () => ({
   getErrorTracker: () => ({ captureException: vi.fn() }),
 }));
 
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
+
 import bowtieRouter from '../../server/routes/bowtie.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 
 function buildApp() {
@@ -136,6 +143,8 @@ const minBuildBody = {
 
 beforeEach(() => {
   H.db = createFakeFirestore();
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-bowtie-1'] });
+  vi.mocked(logger.warn).mockClear();
   seedProject(H.db!);
 });
 
@@ -468,6 +477,106 @@ describe('POST /:projectId/bowtie/build', () => {
       });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('DUPLICATE_ID');
+  });
+
+  it('emits bowtie-analysis node with human actor and scalar metadata on valid build', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', CALLER_UID)
+      .set('x-test-email', 'hse@example.com')
+      .send(minBuildBody);
+
+    expect(res.status).toBe(200);
+    const diagram = res.body.diagram as {
+      diagramId: string;
+      threats: unknown[];
+      consequences: unknown[];
+      metrics: {
+        totalBarriers: number;
+        barriersInPlace: number;
+        unprotectedThreatIds: string[];
+        unmitigatedConsequenceIds: string[];
+        averageEffectiveness: number;
+        residualRiskScore: 'low' | 'medium' | 'high' | 'critical';
+      };
+    };
+    const expectedSeverity =
+      diagram.metrics.residualRiskScore === 'critical' ||
+      diagram.metrics.residualRiskScore === 'high'
+        ? 'high'
+        : diagram.metrics.residualRiskScore === 'medium'
+          ? 'medium'
+          : 'low';
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: PROJECT_ID });
+    expect(actor).toEqual({ createdBy: CALLER_UID, createdByEmail: 'hse@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'bowtie-analysis',
+      severity: expectedSeverity,
+      title: `Bowtie: ${minHazardousEvent.description}`,
+      connections: [],
+      references: [],
+      metadata: {
+        diagramId: diagram.diagramId,
+        threatCount: diagram.threats.length,
+        consequenceCount: diagram.consequences.length,
+        totalBarriers: diagram.metrics.totalBarriers,
+        barriersInPlace: diagram.metrics.barriersInPlace,
+        unprotectedThreatCount: diagram.metrics.unprotectedThreatIds.length,
+        unmitigatedConsequenceCount: diagram.metrics.unmitigatedConsequenceIds.length,
+        averageEffectiveness: diagram.metrics.averageEffectiveness,
+        residualRiskScore: diagram.metrics.residualRiskScore,
+        projectId: PROJECT_ID,
+      },
+    });
+  });
+
+  it('still returns 200 with diagram when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', CALLER_UID)
+      .send(minBuildBody);
+
+    expect(res.status).toBe(200);
+    expect(res.body.diagram.diagramId).toBe(minBuildBody.diagramId);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'bowtie.build.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        diagramId: minBuildBody.diagramId,
+      }),
+    );
+  });
+
+  it('does not emit a ZK node when BowtieValidationError triggers 400', async () => {
+    const sharedId = 'shared-no-emit-id';
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', CALLER_UID)
+      .send({
+        ...minBuildBody,
+        threats: [{ id: sharedId, description: 'Threat', preventiveBarriers: [] }],
+        consequences: [{ id: sharedId, description: 'Cons', severity: 'high', mitigatingBarriers: [] }],
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('DUPLICATE_ID');
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 });
 

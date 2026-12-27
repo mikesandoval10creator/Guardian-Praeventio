@@ -115,6 +115,11 @@ export type RiskNodeType =
   // mismo PR: el cálculo circadiano no tenía id. Ver `src/server/routes/circadian.ts`
   // (`assess-alertness`).
   | 'circadian-alertness-assessment'
+  // Fase 4 (2026-12-27) — Bowtie risk analysis build route. Nodo NUEVO del
+  // catálogo (families/workflowComplianceNodeRegistry.ts), agregado en este
+  // mismo PR: el diagrama corbatín no tenía id. Ver `src/server/routes/bowtie.ts`
+  // (`build`).
+  | 'bowtie-analysis'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

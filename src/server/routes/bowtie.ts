@@ -45,6 +45,8 @@ import {
   type Threat,
 } from '../../services/bowtie/bowtieAnalysisBuilder.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 
 const router = Router();
@@ -165,6 +167,52 @@ router.post(
         consequences: body.consequences,
         now: body.now ? new Date(body.now) : undefined,
       });
+      // Best-effort ZK node emission: severity maps from residualRiskScore
+      // (not averageEffectiveness). Array IDs are flattened to counts because
+      // RiskNodePayload.metadata requires scalar values. Human actor.
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Bowtie: ${diagram.hazardousEvent.description || diagram.hazardousEvent.category}`,
+          description:
+            `Evento peligroso: ${diagram.hazardousEvent.description}. ` +
+            `${diagram.threats.length} amenazas, ${diagram.consequences.length} consecuencias, ` +
+            `${diagram.metrics.totalBarriers} barreras (${diagram.metrics.barriersInPlace} en su lugar).`,
+          type: 'bowtie-analysis',
+          severity:
+            diagram.metrics.residualRiskScore === 'critical' ||
+            diagram.metrics.residualRiskScore === 'high'
+              ? 'high'
+              : diagram.metrics.residualRiskScore === 'medium'
+                ? 'medium'
+                : 'low',
+          metadata: {
+            diagramId: diagram.diagramId,
+            threatCount: diagram.threats.length,
+            consequenceCount: diagram.consequences.length,
+            totalBarriers: diagram.metrics.totalBarriers,
+            barriersInPlace: diagram.metrics.barriersInPlace,
+            unprotectedThreatCount: diagram.metrics.unprotectedThreatIds.length,
+            unmitigatedConsequenceCount:
+              diagram.metrics.unmitigatedConsequenceIds.length,
+            averageEffectiveness: diagram.metrics.averageEffectiveness,
+            residualRiskScore: diagram.metrics.residualRiskScore,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('bowtie.build.zk_node_write_failed', {
+          projectId,
+          diagramId: diagram.diagramId,
+          err: String(zkErr),
+        });
+      }
       return res.json({ diagram });
     } catch (err) {
       if (err instanceof BowtieValidationError) {
