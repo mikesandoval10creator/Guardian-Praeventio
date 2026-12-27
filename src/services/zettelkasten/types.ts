@@ -90,6 +90,11 @@ export type RiskNodeType =
   // `notifyForLevel` de `src/server/routes/maintenance.ts` (el job no tiene
   // projectId). El nivel (supervisor/brigade/emergency_services) va en metadata.
   | 'lone-worker-escalated'
+  // Fase 4 (2026-12-27) — daily compliance traffic-light snapshot cron. Nodo
+  // NUEVO del catálogo (families/workflowComplianceNodeRegistry.ts), agregado en
+  // este mismo PR: el semáforo por categoría no tenía id. Ver
+  // `src/server/jobs/runComplianceSnapshot.ts`.
+  | 'compliance-category-status'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

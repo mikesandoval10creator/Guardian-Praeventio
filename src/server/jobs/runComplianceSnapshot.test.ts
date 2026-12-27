@@ -9,8 +9,10 @@
 //   • Per-project errors are non-fatal
 //   • Idempotent: re-running overwrites the snapshot for the same day
 
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { runComplianceSnapshot } from './runComplianceSnapshot.js';
+import { logger } from '../../utils/logger.js';
+import * as coverageModule from '../../services/compliance/trafficLightCoverage.js';
 
 // ── Minimal Firestore fake ───────────────────────────────────────────────────
 
@@ -91,12 +93,26 @@ function fakeDb(): FakeDb {
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
+const H = vi.hoisted(() => ({
+  serverWriteNodes: vi.fn(async () => ({ ok: true, ids: ['zk-1'] })),
+}));
+
 vi.mock('../../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('../../services/observability/tracing.js', () => ({
   tracedAsync: (_name: string, _attrs: unknown, fn: () => unknown) => fn(),
 }));
+vi.mock('../services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: H.serverWriteNodes,
+}));
+
+beforeEach(() => {
+  H.serverWriteNodes.mockReset();
+  H.serverWriteNodes.mockResolvedValue({ ok: true, ids: ['zk-1'] });
+  vi.mocked(logger.warn).mockClear();
+  vi.restoreAllMocks();
+});
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -272,5 +288,127 @@ describe('runComplianceSnapshot — date key', () => {
       ._get(`${PROJECT_A}_2026-12-31`);
     expect(snap).toBeDefined();
     expect(snap!.date).toBe('2026-12-31');
+  });
+});
+
+describe('runComplianceSnapshot — Zettelkasten node emission', () => {
+  it('emits a compliance-category-status node with severity high and all 8 flattened categories when overall is red', async () => {
+    const db = fakeDb();
+    seedProject(db, PROJECT_A, { workersCount: 100 });
+
+    await runComplianceSnapshot({ db: db as any, now: () => NOW });
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: PROJECT_A });
+    expect(actor).toEqual({ createdBy: 'system', createdByEmail: null });
+    expect(nodes).toHaveLength(1);
+
+    const node = nodes[0];
+    expect(node.type).toBe('compliance-category-status');
+    expect(node.severity).toBe('high');
+    expect(node.title).toBe('Cumplimiento: red');
+    expect(node.connections).toEqual([]);
+    expect(node.references).toEqual([]);
+    // Daily idempotency: includes date, omits capturedAt.
+    expect(node.metadata.date).toBe(DATE);
+    expect(node.metadata.capturedAt).toBeUndefined();
+    expect(node.metadata).toMatchObject({
+      projectId: PROJECT_A,
+      overall: 'red',
+      legal: 'red',
+      documentation: 'unknown',
+      training: 'unknown',
+      epp: 'unknown',
+      emergencies: 'unknown',
+      occupational_health: 'unknown',
+      maintenance: 'unknown',
+      audits: 'unknown',
+    });
+  });
+
+  it('keeps the snapshot written (best-effort) when serverWriteNodes rejects', async () => {
+    const db = fakeDb();
+    seedProject(db, PROJECT_A, { workersCount: 30 });
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+
+    const result = await runComplianceSnapshot({
+      db: db as any,
+      now: () => NOW,
+    });
+
+    expect(result.snapshotsWritten).toBe(1);
+    expect(result.errors).toBe(0);
+    expect(
+      db.collection('compliance_snapshots')._get(`${PROJECT_A}_${DATE}`),
+    ).toBeDefined();
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'compliance_snapshot.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: PROJECT_A,
+        date: DATE,
+      }),
+    );
+  });
+
+  it('emits an info node when overall is unknown (all categories unsourced) to stay honest in the graph', async () => {
+    const db = fakeDb();
+    seedProject(db, PROJECT_A, { workersCount: 10 });
+    vi.spyOn(coverageModule, 'applyCoverage').mockReturnValueOnce({
+      overall: 'unknown',
+      score: null,
+      computedAt: NOW.toISOString(),
+      sourcedCount: 0,
+      totalCount: 8,
+      byCategory: [
+        'legal',
+        'documentation',
+        'training',
+        'epp',
+        'emergencies',
+        'occupational_health',
+        'maintenance',
+        'audits',
+      ].map((category) => ({
+        category: category as coverageModule.CategoryStatusView['category'],
+        light: 'unknown' as const,
+        summary: '',
+        criticalItemIds: [],
+        warningCount: 0,
+      })),
+    });
+
+    await runComplianceSnapshot({ db: db as any, now: () => NOW });
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        metadata: Record<string, unknown>;
+      }>,
+    ];
+    expect(nodes[0].type).toBe('compliance-category-status');
+    expect(nodes[0].severity).toBe('info');
+    expect(nodes[0].metadata).toMatchObject({
+      projectId: PROJECT_A,
+      date: DATE,
+      overall: 'unknown',
+      score: null,
+      sourcedCount: 0,
+      totalCount: 8,
+      legal: 'unknown',
+    });
   });
 });
