@@ -1892,4 +1892,163 @@ describe("POST /api/maintenance/run-daily-housekeeping", () => {
     );
     expect(wpAudits).toHaveLength(0);
   });
+
+  // ── Fase 3 (2026-12-27) — emisión al grafo (permit-expired) ──────────────
+  // El closure notifyExpired escribe el nodo al Zettelkasten. Best-effort: el
+  // permiso ya quedó expired y la notificación in-app ya se escribió.
+
+  it("200 — un permiso vencido emite permit-expired al grafo con el projectId", async () => {
+    H.serverWriteNodes.mockResolvedValueOnce({ ok: true, ids: ["n-wp"], queued: 0 });
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-zk",
+          data: () => ({ tenantId: "tenant-wp-zk" }),
+        });
+        return 1;
+      },
+    );
+    H.runExceptionAutoExpire.mockResolvedValueOnce({ scanned: 0, expired: 0, errors: 0 });
+    H.runWorkPermitAutoExpire.mockImplementationOnce(
+      async (deps: {
+        notifyExpired?: (
+          docId: string,
+          doc: { workerUid?: string; kind?: string; validUntil?: string },
+        ) => Promise<void>;
+      }) => {
+        await deps.notifyExpired?.("wp-zk-1", {
+          workerUid: "worker-zk",
+          kind: "altura",
+          validUntil: "2026-05-10T00:00:00Z",
+        });
+        return { scanned: 2, expired: 1, errors: 0 };
+      },
+    );
+    H.runLegalCalendarReminders.mockResolvedValueOnce({
+      scanned: 0,
+      remindersEmitted: 0,
+      skippedNotDue: 0,
+      skippedIdempotent: 0,
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalled();
+    const call = H.serverWriteNodes.mock.calls.find(
+      (c) => c[0]?.[0]?.type === "permit-expired",
+    );
+    expect(call).toBeDefined();
+    const [nodes, ctx, actor] = call!;
+    expect(ctx).toEqual({ projectId: "proj-wp-zk" });
+    expect(actor).toEqual({ createdBy: "system", createdByEmail: null });
+    expect(nodes[0]).toMatchObject({
+      type: "permit-expired",
+      severity: "high",
+      metadata: expect.objectContaining({
+        permitId: "wp-zk-1",
+        workerUid: "worker-zk",
+        kind: "altura",
+        validUntil: "2026-05-10T00:00:00Z",
+      }),
+    });
+    expect(nodes[0].connections).toEqual([]);
+  });
+
+  it("200 — si la escritura al grafo falla, el permiso igual queda expired (best-effort)", async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error("zk down"));
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-zk2",
+          data: () => ({ tenantId: "tenant-wp-zk2" }),
+        });
+        return 1;
+      },
+    );
+    H.runExceptionAutoExpire.mockResolvedValueOnce({ scanned: 0, expired: 0, errors: 0 });
+    H.runWorkPermitAutoExpire.mockImplementationOnce(
+      async (deps: {
+        notifyExpired?: (
+          docId: string,
+          doc: { workerUid?: string; kind?: string; validUntil?: string },
+        ) => Promise<void>;
+      }) => {
+        await deps.notifyExpired?.("wp-zk-2", {
+          workerUid: "worker-2",
+          kind: "caliente",
+          validUntil: "2026-05-11T00:00:00Z",
+        });
+        return { scanned: 1, expired: 1, errors: 0 };
+      },
+    );
+    H.runLegalCalendarReminders.mockResolvedValueOnce({
+      scanned: 0,
+      remindersEmitted: 0,
+      skippedNotDue: 0,
+      skippedIdempotent: 0,
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    // El flujo sigue: el audit de work_permits.auto_expired igual ocurre.
+    expect(res.status).toBe(200);
+    const wpAudits = H.auditServerEvent.mock.calls.filter(
+      (call) => call[1] === "work_permits.auto_expired",
+    );
+    expect(wpAudits).toHaveLength(1);
+  });
+
+  it("200 — work_permits con expired === 0 no emite nodo al grafo", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({
+          id: "proj-wp-zk3",
+          data: () => ({ tenantId: "tenant-wp-zk3" }),
+        });
+        return 1;
+      },
+    );
+    H.runExceptionAutoExpire.mockResolvedValueOnce({ scanned: 0, expired: 0, errors: 0 });
+    H.runWorkPermitAutoExpire.mockResolvedValueOnce({ scanned: 0, expired: 0, errors: 0 });
+    H.runLegalCalendarReminders.mockResolvedValueOnce({
+      scanned: 0,
+      remindersEmitted: 0,
+      skippedNotDue: 0,
+      skippedIdempotent: 0,
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(
+      H.serverWriteNodes.mock.calls.filter(
+        (c) => c[0]?.[0]?.type === "permit-expired",
+      ),
+    ).toHaveLength(0);
+  });
 });
