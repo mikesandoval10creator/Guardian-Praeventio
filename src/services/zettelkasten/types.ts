@@ -100,6 +100,11 @@ export type RiskNodeType =
   // este mismo PR: los cambios operacionales no tenían id. El estado del ciclo
   // va en metadata. Ver `src/server/routes/operationalChange.ts` (`declare`).
   | 'operational-change-declared'
+  // Fase 4 (2026-12-27) — Ergonomics REBA/RULA calculation endpoints. Nodo
+  // NUEVO del catálogo (families/workflowComplianceNodeRegistry.ts), agregado en
+  // este mismo PR: el cálculo no tenía id (solo existía vision-detection-posture-bad).
+  // El método ('reba' | 'rula') va en metadata. Ver `src/server/routes/ergonomics.ts`.
+  | 'ergonomics-assessment'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

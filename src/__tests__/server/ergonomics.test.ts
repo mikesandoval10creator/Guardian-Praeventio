@@ -18,6 +18,7 @@ const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
   rebaThrows: null as null | Error,
   rulaThrows: null as null | Error,
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -32,7 +33,11 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
       res.status(401).json({ error: 'unauthorized' });
       return;
     }
-    (req as Request & { user: Record<string, unknown> }).user = { uid };
+    const email = req.header('x-test-email');
+    (req as Request & { user: Record<string, unknown> }).user = {
+      uid,
+      ...(email ? { email } : {}),
+    };
     next();
   },
 }));
@@ -43,6 +48,10 @@ vi.mock('../../utils/logger.js', () => ({
 
 vi.mock('../../server/middleware/captureRouteError.js', () => ({
   captureRouteError: vi.fn(),
+}));
+
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
 }));
 
 // Engine mock: pass through to the REAL engines unless a test arms a throw,
@@ -69,6 +78,7 @@ vi.mock('../../services/ergonomics/rula.js', async (orig) => {
 });
 
 import ergonomicsRouter from '../../server/routes/ergonomics.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 
 function buildApp() {
@@ -108,6 +118,8 @@ beforeEach(() => {
   H.db = createFakeFirestore();
   H.rebaThrows = null;
   H.rulaThrows = null;
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-ergo-1'] });
+  vi.mocked(logger.warn).mockClear();
   H.db._seed(`projects/${PROJECT_ID}`, { name: 'Ergo', members: [UID], createdBy: UID });
 });
 
@@ -154,6 +166,91 @@ describe('POST /:projectId/ergonomics/calculate-reba', () => {
     expect(res.body.error).toBe('internal_error');
     expect(JSON.stringify(res.body)).not.toContain('cannot read property');
   });
+
+  it('emits ergonomics-assessment node with method=reba and actionLevel-based severity on success', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', UID)
+      .set('x-test-email', 'ergo@example.com')
+      .send(validReba);
+
+    expect(res.status).toBe(200);
+    const { finalScore, actionLevel, scoreA, scoreB, scoreC, activityScore, recommendation } =
+      res.body.result as {
+        finalScore: number;
+        actionLevel: 'negligible' | 'low' | 'medium' | 'high' | 'very_high';
+        scoreA: number;
+        scoreB: number;
+        scoreC: number;
+        activityScore: number;
+        recommendation: string;
+      };
+    const expectedSeverity =
+      actionLevel === 'very_high' || actionLevel === 'high'
+        ? 'high'
+        : actionLevel === 'medium'
+          ? 'medium'
+          : 'low';
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        description: string;
+        metadata: Record<string, unknown>;
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: PROJECT_ID });
+    expect(actor).toEqual({ createdBy: UID, createdByEmail: 'ergo@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'ergonomics-assessment',
+      severity: expectedSeverity,
+      description: recommendation,
+      metadata: {
+        method: 'reba',
+        finalScore,
+        actionLevel,
+        scoreA,
+        scoreB,
+        scoreC,
+        activityScore,
+        projectId: PROJECT_ID,
+      },
+    });
+  });
+
+  it('still returns 200 with result when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk down'));
+    const res = await request(buildApp()).post(url).set('x-test-uid', UID).send(validReba);
+
+    expect(res.status).toBe(200);
+    expect(typeof res.body.result.finalScore).toBe('number');
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'ergonomics.calculateReba.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        finalScore: res.body.result.finalScore,
+      }),
+    );
+  });
+
+  it('does not emit a ZK node on invalid input (400)', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set('x-test-uid', UID)
+      .send({ ...validReba, coupling: 'not_a_coupling' });
+    expect(res.status).toBe(400);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
+
+    H.rebaThrows = new Error('REBA: bad range');
+    const engineRes = await request(buildApp()).post(url).set('x-test-uid', UID).send(validReba);
+    expect(engineRes.status).toBe(400);
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /:projectId/ergonomics/calculate-rula', () => {
@@ -163,6 +260,58 @@ describe('POST /:projectId/ergonomics/calculate-rula', () => {
     const res = await request(buildApp()).post(url).set('x-test-uid', UID).send(validRula);
     expect(res.status).toBe(200);
     expect(typeof res.body.result.finalScore).toBe('number');
+  });
+
+  it('emits ergonomics-assessment node with method=rula and flat scalar metadata (no details object)', async () => {
+    const res = await request(buildApp()).post(url).set('x-test-uid', UID).send(validRula);
+    expect(res.status).toBe(200);
+
+    const { finalScore, actionLevel, wristArmScore, neckTrunkLegScore } = res.body.result as {
+      finalScore: number;
+      actionLevel: 1 | 2 | 3 | 4;
+      wristArmScore: number;
+      neckTrunkLegScore: number;
+    };
+    const expectedSeverity = actionLevel === 4 ? 'high' : actionLevel === 3 ? 'medium' : 'low';
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        metadata: Record<string, unknown>;
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: PROJECT_ID });
+    expect(actor).toEqual({ createdBy: UID, createdByEmail: null });
+    expect(nodes[0].type).toBe('ergonomics-assessment');
+    expect(nodes[0].severity).toBe(expectedSeverity);
+    expect(nodes[0].metadata).toEqual({
+      method: 'rula',
+      finalScore,
+      actionLevel,
+      wristArmScore,
+      neckTrunkLegScore,
+      projectId: PROJECT_ID,
+    });
+    expect(nodes[0].metadata.details).toBeUndefined();
+  });
+
+  it('still returns 200 with result when RULA serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk down'));
+    const res = await request(buildApp()).post(url).set('x-test-uid', UID).send(validRula);
+
+    expect(res.status).toBe(200);
+    expect(typeof res.body.result.finalScore).toBe('number');
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'ergonomics.calculateRula.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: PROJECT_ID,
+        finalScore: res.body.result.finalScore,
+      }),
+    );
   });
 
   it('400 invalid_input when the engine raises a RangeError (RULA validation)', async () => {
