@@ -1028,6 +1028,149 @@ describe("POST /api/maintenance/run-lone-worker-escalation", () => {
     expect(res.body.error).toBe("internal_error");
     expect(res.body.message).toBe("lone-worker-escalation failed");
   });
+
+  // ── Fase 3 (2026-12-27) — emisión al grafo (lone-worker-escalated) ────────
+  // El closure notifyForLevel escribe el nodo al Zettelkasten. Best-effort: el
+  // FCM ya se entregó y el marker del job ya se reclamó.
+
+  it("200 — el escalamiento lone-worker emite lone-worker-escalated con el projectId", async () => {
+    H.serverWriteNodes.mockResolvedValueOnce({ ok: true, ids: ["n-lw"], queued: 0 });
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({ id: "proj-lw-zk", data: () => ({}) });
+        return 1;
+      },
+    );
+    H.runLoneWorkerEscalationCron.mockImplementationOnce(
+      async (deps: {
+        notifySupervisor?: (sessionId: string, decision: unknown) => Promise<void>;
+      }) => {
+        await deps.notifySupervisor?.("sess-zk-1", {
+          level: "supervisor",
+          message: "Sin check-in dentro del intervalo",
+          triggeredAt: "2026-05-12T11:58:00Z",
+          lastKnownLocation: { lat: -33.45, lng: -70.66, at: "2026-05-12T11:50:00Z" },
+        });
+        return {
+          sessionsScanned: 1,
+          escalationsEmitted: 1,
+          escalationsSkippedIdempotent: 0,
+          byLevel: { supervisor: 1, brigade: 0, emergency_services: 0 },
+          startedAtIso: new Date().toISOString(),
+          finishedAtIso: new Date().toISOString(),
+          errors: 0,
+        };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalled();
+    const call = H.serverWriteNodes.mock.calls.find(
+      (c) => c[0]?.[0]?.type === "lone-worker-escalated",
+    );
+    expect(call).toBeDefined();
+    const [nodes, ctx, actor] = call!;
+    expect(ctx).toEqual({ projectId: "proj-lw-zk" });
+    expect(actor).toEqual({ createdBy: "system", createdByEmail: null });
+    expect(nodes[0]).toMatchObject({
+      type: "lone-worker-escalated",
+      severity: "medium",
+      metadata: expect.objectContaining({
+        sessionId: "sess-zk-1",
+        level: "supervisor",
+        triggeredAtIso: "2026-05-12T11:58:00Z",
+        lat: -33.45,
+        lng: -70.66,
+      }),
+    });
+    expect(nodes[0].connections).toEqual([]);
+  });
+
+  it("200 — si la escritura al grafo falla, el flujo sigue (best-effort)", async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error("zk down"));
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({ id: "proj-lw-zk2", data: () => ({}) });
+        return 1;
+      },
+    );
+    H.runLoneWorkerEscalationCron.mockImplementationOnce(
+      async (deps: {
+        notifyEmergency?: (sessionId: string, decision: unknown) => Promise<void>;
+      }) => {
+        await deps.notifyEmergency?.("sess-zk-2", {
+          level: "emergency_services",
+          message: "Solicito ayuda",
+          triggeredAt: "2026-05-12T11:58:00Z",
+        });
+        return {
+          sessionsScanned: 1,
+          escalationsEmitted: 1,
+          escalationsSkippedIdempotent: 0,
+          byLevel: { supervisor: 0, brigade: 0, emergency_services: 1 },
+          startedAtIso: new Date().toISOString(),
+          finishedAtIso: new Date().toISOString(),
+          errors: 0,
+        };
+      },
+    );
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.sendMulticastChunked).toHaveBeenCalled();
+    expect(res.body.errors).toBe(0);
+  });
+
+  it("200 — sin escalaciones (skippedIdempotent) no emite nodo al grafo", async () => {
+    H.iterateAllProjects.mockImplementationOnce(
+      async (
+        _db: unknown,
+        _ps: unknown,
+        onProject: (doc: unknown) => Promise<void>,
+      ) => {
+        await onProject({ id: "proj-lw-zk3", data: () => ({}) });
+        return 1;
+      },
+    );
+    H.runLoneWorkerEscalationCron.mockResolvedValueOnce({
+      sessionsScanned: 1,
+      escalationsEmitted: 0,
+      escalationsSkippedIdempotent: 1,
+      byLevel: { supervisor: 0, brigade: 0, emergency_services: 0 },
+      startedAtIso: new Date().toISOString(),
+      finishedAtIso: new Date().toISOString(),
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(
+      H.serverWriteNodes.mock.calls.filter(
+        (c) => c[0]?.[0]?.type === "lone-worker-escalated",
+      ),
+    ).toHaveLength(0);
+  });
 });
 
 // ═════════════════════════════════════════════════════════════════════════════

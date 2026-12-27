@@ -38,9 +38,9 @@ const ALLOWED_SOURCE_PREFIXES = [
 ];
 
 describe('Zettelkasten v2 family registries', () => {
-  it('totals exactly 529 nodes across the 8 families', () => {
-    expect(TOTAL_NODE_COUNT).toBe(529);
-    expect(ALL_FAMILY_NODES.length).toBe(529);
+  it('totals exactly 530 nodes across the 8 families', () => {
+    expect(TOTAL_NODE_COUNT).toBe(530);
+    expect(ALL_FAMILY_NODES.length).toBe(530);
   });
 
   it('has the expected per-family counts', () => {
@@ -48,7 +48,7 @@ describe('Zettelkasten v2 family registries', () => {
     expect(PHYSICS_NODES.length).toBe(60);
     expect(OHS_NORMATIVA_NODES.length).toBe(80);
     expect(PERSONAL_EPP_NODES.length).toBe(58);
-    expect(EVENTS_INCIDENTS_NODES.length).toBe(69);
+    expect(EVENTS_INCIDENTS_NODES.length).toBe(70);
     expect(ASSETS_FAENA_NODES.length).toBe(80);
     expect(WORKFLOW_COMPLIANCE_NODES.length).toBe(80);
     expect(AI_ANALYTICS_NODES.length).toBe(52);
@@ -132,9 +132,9 @@ describe('Zettelkasten v2 family registries', () => {
   });
 
   // PR 1C-1 / 1C-2 — derivación de nodeTypes.ts desde ALL_FAMILY_NODES (fuente única).
-  it('derives CATALOG_NODE_TYPE_IDS and CATALOG_NODE_TYPE_COUNT from ALL_FAMILY_NODES (529)', () => {
-    expect(CATALOG_NODE_TYPE_COUNT).toBe(529);
-    expect(CATALOG_NODE_TYPE_IDS.size).toBe(529);
+  it('derives CATALOG_NODE_TYPE_IDS and CATALOG_NODE_TYPE_COUNT from ALL_FAMILY_NODES (530)', () => {
+    expect(CATALOG_NODE_TYPE_COUNT).toBe(530);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(530);
     expect(CATALOG_NODE_TYPE_IDS.size).toBe(CATALOG_NODE_TYPE_COUNT);
     expect(CATALOG_NODE_TYPE_IDS.size).toBe(ALL_FAMILY_NODES.length);
     for (const node of ALL_FAMILY_NODES) {
