@@ -39,6 +39,8 @@ import {
   crossesLegalThreshold,
 } from '../../services/safety/ergonomicLegalTrigger.js';
 import type { MinimalFolioStore } from '../../services/suseso/folioGenerator.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
@@ -160,6 +162,45 @@ router.post(
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const result = calculateReba(body);
+      // Best-effort ZK node emission: severity is derived from actionLevel
+      // (comparable across REBA 1-15 and RULA 1-7), never raw finalScore.
+      // Actor is the calling human user, not 'system'.
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Evaluacion ergonomica REBA: ${result.finalScore} (${result.actionLevel})`,
+          description: result.recommendation,
+          type: 'ergonomics-assessment',
+          severity:
+            result.actionLevel === 'very_high' || result.actionLevel === 'high'
+              ? 'high'
+              : result.actionLevel === 'medium'
+                ? 'medium'
+                : 'low',
+          metadata: {
+            method: 'reba',
+            finalScore: result.finalScore,
+            actionLevel: result.actionLevel,
+            scoreA: result.scoreA,
+            scoreB: result.scoreB,
+            scoreC: result.scoreC,
+            activityScore: result.activityScore,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('ergonomics.calculateReba.zk_node_write_failed', {
+          projectId,
+          finalScore: result.finalScore,
+          err: String(zkErr),
+        });
+      }
       return res.json({ result });
     } catch (err) {
       if (isValidationError(err)) {
@@ -231,6 +272,43 @@ router.post(
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const result = calculateRula(body);
+      // Best-effort ZK node emission: severity is derived from actionLevel
+      // (4 -> high, 3 -> medium, 1|2 -> low). RulaResult.details is nested, so
+      // only flat scalar outputs are included in metadata.
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Evaluacion ergonomica RULA: ${result.finalScore} (nivel ${result.actionLevel})`,
+          description: result.recommendation,
+          type: 'ergonomics-assessment',
+          severity:
+            result.actionLevel === 4
+              ? 'high'
+              : result.actionLevel === 3
+                ? 'medium'
+                : 'low',
+          metadata: {
+            method: 'rula',
+            finalScore: result.finalScore,
+            actionLevel: result.actionLevel,
+            wristArmScore: result.wristArmScore,
+            neckTrunkLegScore: result.neckTrunkLegScore,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('ergonomics.calculateRula.zk_node_write_failed', {
+          projectId,
+          finalScore: result.finalScore,
+          err: String(zkErr),
+        });
+      }
       return res.json({ result });
     } catch (err) {
       if (isValidationError(err)) {
