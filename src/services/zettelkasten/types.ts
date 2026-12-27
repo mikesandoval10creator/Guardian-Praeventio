@@ -95,6 +95,11 @@ export type RiskNodeType =
   // este mismo PR: el semáforo por categoría no tenía id. Ver
   // `src/server/jobs/runComplianceSnapshot.ts`.
   | 'compliance-category-status'
+  // Fase 4 (2026-12-27) — MOC (Management of Change) declaration route. Nodo
+  // NUEVO del catálogo (families/workflowComplianceNodeRegistry.ts), agregado en
+  // este mismo PR: los cambios operacionales no tenían id. El estado del ciclo
+  // va en metadata. Ver `src/server/routes/operationalChange.ts` (`declare`).
+  | 'operational-change-declared'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'

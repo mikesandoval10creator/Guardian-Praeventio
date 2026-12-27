@@ -60,6 +60,8 @@ import {
   type ApproverRole,
 } from '../../services/changeMgmt/operationalChangeService.js';
 import { OperationalChangeAdapter } from '../../services/changeMgmt/operationalChangeFirestoreAdapter.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
@@ -199,6 +201,48 @@ router.post(
         projectId,
       );
       await adapter.save(change);
+      // Best-effort ZK node emission before auditServerEvent (rule #3):
+      // uses the declaring human actor and fixed change timestamps so
+      // nodeIdFor SHA-256 stays stable without duplicating on retries.
+      // Only `declare` emits in this PR; later transitions carry status.
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Cambio operacional declarado: ${change.kind}`,
+          description: change.whatChanged,
+          type: 'operational-change-declared',
+          severity:
+            change.impact === 'high'
+              ? 'high'
+              : change.impact === 'medium'
+                ? 'medium'
+                : 'low',
+          metadata: {
+            mocId: change.id,
+            kind: change.kind,
+            impact: change.impact,
+            status: change.status ?? null,
+            affectedWorkerCount: change.affectedWorkerUids.length,
+            declaredByUid: change.declaredByUid,
+            declaredByRole: change.declaredByRole,
+            effectiveFrom: change.effectiveFrom,
+            declaredAt: change.declaredAt,
+            projectId,
+          },
+          connections: [],
+          references: change.referenceDocumentId ? [change.referenceDocumentId] : [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('operationalChange.declare.zk_node_write_failed', {
+          projectId,
+          mocId: change.id,
+          err: String(zkErr),
+        });
+      }
       await auditServerEvent(req, 'moc.declare', 'operationalChange', {
         mocId: change.id,
         kind: change.kind,

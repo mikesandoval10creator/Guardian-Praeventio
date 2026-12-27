@@ -15,6 +15,7 @@ import request from 'supertest';
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../../__tests__/helpers/fakeFirestore').createFakeFirestore> | null,
   audit: vi.fn(),
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -35,6 +36,7 @@ vi.mock('../middleware/verifyAuth.js', () => ({
     req.user = {
       uid,
       role: req.header('x-test-role') ?? undefined,
+      email: req.header('x-test-email') ?? undefined,
     } as import('express').Request['user'];
     next();
   },
@@ -52,10 +54,14 @@ vi.mock('../../utils/logger.js', () => ({
 vi.mock('../middleware/auditLog.js', () => ({
   auditServerEvent: (...args: unknown[]) => H.audit(...args),
 }));
+vi.mock('../services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
 
 import operationalChangeRouter from './operationalChange';
 import { OperationalChangeAdapter } from '../../services/changeMgmt/operationalChangeFirestoreAdapter.js';
 import { createFakeFirestore } from '../../__tests__/helpers/fakeFirestore';
+import { logger } from '../../utils/logger.js';
 
 const PREFIX = '/api/sprint-k';
 const PROJECT = 'p1';
@@ -68,9 +74,10 @@ function buildApp() {
   return app;
 }
 
-const asUser = (uid: string, role?: string) => {
+const asUser = (uid: string, role?: string, email?: string) => {
   const h: Record<string, string> = { 'x-test-uid': uid };
   if (role) h['x-test-role'] = role;
+  if (email) h['x-test-email'] = email;
   return h;
 };
 
@@ -89,6 +96,8 @@ const declareBody = {
 beforeEach(() => {
   H.db = createFakeFirestore();
   H.audit.mockReset().mockResolvedValue(true);
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-moc-1'] });
+  vi.mocked(logger.warn).mockClear();
   H.db._seed(`projects/${PROJECT}`, { tenantId: TENANT, members: ['sup-1', 'hse-1', 'op-1'] });
 });
 
@@ -189,5 +198,94 @@ describe('operationalChange MOC workflow (audited)', () => {
     const res = await request(buildApp()).post(`${moc}/${id}/activate`).set(asUser('sup-1', 'supervisor')).send({});
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('validation_error');
+  });
+
+  it('emits operational-change-declared node with human actor and mapped severity on declare', async () => {
+    const res = await request(buildApp())
+      .post(`${moc}/declare`)
+      .set(asUser('sup-1', 'supervisor', 'sup@example.com'))
+      .send({
+        ...declareBody,
+        impact: 'high',
+        affectedWorkerUids: ['op-1'],
+        referenceDocumentId: 'PROC-LOTO-07',
+      });
+
+    expect(res.status).toBe(201);
+    const created = res.body.change as { id: string; declaredAt: string; effectiveFrom: string };
+
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        description: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+
+    expect(ctx).toEqual({ projectId: PROJECT });
+    expect(actor).toEqual({ createdBy: 'sup-1', createdByEmail: 'sup@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'operational-change-declared',
+      severity: 'high',
+      title: 'Cambio operacional declarado: procedure',
+      description: declareBody.whatChanged,
+      connections: [],
+      references: ['PROC-LOTO-07'],
+      metadata: {
+        mocId: created.id,
+        kind: 'procedure',
+        impact: 'high',
+        status: 'draft',
+        affectedWorkerCount: 1,
+        declaredByUid: 'sup-1',
+        declaredByRole: 'supervisor',
+        effectiveFrom: created.effectiveFrom,
+        declaredAt: created.declaredAt,
+        projectId: PROJECT,
+      },
+    });
+  });
+
+  it('still returns 201 and persists the change when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk down'));
+
+    const res = await request(buildApp())
+      .post(`${moc}/declare`)
+      .set(asUser('sup-1', 'supervisor'))
+      .send(declareBody);
+
+    expect(res.status).toBe(201);
+    const saved = await new OperationalChangeAdapter(H.db!, TENANT, PROJECT).getById(res.body.change.id);
+    expect(saved).not.toBeNull();
+    expect(H.audit.mock.calls.map((c) => c[1])).toContain('moc.declare');
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'operationalChange.declare.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: PROJECT,
+        mocId: res.body.change.id,
+      }),
+    );
+  });
+
+  it('does not emit a ZK node when declare fails domain validation (400)', async () => {
+    const res = await request(buildApp())
+      .post(`${moc}/declare`)
+      .set(asUser('sup-1', 'supervisor'))
+      .send({
+        ...declareBody,
+        rationale: 'too short',
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('validation_error');
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 });
