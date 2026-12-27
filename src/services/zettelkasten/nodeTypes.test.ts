@@ -12,9 +12,9 @@ import { VALID_ZK_NODE_TYPES } from '../../server/routes/zettelkastenNodeTypes.j
 import { isKnownRiskNodeType } from './canonical/materializer.js';
 
 describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
-  it('unions the 531 catalog IDs with the 20 legacy emitted IDs without overlap', () => {
-    expect(CATALOG_NODE_TYPE_COUNT).toBe(531);
-    expect(CATALOG_NODE_TYPE_IDS.size).toBe(531);
+  it('unions the 532 catalog IDs with the 20 legacy emitted IDs without overlap', () => {
+    expect(CATALOG_NODE_TYPE_COUNT).toBe(532);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(532);
     expect(LEGACY_ACCEPTED_TYPE_IDS).toHaveLength(20);
 
     const overlap = LEGACY_ACCEPTED_TYPE_IDS.filter((id) => CATALOG_NODE_TYPE_IDS.has(id));
@@ -23,7 +23,7 @@ describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
     expect(ACCEPTED_NODE_TYPE_IDS.size).toBe(
       CATALOG_NODE_TYPE_IDS.size + LEGACY_ACCEPTED_TYPE_IDS.length,
     );
-    expect(ACCEPTED_NODE_TYPE_IDS.size).toBe(551);
+    expect(ACCEPTED_NODE_TYPE_IDS.size).toBe(552);
   });
 
   it('derives VALID_ZK_NODE_TYPES directly from ACCEPTED_NODE_TYPE_IDS', () => {
