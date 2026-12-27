@@ -50,6 +50,8 @@ import {
   type BehaviorOutcome,
 } from '../../services/behaviorObservation/bbsObservationEngine.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 
 const router = Router();
@@ -173,6 +175,38 @@ router.post(
         .collection(observationsPath(g.tenantId, projectId))
         .doc(observation.observationId)
         .set({ ...observation, projectId });
+
+      // Best-effort ZK node emission BEFORE auditServerEvent (rule #3).
+      // Privacy by design: uses areaId only (never workerUid).
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Observacion BBS: ${observation.category} (${observation.outcome})`,
+          description: observation.note,
+          type: 'bbs-observation',
+          severity: observation.outcome === 'at_risk' ? 'medium' : 'info',
+          metadata: {
+            observationId: observation.observationId,
+            areaId: observation.areaId,
+            category: observation.category,
+            outcome: observation.outcome,
+            observedAt: observation.observedAt,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('bbs.recordObservation.zk_node_write_failed', {
+          projectId,
+          observationId: observation.observationId,
+          err: String(zkErr),
+        });
+      }
 
       try {
         await auditServerEvent(

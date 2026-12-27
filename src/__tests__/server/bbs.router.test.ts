@@ -24,6 +24,7 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -34,7 +35,11 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
   verifyAuth: (req: Request, res: Response, next: NextFunction) => {
     const uid = req.header('x-test-uid');
     if (!uid) return void res.status(401).json({ error: 'unauthorized' });
-    (req as Request & { user: { uid: string } }).user = { uid };
+    const email = req.header('x-test-email');
+    (req as Request & { user: { uid: string; email?: string } }).user = {
+      uid,
+      ...(email ? { email } : {}),
+    };
     next();
   },
 }));
@@ -44,8 +49,12 @@ vi.mock('../../utils/logger.js', () => ({
 vi.mock('../../services/observability/index.js', () => ({
   getErrorTracker: () => ({ captureException: vi.fn() }),
 }));
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
 
 import bbsRouter from '../../server/routes/bbs.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 import {
   buildProfile,
@@ -63,6 +72,8 @@ const uid = { 'x-test-uid': 'u1' };
 
 beforeEach(() => {
   H.db = createFakeFirestore();
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-bbs-1'] });
+  vi.mocked(logger.warn).mockClear();
   // Caller u1 is a member of project p1; project p2 exists but excludes u1.
   // record-observation/build-profile are now STATEFUL (persist to
   // tenants/{tenantId}/projects/{projectId}/bbs_observations); the handler
@@ -165,6 +176,80 @@ describe('POST /:projectId/bbs/record-observation', () => {
       .send(validBody);
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('forbidden');
+  });
+
+  it('emits bbs-observation node with areaId (no workerUid) and human actor', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set({ ...uid, 'x-test-email': 'observer@example.com' })
+      .send(validBody);
+
+    expect(res.status).toBe(201);
+    const obs = res.body.observation as BbsObservation;
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        description: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: 'p1' });
+    expect(actor).toEqual({ createdBy: 'u1', createdByEmail: 'observer@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'bbs-observation',
+      severity: 'medium',
+      title: 'Observacion BBS: epp (at_risk)',
+      description: validBody.note,
+      connections: [],
+      references: [],
+      metadata: {
+        observationId: obs.observationId,
+        areaId: obs.areaId,
+        category: obs.category,
+        outcome: obs.outcome,
+        observedAt: obs.observedAt,
+        projectId: 'p1',
+      },
+    });
+    expect(nodes[0].metadata.workerUid).toBeUndefined();
+    expect(nodes[0].metadata.workerId).toBeUndefined();
+  });
+
+  it('still returns 201 with observation when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+    const res = await request(buildApp()).post(url).set(uid).send({
+      ...validBody,
+      observationId: 'obs-best-effort',
+      outcome: 'safe',
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body.observation.observationId).toBe('obs-best-effort');
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'bbs.recordObservation.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: 'p1',
+        observationId: 'obs-best-effort',
+      }),
+    );
+  });
+
+  it('does not emit a ZK node when BbsValidationError returns 400', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set(uid)
+      .send({ ...validBody, observationId: 'obs-pii-no-emit', note: 'observado 12.345.678-9 sin epp' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('NOTE_HAS_PII');
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
   });
 });
 
