@@ -16,6 +16,7 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { logger } from '../../utils/logger';
 import { NodeType } from '../../types';
 import { detectUncontrolledRisks } from '../../services/zettelkasten/riskOrchestrator';
+import { estimateProjectBudget, isOverBudget } from '../../services/zettelkasten/graphScale';
 
 export function RiskNetworkHealth() {
   const { nodes, loading: nodesLoading } = useUniversalKnowledge();
@@ -26,6 +27,18 @@ export function RiskNetworkHealth() {
   const [insights, setInsights] = useState<OfflineHealthInsights | null>(null);
   const [connecting, setConnecting] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
+
+  // F5-3 — Informational capacity budget (never blocks writes). Uses the
+  // project's workersCount when present and activeProcesses=0 as an honest
+  // floor because this panel does not load the active process count.
+  const scaleBudget = useMemo(() => {
+    const workers =
+      typeof selectedProject?.workersCount === 'number' && selectedProject.workersCount > 0
+        ? selectedProject.workersCount
+        : 0;
+    return estimateProjectBudget({ workers, activeProcesses: 0 });
+  }, [selectedProject?.workersCount]);
+  const overScaleBudget = isOverBudget(nodes.length, scaleBudget);
 
   // Zettelkasten 2: Detección OFFLINE de riesgos sin control.
   // Filtra nodos RISK que no tienen ningún nodo CONTROL conectado.
@@ -187,6 +200,10 @@ export function RiskNetworkHealth() {
             <div>
               <h3 className="text-lg font-black text-zinc-900 dark:text-white uppercase tracking-tight">Índice de Coherencia</h3>
               <p className="text-xs text-zinc-500">Conectividad, aislamiento y riesgos emergentes — cálculo determinista.</p>
+              <p className={`text-[10px] mt-1 font-bold ${overScaleBudget ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400'}`}>
+                Escala anual estimada: {nodes.length} / {scaleBudget.nodes} nodos (~{scaleBudget.edges} aristas esperadas)
+                {overScaleBudget ? ' — sobre el presupuesto informativo' : ''}
+              </p>
             </div>
           </div>
 
