@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeDegreeCentrality,
+  centralityScoreOf,
   rankHubs,
   findArchiveCandidates,
 } from './centrality';
@@ -141,5 +142,29 @@ describe('§ZK-6 findArchiveCandidates', () => {
       maxDegree: 0,
     });
     expect(cands).toEqual([]);
+  });
+});
+
+describe('§ZK-6 centralityScoreOf', () => {
+  it('returns degree as the materialized centrality score for integer degrees', () => {
+    const [entry] = computeDegreeCentrality([edge('A', 'B'), edge('A', 'C')]);
+    expect(entry).toMatchObject({ nodeId: 'A', degree: 2 });
+    expect(centralityScoreOf(entry)).toBe(2);
+  });
+
+  it('preserves fractional decay/weight-adjusted degree', () => {
+    const now = Date.now();
+    const weighted = buildEdge({
+      fromNodeId: 'A',
+      toNodeId: 'B',
+      type: EDGE_TYPES[0],
+      tenantId: 't1',
+      createdBy: 'test',
+      weight: 0.5,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const [entry] = computeDegreeCentrality([weighted], now);
+    expect(entry.degree).toBe(0.5);
+    expect(centralityScoreOf(entry)).toBe(0.5);
   });
 });

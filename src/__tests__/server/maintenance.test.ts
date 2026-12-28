@@ -41,6 +41,7 @@ const H = vi.hoisted(() => ({
   runWorkPermitAutoExpire: vi.fn(),
   runLegalCalendarReminders: vi.fn(),
   runDteIssueQueueDrain: vi.fn(),
+  runCentralityRefresh: vi.fn(),
   sendToProjectSupervisors: vi.fn(),
   fcmAdapterSendToTokens: vi.fn(),
   iterateAllProjects: vi.fn(),
@@ -164,6 +165,10 @@ vi.mock("../../server/jobs/runLegalCalendarReminders.js", () => ({
 // B5/B15 — DTE issue queue drain (fourth check-overdue step).
 vi.mock("../../server/jobs/runDteIssueQueueDrain.js", () => ({
   runDteIssueQueueDrain: H.runDteIssueQueueDrain,
+}));
+
+vi.mock("../../server/jobs/runCentralityRefresh.js", () => ({
+  runCentralityRefresh: H.runCentralityRefresh,
 }));
 
 // emergency.js re-exports sendToProjectSupervisors used by check-expired-ppe
@@ -302,6 +307,12 @@ beforeEach(() => {
     remindersEmitted: 0,
     skippedNotDue: 0,
     skippedIdempotent: 0,
+    errors: 0,
+  });
+  H.runCentralityRefresh.mockResolvedValue({
+    projects: 0,
+    updated: 0,
+    missingNodes: 0,
     errors: 0,
   });
   H.runDteIssueQueueDrain.mockResolvedValue({
@@ -2193,5 +2204,52 @@ describe("POST /api/maintenance/run-daily-housekeeping", () => {
         (c) => c[0]?.[0]?.type === "permit-expired",
       ),
     ).toHaveLength(0);
+  });
+
+  it("200 — surfaces runCentralityRefresh result inside res.body.centrality", async () => {
+    H.iterateAllProjects.mockImplementationOnce(async () => 0);
+    H.runCentralityRefresh.mockResolvedValueOnce({
+      projects: 2,
+      updated: 5,
+      missingNodes: 1,
+      errors: 0,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(H.runCentralityRefresh).toHaveBeenCalledTimes(1);
+    expect(res.body.centrality).toEqual({
+      projects: 2,
+      updated: 5,
+      missingNodes: 1,
+      errors: 0,
+    });
+  });
+
+  it("200 — runCentralityRefresh failure is isolated and captured without aborting housekeeping", async () => {
+    H.iterateAllProjects.mockImplementationOnce(async () => 0);
+    H.runCentralityRefresh.mockRejectedValueOnce(new Error("centrality boom"));
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set("Authorization", AUTH)
+      .send();
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.centrality).toEqual({
+      projects: 0,
+      updated: 0,
+      missingNodes: 0,
+      errors: 1,
+    });
+    expect(H.captureRouteError).toHaveBeenCalledWith(
+      expect.any(Error),
+      "maintenance.centrality-refresh",
+    );
   });
 });

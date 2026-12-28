@@ -135,3 +135,15 @@ export function findArchiveCandidates(
     a.degree !== b.degree ? a.degree - b.degree : a.nodeId.localeCompare(b.nodeId),
   );
 }
+
+/**
+ * Materialized centrality score for a node.
+ *
+ * Currently an alias of `entry.degree`, which already incorporates edge
+ * weights and temporal decay via `effectiveWeight(edge, now)`. Centralised
+ * here so the materialization job (`runCentralityRefresh`) and consumers
+ * share one pure definition if future versions adopt a different formula.
+ */
+export function centralityScoreOf(entry: Pick<NodeCentrality, 'degree'>): number {
+  return entry.degree;
+}

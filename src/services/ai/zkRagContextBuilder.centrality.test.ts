@@ -7,9 +7,16 @@ import type { ZkEdge } from '../zettelkasten/edges.js';
 import {
   buildZkRagContext,
   type ZkRagAdapter,
+  type ZkRagNodeRef,
 } from './zkRagContextBuilder.js';
 
-function makeNode(id: string, title: string, description: string, type = 'Riesgo'): ZkNodeRef {
+function makeNode(
+  id: string,
+  title: string,
+  description: string,
+  type = 'Riesgo',
+  extra: Pick<ZkRagNodeRef, 'degree' | 'centralityScore'> = {},
+): ZkRagNodeRef {
   return {
     id,
     type,
@@ -19,6 +26,7 @@ function makeNode(id: string, title: string, description: string, type = 'Riesgo
     projectId: 'proj-1',
     severity: 'high',
     connections: [],
+    ...extra,
   };
 }
 
@@ -184,5 +192,75 @@ describe('buildZkRagContext — centrality ranking (PR F2-6)', () => {
     expect(ctx.relevantNodes).toHaveLength(2);
     expect(ctx.centralityApplied).toBe(false);
     expect(ctx.centralityPartial).toBe(true);
+  });
+});
+
+describe('buildZkRagContext — materialized centrality (PR F5-5)', () => {
+  it('prefers materialized centralityScore over edge scan, respects maxNodes, and skips listProjectEdges', async () => {
+    const leaf1 = makeNode('leaf-1', 'Caida altura andamio', 'Riesgo aislado en altura', 'Riesgo', {
+      centralityScore: 0,
+    });
+    const leaf2 = makeNode('leaf-2', 'Caida altura borde', 'Otro riesgo aislado en altura', 'Riesgo', {
+      centralityScore: 1,
+    });
+    const leaf3 = makeNode('leaf-3', 'Caida altura techo', 'Otro riesgo aislado en altura', 'Riesgo', {
+      centralityScore: 0,
+    });
+    const hubRisk = makeNode('hub-risk', 'Caida en faena', 'Riesgo altura muy conectado', 'Riesgo', {
+      centralityScore: 42,
+      degree: 42,
+    });
+    const ctrl1 = makeNode('ctrl-1', 'Baranda', 'Control fisico altura', 'Control', {
+      centralityScore: 5,
+    });
+
+    const listProjectEdges = vi.fn(async () => []);
+    const adapter = createFakeAdapter([leaf1, leaf2, leaf3, hubRisk, ctrl1], listProjectEdges);
+
+    const ctx = await buildZkRagContext(
+      {
+        question: 'caida altura andamio',
+        tenantId: 'tenant-1',
+        contextProjectId: 'proj-1',
+        relevantTypes: ['Riesgo', 'Control'],
+        maxNodes: 2,
+      },
+      adapter,
+    );
+
+    expect(listProjectEdges).not.toHaveBeenCalled();
+    expect(ctx.isEmpty).toBe(false);
+    expect(ctx.centralityApplied).toBe(true);
+    expect(ctx.centralityPartial).toBe(false);
+    expect(ctx.centralitySource).toBe('materialized');
+    expect(ctx.centralityEdgeLimit).toBeUndefined();
+    expect(ctx.relevantNodes).toHaveLength(2);
+    expect(ctx.relevantNodes.map((n) => n.id)).toEqual(['hub-risk', 'ctrl-1']);
+  });
+
+  it('falls back to materialized degree when centralityScore is absent (without listProjectEdges)', async () => {
+    const leaf = makeNode('leaf-1', 'Riesgo altura andamio', 'Riesgo aislado en altura');
+    const hub = makeNode('hub-1', 'Riesgo en faena', 'Riesgo altura con grado', 'Riesgo', {
+      degree: 7,
+    });
+    const adapter = createFakeAdapter([leaf, hub]);
+
+    const ctx = await buildZkRagContext(
+      {
+        question: 'riesgo altura andamio',
+        tenantId: 'tenant-1',
+        contextProjectId: 'proj-1',
+        relevantTypes: ['Riesgo'],
+        maxNodes: 1,
+      },
+      adapter,
+    );
+
+    expect(ctx.centralityApplied).toBe(true);
+    expect(ctx.centralityPartial).toBe(false);
+    expect(ctx.centralitySource).toBe('materialized');
+    expect(ctx.centralityEdgeLimit).toBeUndefined();
+    expect(ctx.relevantNodes).toHaveLength(1);
+    expect(ctx.relevantNodes[0]?.id).toBe('hub-1');
   });
 });
