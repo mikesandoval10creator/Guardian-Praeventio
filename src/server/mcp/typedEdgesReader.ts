@@ -1,6 +1,6 @@
 // Read-only projection over canonical tenant edge/node collections. No global
 // fallback: omission is preferable to disclosing a dangling/foreign endpoint.
-import type { AdminFirestoreLike } from './zkFirebaseReadAdapter.js';
+import { canonicalNodeDocId, type AdminFirestoreLike } from './zkFirebaseReadAdapter.js';
 import { storedEdgeSchema, typedEdgesInput, type TypedEdgesReader, type TypedEdgesResult } from '../../services/mcp/typedEdges.js';
 import type { SamplingProject } from '../../services/mcp/projectAnalysis.js';
 
@@ -27,15 +27,18 @@ export function createTypedEdgesReader(config: {
       const result: TypedEdgesResult = { source: 'stored-typed-edges', tenantId,
         projectId, bounded: true, scanLimited: snapshot.docs.length > limit,
         omitted: 0, edges: [] };
+      const nodesCol = config.firestore.collection('nodes');
       const endpointCache = new Map<string, boolean>();
       const inProject = async (id: string) => {
         if (endpointCache.has(id)) return endpointCache.get(id) === true;
-        const snap = await tenant.collection('zettelkasten_nodes').doc(id).get();
+        const canonicalId = canonicalNodeDocId(tenantId, projectId, id);
+        let snap = await nodesCol.doc(canonicalId).get();
+        if (!snap.exists && canonicalId !== id) {
+          snap = await nodesCol.doc(id).get();
+        }
         const d = snap.exists ? snap.data() : undefined;
-        // Legacy absent tenant stamp is scoped by its tenant collection; an
-        // explicit contradictory stamp is always rejected. Project is required.
-        const allowed = Boolean(d && d.projectId === projectId
-          && (d.tenantId === undefined || d.tenantId === tenantId));
+        // Shared canonical `nodes` collection: require explicit matching tenantId AND projectId.
+        const allowed = Boolean(d && d.projectId === projectId && d.tenantId === tenantId);
         endpointCache.set(id, allowed);
         return allowed;
       };

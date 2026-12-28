@@ -18,7 +18,9 @@ import {
   setupBackgroundTriggers,
   serializeByKey,
   _mutexInFlightSize,
+  BACKGROUND_SNAPSHOT_WARN_LIMIT,
 } from './backgroundTriggers.js';
+import { logger } from '../../utils/logger.js';
 
 // ── fake firestore ──────────────────────────────────────────────────────
 interface CapturedListener {
@@ -877,5 +879,100 @@ describe('serializeByKey (H23 mutex)', () => {
 
     await expect(p1Handled).resolves.toBe('boom');
     await expect(p2).resolves.toBe('ok');
+  });
+});
+
+describe('setupBackgroundTriggers — snapshot-size guardrails (PR F5-6)', () => {
+  it('does not attach an unordered limit() to cross-tenant nodes listeners', () => {
+    const captured: CapturedListener[] = [];
+    const limitSpy = vi.fn();
+    const db = makeFakeDb(captured);
+    const origCollection = db.collection;
+    db.collection = vi.fn((name: string) => {
+      if (name === 'nodes') {
+        return {
+          where: (_field: string, _op: string, vals: string[]) => ({
+            limit: limitSpy,
+            onSnapshot: (
+              next: (snap: unknown) => void,
+              err: (e: unknown) => void,
+            ) => {
+              const unsub = vi.fn();
+              captured.push({
+                type: vals.includes('Hallazgo') ? 'incidents' : 'rag',
+                next,
+                error: err,
+                unsub,
+              });
+              return unsub;
+            },
+          }),
+        };
+      }
+      return origCollection(name);
+    });
+
+    setupBackgroundTriggers({
+      db,
+      messaging: makeFakeMessaging(),
+      resend: makeFakeResend(),
+      fieldValue: fakeFieldValue,
+    });
+
+    expect(limitSpy).not.toHaveBeenCalled();
+    expect(captured.filter((c) => c.type === 'incidents' || c.type === 'rag')).toHaveLength(2);
+  });
+
+  it('logs warnings when incidents or rag snapshots exceed BACKGROUND_SNAPSHOT_WARN_LIMIT and still processes docChanges', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const captured: CapturedListener[] = [];
+    const db = makeFakeDb(captured, {
+      members: [{ id: 'u1', role: 'supervisor' }],
+      users: { u1: { fcmToken: 'tok-large' } },
+    });
+    setupBackgroundTriggers({
+      db,
+      messaging: makeFakeMessaging(),
+      resend: makeFakeResend(),
+      fieldValue: fakeFieldValue,
+    });
+
+    const largeSize = BACKGROUND_SNAPSHOT_WARN_LIMIT + 1;
+    const incidents = captured.find((c) => c.type === 'incidents')!;
+    const incidentRef = {
+      get: vi.fn().mockResolvedValue({ data: () => ({}) }),
+      update: vi.fn().mockResolvedValue(undefined),
+    };
+    await incidents.next({
+      size: largeSize,
+      docChanges: () => [
+        {
+          type: 'added',
+          doc: {
+            id: 'n-large-1',
+            ref: incidentRef,
+            data: () => ({ metadata: { severity: 'Crítica' }, projectId: 'p1' }),
+          },
+        },
+      ],
+    });
+    await new Promise((r) => setImmediate(r));
+
+    expect(warnSpy).toHaveBeenCalledWith('incidents_listener_snapshot_large', {
+      size: largeSize,
+      threshold: BACKGROUND_SNAPSHOT_WARN_LIMIT,
+    });
+    expect(db.outboxCreates['critical_alert_outbox/n-large-1']).toBeDefined();
+
+    const rag = captured.find((c) => c.type === 'rag')!;
+    await rag.next({
+      size: largeSize,
+      docChanges: () => [],
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith('rag_listener_snapshot_large', {
+      size: largeSize,
+      threshold: BACKGROUND_SNAPSHOT_WARN_LIMIT,
+    });
   });
 });

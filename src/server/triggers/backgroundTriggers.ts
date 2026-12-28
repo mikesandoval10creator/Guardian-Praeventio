@@ -48,6 +48,14 @@ import type { Messaging } from 'firebase-admin/messaging';
 
 const TRIGGER_LEASE_MS = 2 * 60 * 1000;
 
+/**
+ * Warning threshold for cross-tenant `onSnapshot` listener sizes (PR F5-6).
+ * Listeners intentionally omit an unordered `.limit()` (see Trigger 1 / 2
+ * comments) so new life-safety critical incidents or RAG docs are never
+ * silently dropped behind `__name__ ASC` ordering.
+ */
+export const BACKGROUND_SNAPSHOT_WARN_LIMIT = 500;
+
 const CRITICAL_CLAIM_FIELDS: BackgroundClaimFields = {
   completedAt: '_criticalAlertOutboxProvisionedAt',
   leaseUntilMs: '_criticalAlertLeaseUntilMs',
@@ -204,12 +212,29 @@ export function setupBackgroundTriggers(
       retryTimers.set(key, timer);
     };
 
-    // Trigger 1: critical incidents → FCM + CPHS email
+    // Trigger 1: critical incidents → FCM + CPHS email.
+    // Intentionally cross-tenant (server-side trigger covering all projects).
+    // Do NOT attach an unordered `.limit(N)` here: Firestore defaults to
+    // `__name__ ASC` ordering, which would silently drop newly created
+    // critical incidents (life-safety P0) once >N docs exist. Bounding via
+    // `.orderBy('createdAt', 'desc').limit(N)` requires deploying a composite
+    // index `(type ASC, createdAt DESC)` first (or migrating to Cloud
+    // Functions `onDocumentWritten`). Until then, large initial/live snapshots
+    // emit `incidents_listener_snapshot_large` warning telemetry.
     unsubIncidents = db
       .collection('nodes')
       .where('type', 'in', ['Hallazgo', 'Incidente', 'Riesgo'])
       .onSnapshot(
         (snapshot) => {
+          if (
+            typeof snapshot.size === 'number' &&
+            snapshot.size > BACKGROUND_SNAPSHOT_WARN_LIMIT
+          ) {
+            logger.warn('incidents_listener_snapshot_large', {
+              size: snapshot.size,
+              threshold: BACKGROUND_SNAPSHOT_WARN_LIMIT,
+            });
+          }
           snapshot.docChanges().forEach((change) => {
             if (change.type !== 'added' && change.type !== 'modified') return;
             const data = change.doc.data();
@@ -409,12 +434,29 @@ export function setupBackgroundTriggers(
         },
       );
 
-    // Trigger 2: RAG ingestion pipeline
+    // Trigger 2: RAG ingestion pipeline.
+    // Intentionally cross-tenant (server-side trigger covering all projects).
+    // Do NOT attach an unordered `.limit(N)` here: Firestore defaults to
+    // `__name__ ASC` ordering, which would silently skip newly created
+    // normative/PTS/protocol/document nodes once >N docs exist. Bounding via
+    // `.orderBy('createdAt', 'desc').limit(N)` requires deploying a composite
+    // index `(type ASC, createdAt DESC)` first (or migrating to Cloud
+    // Functions `onDocumentWritten`). Until then, large snapshots emit
+    // `rag_listener_snapshot_large` warning telemetry.
     unsubRag = db
       .collection('nodes')
       .where('type', 'in', ['normative', 'pts', 'protocol', 'document'])
       .onSnapshot(
         async (snapshot) => {
+          if (
+            typeof snapshot.size === 'number' &&
+            snapshot.size > BACKGROUND_SNAPSHOT_WARN_LIMIT
+          ) {
+            logger.warn('rag_listener_snapshot_large', {
+              size: snapshot.size,
+              threshold: BACKGROUND_SNAPSHOT_WARN_LIMIT,
+            });
+          }
           for (const change of snapshot.docChanges()) {
             if (change.type !== 'added' && change.type !== 'modified') continue;
             const data = change.doc.data();

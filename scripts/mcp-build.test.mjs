@@ -155,14 +155,14 @@ test('compiled MCP exposes relations and explicitly shares them with client samp
     import { typedEdgesOptIn } from ${JSON.stringify(contractModule)};
     globalThis.fetch = async () => { throw new Error('Unexpected provider request'); };
     const docs = {
-      'tenants/t1/zettelkasten_nodes/n1': {tenantId:'t1',projectId:'p1',title:'Report privacy.fixture@example.test',description:'Synthetic RUT 12.345.678-9'},
-      'tenants/t1/zettelkasten_nodes/n2': {tenantId:'t1',projectId:'p1'},
-      'tenants/t1/zettelkasten_nodes/foreign': {tenantId:'t1',projectId:'p2'},
+      'nodes/t1_p1_n1': {id:'n1',tenantId:'t1',projectId:'p1',title:'Report privacy.fixture@example.test',description:'Synthetic RUT 12.345.678-9'},
+      'nodes/t1_p1_n2': {id:'n2',tenantId:'t1',projectId:'p1'},
+      'nodes/t1_p2_foreign': {id:'foreign',tenantId:'t1',projectId:'p2'},
       'tenants/t1/zettelkasten_edges/e1': {id:'e1',tenantId:'t1',projectId:'p1',fromNodeId:'n1',toNodeId:'n2',type:'mitigates',inverseType:'mitigated_by',weight:0.8,createdBy:'private-worker'},
       'tenants/t1/zettelkasten_edges/e2': {id:'e2',tenantId:'t1',projectId:'p1',fromNodeId:'n1',toNodeId:'foreign',type:'requires',inverseType:'required_by'},
     };
     function collection(path, filters = [], cap = Infinity) {
-      if(!path.startsWith('tenants')) throw new Error('unexpected global read');
+      if(path !== 'nodes' && !path.startsWith('tenants')) throw new Error('unexpected global read');
       return {
         doc(id) { const p=path+'/'+id; return {id,get:async()=>({id,exists:!!docs[p],data:()=>docs[p]}),collection:name=>collection(p+'/'+name)}; },
         where(field,op,value) {if(op!=='==')throw new Error('unexpected query');return collection(path,[...filters,[field,value]],cap);},

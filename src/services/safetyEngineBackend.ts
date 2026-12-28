@@ -9,6 +9,8 @@ import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { getGeminiApiKey } from './ai/geminiApiKey.js';
 
 
+export const SAFETY_ENGINE_NODES_LIMIT = 2000;
+
 export const performProjectSafetyHealthCheck = async (projectId: string) => {
     const db = getFirestore();
     
@@ -21,23 +23,57 @@ export const performProjectSafetyHealthCheck = async (projectId: string) => {
     const controls = await db.collection('projects').doc(projectId).collection('controls').get();
     const telemetry = await db.collection('telemetry_events').where('projectId', '==', projectId).limit(20).get();
 
-    // Bridge read across the three Zettelkasten paths (legacy `nodes`,
-    // top-level `zettelkasten_nodes`, and tenant-scoped
-    // `tenants/{tid}/zettelkasten_nodes`). The split was introduced
-    // incrementally (Sprint 11 → Sprint 28) without a sync writer, so a
-    // single-path read silently misses new knowledge from the canonical
-    // POST /api/zettelkasten/nodes endpoint. Until the data-migration
-    // job lands, the read side merges all three by id (last-write-wins).
-    const [legacyNodesSnap, zkNodesSnap, scopedNodesSnap] = await Promise.all([
-      db.collection('nodes').where('projectId', '==', projectId).get(),
-      db.collection('zettelkasten_nodes').where('projectId', '==', projectId).get(),
-      db.collectionGroup('zettelkasten_nodes').where('projectId', '==', projectId).get(),
+    // Bridge read across the three Zettelkasten paths (canonical `nodes`,
+    // legacy top-level `zettelkasten_nodes`, and legacy tenant-scoped
+    // `tenants/{tid}/zettelkasten_nodes`). Each read is bounded with a
+    // `limit + 1` probe (PR F5-6) so truncation is surfaced honestly rather
+    // than silently omitted. Only canonical `nodes` orders by `updatedAt DESC`
+    // because the composite index `(projectId ASC, updatedAt DESC)` already
+    // exists there and legacy docs may omit `updatedAt`.
+    const probeLimit = SAFETY_ENGINE_NODES_LIMIT + 1;
+    const [canonicalNodesSnap, zkNodesSnap, scopedNodesSnap] = await Promise.all([
+      db
+        .collection('nodes')
+        .where('projectId', '==', projectId)
+        .orderBy('updatedAt', 'desc')
+        .limit(probeLimit)
+        .get(),
+      db
+        .collection('zettelkasten_nodes')
+        .where('projectId', '==', projectId)
+        .limit(probeLimit)
+        .get(),
+      db
+        .collectionGroup('zettelkasten_nodes')
+        .where('projectId', '==', projectId)
+        .limit(probeLimit)
+        .get(),
     ]);
 
+    const canonicalTruncated = canonicalNodesSnap.docs.length > SAFETY_ENGINE_NODES_LIMIT;
+    const zkTruncated = zkNodesSnap.docs.length > SAFETY_ENGINE_NODES_LIMIT;
+    const scopedTruncated = scopedNodesSnap.docs.length > SAFETY_ENGINE_NODES_LIMIT;
+    const nodesTruncated = canonicalTruncated || zkTruncated || scopedTruncated;
+    if (nodesTruncated) {
+      logger.warn?.('safety_engine.nodes_truncated', {
+        projectId,
+        limit: SAFETY_ENGINE_NODES_LIMIT,
+        canonicalTruncated,
+        zkTruncated,
+        scopedTruncated,
+      });
+    }
+
+    // Legacy sources first, canonical `nodes` last so canonical fields
+    // (`canonicalKind`, `centralityScore`, `updatedAt`) win on logical ID
+    // collisions while preserving unmigrated legacy-only documents.
     const mergedNodes = new Map<string, { id: string; [k: string]: unknown }>();
-    for (const snap of [legacyNodesSnap, zkNodesSnap, scopedNodesSnap]) {
-      for (const d of snap.docs) {
-        mergedNodes.set(d.id, { id: d.id, ...d.data() });
+    for (const snap of [scopedNodesSnap, zkNodesSnap, canonicalNodesSnap]) {
+      for (const d of snap.docs.slice(0, SAFETY_ENGINE_NODES_LIMIT)) {
+        const data = d.data() as Record<string, unknown>;
+        const logicalId =
+          typeof data.id === 'string' && data.id.length > 0 ? data.id : d.id;
+        mergedNodes.set(logicalId, { ...data, id: logicalId });
       }
     }
     const nodesArray = Array.from(mergedNodes.values());
@@ -47,7 +83,8 @@ export const performProjectSafetyHealthCheck = async (projectId: string) => {
         reports: reports.docs.map(d => d.data()),
         controls: controls.docs.map(d => d.data()),
         telemetry: telemetry.docs.map(d => d.data()),
-        nodesSummary: nodesArray.map(n => n.id)
+        nodesSummary: nodesArray.map(n => n.id),
+        nodesTruncated,
     };
 
     // 2. Call AI logic
@@ -59,6 +96,7 @@ export const performProjectSafetyHealthCheck = async (projectId: string) => {
     const result = {
         ...auditResult,
         compliance: complianceSummary,
+        nodesTruncated,
         timestamp: FieldValue.serverTimestamp()
     };
     

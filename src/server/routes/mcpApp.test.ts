@@ -8,9 +8,9 @@ import {authorizeAppMcp} from '../mcp/appMcpBridge';
 function fixture(projectGate?:Promise<void>){
  const docs:Record<string,Record<string,unknown>>={
   'projects/p1':{tenantId:'t1',members:['u1']},'projects/foreign':{tenantId:'t2',members:['other']},
-  'tenants/t1/zettelkasten_nodes/n1':{tenantId:'t1',projectId:'p1',type:'NOTE',title:'Inspection',description:'Synthetic record',connections:['n2']},
-  'tenants/t1/zettelkasten_nodes/n2':{tenantId:'t1',projectId:'p1',type:'NOTE',title:'Control',description:'Synthetic control'},
-  'tenants/t1/zettelkasten_nodes/n-other-proj':{tenantId:'t1',projectId:'p-other',type:'NOTE',title:'Foreign Project Node',description:'Must stay isolated'},
+  'nodes/t1_p1_n1':{id:'n1',tenantId:'t1',projectId:'p1',type:'NOTE',title:'Inspection',description:'Synthetic record',connections:['n2']},
+  'nodes/t1_p1_n2':{id:'n2',tenantId:'t1',projectId:'p1',type:'NOTE',title:'Control',description:'Synthetic control'},
+  'nodes/t1_p-other_n-other-proj':{id:'n-other-proj',tenantId:'t1',projectId:'p-other',type:'NOTE',title:'Foreign Project Node',description:'Must stay isolated'},
   'tenants/t1/zettelkasten_edges/e1':{id:'e1',tenantId:'t1',projectId:'p1',fromNodeId:'n1',toNodeId:'n2',type:'mitigates',inverseType:'mitigated_by'},
  };
  const reads:string[]=[];
