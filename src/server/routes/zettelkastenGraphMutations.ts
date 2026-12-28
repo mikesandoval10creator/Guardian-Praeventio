@@ -116,6 +116,26 @@ export function registerZettelkastenGraphMutationRoutes(router: Router): void {
         const db = getFirestore();
         const ref = db.collection('nodes').doc(nodeId);
         const now = new Date().toISOString();
+        // F6-6 (F5-6 regression): since #2265 the MCP adapter and typedEdgesReader read
+        // `nodes` filtering by `where('tenantId','==',tenantId)`. Nodes created here used to
+        // carry only `projectId`, so every UI-created node became invisible to MCP / coachRag.
+        // Resolve the tenant from the project doc (same pattern as zettelkasten.ts:194) once
+        // and stamp it on the write.
+        let projectTenantId: string | undefined;
+        try {
+          const projectSnap = await db.collection('projects').doc(projectId).get();
+          if (projectSnap.exists) {
+            const projectData = projectSnap.data() as { tenantId?: string } | undefined;
+            if (typeof projectData?.tenantId === 'string' && projectData.tenantId.length > 0) {
+              projectTenantId = projectData.tenantId;
+            }
+          }
+        } catch (tenantErr) {
+          logger.warn('zettelkasten_graph_node_tenant_resolve_failed', {
+            projectId,
+            err: tenantErr instanceof Error ? tenantErr.message : String(tenantErr),
+          });
+        }
         const created = await db.runTransaction(async (txn) => {
           const existing = await txn.get(ref);
           if (existing.exists) {
@@ -129,6 +149,7 @@ export function registerZettelkastenGraphMutationRoutes(router: Router): void {
           txn.create(ref, {
             ...node,
             projectId,
+            ...(projectTenantId !== undefined ? { tenantId: projectTenantId } : {}),
             metadata: { ...node.metadata, authorId: uid },
             createdAt: now,
             updatedAt: now,

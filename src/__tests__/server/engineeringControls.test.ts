@@ -541,3 +541,53 @@ describe('POST /:projectId/engineering-controls/:id/verify', () => {
     }
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// F6-8 — mitigates lookup must not be starved by non-risk nodes
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe('mitigates projection stays truthful past RISK_NODE_LOOKUP_LIMIT', () => {
+  const CONTROL_ID = 'ctrl-many-nodes';
+
+  /** Seed a `Riesgo` node that the mitigates projector can match by riskCategory. */
+  function seedRiskNode(db: NonNullable<typeof H.db>, nodeId: string) {
+    db._seed(`nodes/${nodeId}`, {
+      type: 'Riesgo',
+      title: 'Caída de altura',
+      projectId: PROJECT_ID,
+      tenantId: TENANT_ID,
+      metadata: { riskCategory: 'caida' },
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    });
+  }
+
+  it('still emits mitigates when the project has 600 non-risk nodes older than the risk', async () => {
+    // 600 unrelated nodes, all strictly NEWER than the risk node. Before the fix the scan
+    // was `where('projectId','==',P).limit(500)`, so those 600 filled the window and
+    // indexRiskNodesByCategory found nothing — mitigates silently stopped being emitted.
+    for (let i = 0; i < 600; i++) {
+      H.db!._seed(`nodes/filler-${i}`, {
+        type: 'Tarea',
+        title: `Filler ${i}`,
+        projectId: PROJECT_ID,
+        tenantId: TENANT_ID,
+        metadata: {},
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      });
+    }
+    seedRiskNode(H.db!, 'risk-caida');
+    seedControl(H.db!, CONTROL_ID);
+
+    const res = await request(buildApp())
+      .post(`/api/sprint-k/${PROJECT_ID}/engineering-controls/${CONTROL_ID}/verify`)
+      .set('x-test-uid', CALLER_UID)
+      .send({ result: 'pass' });
+
+    expect(res.status).toBe(200);
+    const edge = Object.entries(H.db!._dump()).find(([path]) =>
+      path.includes('/zettelkasten_edges/'),
+    );
+    expect(edge).toBeDefined();
+    expect(edge![1]).toMatchObject({ type: 'mitigates', toNodeId: 'risk-caida' });
+  });
+});
