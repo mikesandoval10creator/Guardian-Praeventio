@@ -6,6 +6,7 @@ import {
   deleteEdge,
   getRelatedNodes,
   EdgeValidationError,
+  EDGE_TYPES,
   EDGE_INVERSES,
   type EdgeStore,
   type ZkEdge,
@@ -105,7 +106,7 @@ describe('buildEdge', () => {
   });
 
   it('every EdgeType has a defined inverse', () => {
-    for (const t of [
+    const expectedTypes: EdgeType[] = [
       'requires',
       'mitigates',
       'references',
@@ -121,7 +122,18 @@ describe('buildEdge', () => {
       'instance_of',
       'precedes',
       'physical_proximity',
-    ] as EdgeType[]) {
+      // PR F5-7 — 5 relaciones del inventario página × tipo de nodo
+      // (444aa66d-73fe-81e8-83b1-c2e79e39b64a §3.3).
+      'inspects',
+      'located_in',
+      'supersedes',
+      'maintains',
+      'monitors',
+    ];
+    expect(EDGE_TYPES).toHaveLength(18);
+    expect([...EDGE_TYPES]).toEqual(expectedTypes);
+    const inverses = new Set<string>();
+    for (const t of expectedTypes) {
       const e = buildEdge({
         fromNodeId: 'a',
         toNodeId: 'b',
@@ -131,6 +143,9 @@ describe('buildEdge', () => {
       });
       expect(e.inverseType).toBeTruthy();
       expect(e.inverseType).not.toBe(t);
+      expect(EDGE_TYPES).not.toContain(e.inverseType);
+      expect(inverses.has(e.inverseType)).toBe(false);
+      inverses.add(e.inverseType);
     }
   });
 });

@@ -244,4 +244,38 @@ describe('RiskNetworkManager — typed edges & backlinks', () => {
     // Connection authoring remains unblocked
     expect(screen.getByRole('button', { name: /Conectar/i })).toBeEnabled();
   });
+
+  it('allows selecting and emitting a new F5-7 edge type (inspects)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        nodeId: 'ctrl-1',
+        summary: {
+          totalRelated: 0,
+          totalIncoming: 0,
+          totalOutgoing: 0,
+          uniqueNodeCount: 0,
+          edgeTypeBreakdown: {},
+        },
+        topReferencing: [],
+        related: [],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<RiskNetworkManager />);
+    fireEvent.click(screen.getByRole('button', { name: /Arnés de seguridad/i }));
+
+    const select = await screen.findByLabelText('Tipo de relación');
+    fireEvent.change(select, { target: { value: 'inspects' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Conectar/i }));
+    const targetCandidates = screen.getAllByRole('button', { name: /Casco dieléctrico.*EPP/i });
+    fireEvent.click(targetCandidates[targetCandidates.length - 1]);
+    fireEvent.click(screen.getByRole('button', { name: /Establecer Sinapsis/i }));
+
+    await waitFor(() => {
+      expect(mocks.addConnection).toHaveBeenCalledWith('ctrl-1', 'epp-1', 'inspects');
+    });
+  });
 });

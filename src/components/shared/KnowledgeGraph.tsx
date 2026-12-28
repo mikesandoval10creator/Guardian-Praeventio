@@ -47,6 +47,12 @@ export const KNOWLEDGE_GRAPH_EDGE_STYLE: Record<EdgeType, { color: string; label
   instance_of: { color: '#f97316', label: 'Instancia de' },
   precedes: { color: '#0ea5e9', label: 'Precede' },
   physical_proximity: { color: '#84cc16', label: 'Cercanía física' },
+  // PR F5-7 — inventario página × tipo de nodo §3.3.
+  inspects: { color: '#ec4899', label: 'Inspecciona' },
+  located_in: { color: '#6366f1', label: 'Ubicado en' },
+  supersedes: { color: '#d97706', label: 'Reemplaza a' },
+  maintains: { color: '#22c55e', label: 'Mantiene' },
+  monitors: { color: '#0284c7', label: 'Monitorea' },
 };
 
 const OTHER_TYPED_EDGE_COLOR = '#a1a1aa';
