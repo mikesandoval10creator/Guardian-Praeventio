@@ -232,9 +232,16 @@ async function projectControlMitigatesBestEffort(
 
     if (status !== 'operativo') return;
 
+    // Truthful lookup (F6-8): the scan used to be `where('projectId','==',P).limit(500)`
+    // with no type filter, so `indexRiskNodesByCategory` (which only reads `type === 'Riesgo'`)
+    // silently stopped finding risk nodes once the project exceeded 500 nodes of ANY type —
+    // and `mitigates` stopped being emitted with no signal. Filter by type at the source and
+    // order deterministically, like the other graph scans (F5-1).
     const projectNodesSnap = await db
       .collection('nodes')
       .where('projectId', '==', projectId)
+      .where('type', '==', 'Riesgo')
+      .orderBy('updatedAt', 'desc')
       .limit(RISK_NODE_LOOKUP_LIMIT)
       .get();
 

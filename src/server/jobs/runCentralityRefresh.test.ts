@@ -273,6 +273,48 @@ describe('runCentralityRefresh', () => {
     expect(db._dump()[missingPath]).toBeUndefined();
   });
 
+  it('rescues nodes living at a non-canonical doc id (eng_ctrl_*) instead of counting them missing', async () => {
+    const db = createFakeFirestore();
+    const store = buildEdgeStore(db as unknown as Firestore);
+    db._seed('projects/p-ctrl', { name: 'Controls', tenantId: 't1' });
+
+    const hubPath = seedNode(db, { tenantId: 't1', projectId: 'p-ctrl', zkNodeId: 'hub' });
+    // Engineering controls are written at `nodes/eng_ctrl_{projectId}_{controlId}`, which is
+    // NOT the canonical `nodes/{tenantId}_{projectId}_{zkNodeId}` shape. Before the fix
+    // runCentralityRefresh updated canonicalNodePath only and counted these as missingNodes.
+    const ctrlId = 'eng_ctrl_p-ctrl_ctrl-1';
+    db._seed(`nodes/${ctrlId}`, {
+      id: ctrlId,
+      projectId: 'p-ctrl',
+      tenantId: 't1',
+      type: 'Control',
+      title: 'Baranda',
+    });
+
+    await store.saveEdge(
+      buildEdge({
+        fromNodeId: 'hub',
+        toNodeId: ctrlId,
+        type: 'mitigates',
+        tenantId: 't1',
+        projectId: 'p-ctrl',
+        createdBy: 'system',
+        createdAt: '2026-06-01T00:00:01.000Z',
+      }),
+    );
+
+    const res = await runCentralityRefresh({
+      db: db as unknown as Firestore,
+      now: () => new Date('2026-06-02T00:00:00.000Z'),
+    });
+
+    expect(res.missingNodes).toBe(0);
+    expect(res.errors).toBe(0);
+    expect(res.updated).toBe(2);
+    expect(db._dump()[hubPath]).toMatchObject({ degree: 1 });
+    expect(db._dump()[`nodes/${ctrlId}`]).toMatchObject({ degree: 1, centralityScore: 1 });
+  });
+
   it('isolates per-project edgeStore failures and continues with sibling projects', async () => {
     const db = createFakeFirestore();
     db._seed('projects/p-fail', { name: 'Fail', tenantId: 't-fail' });

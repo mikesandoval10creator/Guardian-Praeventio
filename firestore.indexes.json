@@ -782,6 +782,16 @@
         { "fieldPath": "projectId", "order": "ASCENDING" },
         { "fieldPath": "centralityScore", "order": "DESCENDING" }
       ]
+    },
+    {
+      "_comment": "F6-8 — Truthful mitigates lookup in engineeringControls: where('projectId','==',P) + where('type','==','Riesgo') + orderBy('updatedAt','desc'). Replaces the unfiltered limit(500) scan that silently stopped emitting mitigates past 500 nodes. Requires Firestore index deploy.",
+      "collectionGroup": "nodes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectId", "order": "ASCENDING" },
+        { "fieldPath": "type", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [

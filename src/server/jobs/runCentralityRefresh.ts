@@ -207,6 +207,29 @@ async function runCentralityRefreshInner(
           result.updated += 1;
         } catch (nodeErr) {
           if (isNotFoundError(nodeErr)) {
+            // F6-6: not every node in a project lives at the canonical path. Engineering
+            // controls use `eng_ctrl_{projectId}_{controlId}`, and older writers may have
+            // used the raw node id. Try the direct id before counting it as missing, same
+            // fallback the MCP adapter uses (zkFirebaseReadAdapter.resolveNodeSnapshot).
+            let rescued = false;
+            if (entry.nodeId && entry.nodeId !== docPath.replace(/^nodes\//, '')) {
+              try {
+                await db.doc(`nodes/${entry.nodeId}`).update(patch);
+                result.updated += 1;
+                rescued = true;
+              } catch (directErr) {
+                if (!isNotFoundError(directErr)) {
+                  logger.warn?.('centrality_refresh.node_update_failed', {
+                    projectId,
+                    nodeId: entry.nodeId,
+                    docPath: `nodes/${entry.nodeId}`,
+                    err: String(directErr),
+                  });
+                  result.errors += 1;
+                }
+              }
+            }
+            if (rescued) continue;
             result.missingNodes += 1;
             continue;
           }

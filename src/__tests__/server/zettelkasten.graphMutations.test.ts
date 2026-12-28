@@ -132,6 +132,9 @@ describe('POST /graph/nodes (real zettelkasten router)', () => {
       type: 'Riesgo',
       title: 'Riesgo de caída',
       projectId: 'p1',
+      // F6-6: tenantId is now stamped from the project doc so MCP / coachRag can see the
+      // node (both filter `where('tenantId','==',tenantId)` since #2265).
+      tenantId: 't1',
       metadata: { authorId: 'u1', probability: 4 },
     });
     expect(stored.createdAt).not.toBe(nodeInput.createdAt);
