@@ -85,4 +85,53 @@ describe('buildEdgeStore', () => {
     await expect(store.listByProject?.('tenant-1', 'project-2')).resolves.toEqual([]);
     await expect(store.listByTenant('tenant-1')).resolves.toHaveLength(2);
   });
+
+  it('orders project listing by createdAt desc and paginates with afterCursor', async () => {
+    const db = createFakeFirestore();
+    const store = buildEdgeStore(db as unknown as Firestore);
+    const e1 = buildEdge({
+      fromNodeId: 'a1',
+      toNodeId: 'b1',
+      type: 'causes',
+      tenantId: 'tenant-1',
+      projectId: 'project-1',
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:01.000Z',
+    });
+    const e2 = buildEdge({
+      fromNodeId: 'a2',
+      toNodeId: 'b2',
+      type: 'causes',
+      tenantId: 'tenant-1',
+      projectId: 'project-1',
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:02.000Z',
+    });
+    const e3 = buildEdge({
+      fromNodeId: 'a3',
+      toNodeId: 'b3',
+      type: 'causes',
+      tenantId: 'tenant-1',
+      projectId: 'project-1',
+      createdBy: 'user-1',
+      createdAt: '2026-01-01T00:00:03.000Z',
+    });
+
+    await store.saveEdge(e1);
+    await store.saveEdge(e3);
+    await store.saveEdge(e2);
+
+    const page1 = await store.listByProject?.('tenant-1', 'project-1', 2);
+    expect(page1?.map((e) => e.id)).toEqual([e3.id, e2.id]);
+
+    const page2 = await store.listByProject?.('tenant-1', 'project-1', 2, {
+      afterCursor: page1?.[page1.length - 1]?.createdAt,
+    });
+    expect(page2?.map((e) => e.id)).toEqual([e1.id]);
+
+    const page3 = await store.listByProject?.('tenant-1', 'project-1', 2, {
+      afterCursor: page2?.[page2.length - 1]?.createdAt,
+    });
+    expect(page3).toEqual([]);
+  });
 });

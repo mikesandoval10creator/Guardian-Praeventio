@@ -764,6 +764,15 @@
         { "fieldPath": "tenantId", "order": "ASCENDING" },
         { "fieldPath": "projectId", "order": "ASCENDING" }
       ]
+    },
+    {
+      "_comment": "F5-4 — Cursor-based pagination for project-scoped Zettelkasten edges: where('projectId','==',P) + orderBy('createdAt','desc'). Requires Firestore index deploy.",
+      "collectionGroup": "zettelkasten_edges",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [

@@ -21,6 +21,10 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isDocSnap(v: unknown): v is FakeDocSnap {
+  return typeof v === 'object' && v !== null && typeof (v as { data?: unknown }).data === 'function';
+}
+
 function getField(doc: DocData | undefined, path: string): unknown {
   if (!doc) return undefined;
   return path.split('.').reduce<unknown>((acc, k) => (acc == null ? acc : (acc as DocData)[k]), doc);
@@ -153,7 +157,7 @@ interface FakeQuery {
   where(field: string, op: string, value: unknown): FakeQuery;
   orderBy(field: string, dir?: 'asc' | 'desc'): FakeQuery;
   limit(n: number): FakeQuery;
-  startAfter(id: string): FakeQuery;
+  startAfter(id: string | FakeDocSnap): FakeQuery;
   get(): Promise<FakeQuerySnap>;
   count(): { get(): Promise<{ data(): { count: number } }> };
 }
@@ -255,7 +259,7 @@ export function createFakeFirestore(seed: Record<string, DocData> = {}): FakeFir
     };
   }
 
-  function runQuery(colPath: string, filters: Filter[], order: { field: string; dir: string } | null, lim: number | null, afterId?: string): FakeQuerySnap {
+  function runQuery(colPath: string, filters: Filter[], order: { field: string; dir: string } | null, lim: number | null, afterId?: string | FakeDocSnap): FakeQuerySnap {
     const depth = colPath.split('/').length;
     let docs: FakeDocSnap[] = [];
     for (const [key, value] of store.entries()) {
@@ -277,22 +281,40 @@ export function createFakeFirestore(seed: Record<string, DocData> = {}): FakeFir
         return order.dir === 'desc' ? -c : c;
       });
     }
-    if (afterId !== undefined) {
-      const cursor = Buffer.from(afterId);
-      docs = docs.filter((d) => Buffer.compare(Buffer.from(d.id), cursor) > 0);
+    if (afterId !== undefined && order) {
+      if (order.field === '__name__') {
+        const cursorStr = typeof afterId === 'string' ? afterId : afterId.id;
+        const cursor = Buffer.from(cursorStr);
+        docs = docs.filter((d) => Buffer.compare(Buffer.from(d.id), cursor) > 0);
+      } else {
+        const cursorVal = isDocSnap(afterId)
+          ? getField(afterId.data(), order.field)
+          : afterId;
+        if (typeof cursorVal === 'string') {
+          docs = docs.filter((d) => {
+            const dv = getField(d.data(), order.field);
+            if (typeof dv !== 'string') return false;
+            const c = dv < cursorVal ? -1 : dv > cursorVal ? 1 : 0;
+            return order.dir === 'desc' ? c < 0 : c > 0;
+          });
+        }
+      }
     }
     if (lim != null) docs = docs.slice(0, lim);
     return { empty: docs.length === 0, size: docs.length, docs, forEach: (cb) => docs.forEach(cb) };
   }
 
-  function query(colPath: string, filters: Filter[], order: { field: string; dir: string } | null, lim: number | null, afterId?: string): FakeQuery {
+  function query(colPath: string, filters: Filter[], order: { field: string; dir: string } | null, lim: number | null, afterId?: string | FakeDocSnap): FakeQuery {
     return {
       where: (field, op, value) => query(colPath, [...filters, { field, op, value }], order, lim, afterId),
       orderBy: (field, dir = 'asc') => query(colPath, filters, { field, dir }, lim, afterId),
       limit: (n) => query(colPath, filters, order, n, afterId),
       startAfter: (id) => {
-        if (order?.field !== '__name__' || order.dir !== 'asc') {
-          throw new Error('fakeFirestore: startAfter only supports ascending document ID');
+        if (!order) {
+          throw new Error('fakeFirestore: startAfter requires orderBy');
+        }
+        if (order.field === '__name__' && order.dir !== 'asc') {
+          throw new Error('fakeFirestore: startAfter on __name__ only supports ascending document ID');
         }
         return query(colPath, filters, order, lim, id);
       },

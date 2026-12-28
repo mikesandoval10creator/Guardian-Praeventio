@@ -293,8 +293,13 @@ export interface EdgeStore {
    * claim project isolation.
    */
   listByTenant(tenantId: string, limit?: number): Promise<ZkEdge[]>;
-  /** List only edges stamped for one project. */
-  listByProject?(tenantId: string, projectId: string, limit?: number): Promise<ZkEdge[]>;
+  /** List only edges stamped for one project (ordered by `createdAt DESC`). */
+  listByProject?(
+    tenantId: string,
+    projectId: string,
+    limit?: number,
+    opts?: { afterCursor?: string },
+  ): Promise<ZkEdge[]>;
 }
 
 export class EdgeValidationError extends Error {
