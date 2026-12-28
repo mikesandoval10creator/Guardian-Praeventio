@@ -12,9 +12,9 @@
 //      Convertía cualquier `nodeKind` sin match en 'Riesgo' (una lección
 //      aprendida sin match se dibujaba como un riesgo).
 //
-// Este módulo NO migra los llamadores: expone las funciones y devuelve
-// `null` cuando no hay match, para que el llamador decida (PR 1B/1C migran).
-// `null` en vez de un fallback es el contrato: la ausencia de dato es un dato.
+// PR F6-1 — ambos llamadores (`incidentPostmortem.ts` y
+// `SmartConnectionsPanel.tsx`) migran a este módulo; `null` en vez de un
+// fallback es el contrato: la ausencia de dato es un dato.
 //
 // Implementación pura: sin React, sin Firestore.
 
@@ -25,8 +25,8 @@ export const FALLBACK_ANCHOR = 'norma-DS-594';
 
 /**
  * Tipo de incidente (kebab-case) → norma ancla.
- * Cubre los 20 tipos que el post-mortem mapea hoy (DS-594, DS-66, DS-43,
- * Ley-16744, SUSESO). Un tipo desconocido NO recibe el fallback.
+ * Cubre los 23 tipos canónicos (DS-594, DS-66, DS-43, Ley-16744, SUSESO,
+ * ISO-45001). Un tipo desconocido NO recibe el fallback.
  */
 const INCIDENT_TYPE_TO_NORM: Record<string, string> = {
   fall: 'norma-DS-594',
@@ -49,6 +49,10 @@ const INCIDENT_TYPE_TO_NORM: Record<string, string> = {
   'first-aid-event': 'norma-Ley-16744',
   'overexertion-event': 'norma-SUSESO',
   'near-miss': 'norma-SUSESO',
+  // PR F6-1 — entradas de auditoría preservadas al unificar desde incidentPostmortem.ts.
+  'audit-finding': 'norma-ISO-45001',
+  'audit-non-conformity': 'norma-ISO-45001',
+  'iper-finding': 'norma-ISO-45001',
 };
 
 /** `nodeKind` (snake/kebab minúscula) → NodeType del enum es-CL. */

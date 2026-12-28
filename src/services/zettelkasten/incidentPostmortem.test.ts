@@ -95,11 +95,20 @@ describe('__testOnly_pickAnchorFromType', () => {
   it('maps fatality to Ley-16744', () => {
     expect(__testOnly_pickAnchorFromType('fatality')).toBe('norma-Ley-16744');
   });
-  it('falls back to DS-594 for unknown type', () => {
-    expect(__testOnly_pickAnchorFromType('alien-attack')).toBe('norma-DS-594');
+  it('maps audit types from the unified ontologyBridge map to ISO-45001', () => {
+    expect(__testOnly_pickAnchorFromType('audit-finding')).toBe('norma-ISO-45001');
+    expect(__testOnly_pickAnchorFromType('audit-non-conformity')).toBe('norma-ISO-45001');
+    expect(__testOnly_pickAnchorFromType('iper-finding')).toBe('norma-ISO-45001');
   });
-  it('falls back to DS-594 for undefined', () => {
-    expect(__testOnly_pickAnchorFromType(undefined)).toBe('norma-DS-594');
+  it('maps bridge-only incident types (near-miss, restricted-work-injury)', () => {
+    expect(__testOnly_pickAnchorFromType('near-miss')).toBe('norma-SUSESO');
+    expect(__testOnly_pickAnchorFromType('restricted-work-injury')).toBe('norma-Ley-16744');
+  });
+  it('returns null for unknown type (no silent fallback to DS-594)', () => {
+    expect(__testOnly_pickAnchorFromType('alien-attack')).toBeNull();
+  });
+  it('returns null for undefined (no silent fallback to DS-594)', () => {
+    expect(__testOnly_pickAnchorFromType(undefined)).toBeNull();
   });
 });
 
@@ -221,23 +230,38 @@ describe('writeIncidentPostmortemNode', () => {
     expect(writes).toHaveLength(0);
   });
 
-  it('Test 4: ragSearch returns no normativa match → fallback anchor (DS-594)', async () => {
+  it('Test 4: ragSearch returns no normativa match and unknown type → writes node WITHOUT edge and warns', async () => {
     const { store, writes } = makeFakeStore();
     const genEmbedding = vi.fn(async () => [0.5]);
     const ragSearch = vi.fn(async () => []); // no hits
+    const logger = { warn: vi.fn(), info: vi.fn() };
 
     const res = await writeIncidentPostmortemNode(
       { ...baseIncident, type: 'totally-unknown-type' },
-      { store, genEmbedding, ragSearch },
+      { store, genEmbedding, ragSearch, logger },
     );
 
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.anchorNodeId).toBe('norma-DS-594');
+    expect(res.anchorNodeId).toBeNull();
+    expect(res.edgeId).toBeNull();
     expect(ragSearch).toHaveBeenCalledTimes(1);
 
+    const nodeWrite = writes.find((w) => w.collection === 'tenants/t1/zettelkasten_nodes');
     const edgeWrite = writes.find((w) => w.collection === 'tenants/t1/zettelkasten_edges');
-    expect(edgeWrite!.data.toNodeId).toBe('norma-DS-594');
+    const auditWrite = writes.find((w) => w.collection === 'tenants/t1/audit_log');
+    expect(nodeWrite).toBeDefined();
+    expect(nodeWrite!.data.anchorNodeId).toBeNull();
+    expect(edgeWrite).toBeUndefined();
+    expect(auditWrite).toBeDefined();
+    expect(auditWrite!.data.anchorNodeId).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'postmortem.anchor_unresolved',
+      expect.objectContaining({
+        incidentId: baseIncident.id,
+        incidentType: 'totally-unknown-type',
+      }),
+    );
   });
 
   it('Test 4b: ragSearch returns a normativa match → use it as anchor', async () => {

@@ -17,6 +17,11 @@ describe('resolveAnchorFromType (antes: pickAnchorFromType con ?? FALLBACK_ANCHO
     expect(resolveAnchorFromType('environmental-spill')).toBe('norma-DS-43');
     expect(resolveAnchorFromType('fatality')).toBe('norma-Ley-16744');
     expect(resolveAnchorFromType('overexertion-event')).toBe('norma-SUSESO');
+    expect(resolveAnchorFromType('near-miss')).toBe('norma-SUSESO');
+    expect(resolveAnchorFromType('restricted-work-injury')).toBe('norma-Ley-16744');
+    expect(resolveAnchorFromType('audit-finding')).toBe('norma-ISO-45001');
+    expect(resolveAnchorFromType('audit-non-conformity')).toBe('norma-ISO-45001');
+    expect(resolveAnchorFromType('iper-finding')).toBe('norma-ISO-45001');
   });
 
   it('tolera mayúsculas y espacios (misma normalización que el original)', () => {
