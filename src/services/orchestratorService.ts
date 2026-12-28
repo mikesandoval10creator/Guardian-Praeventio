@@ -1,6 +1,64 @@
 import { WeatherData, SeismicData, EnvironmentContext } from '../types';
 
-const OPENWEATHER_API_KEY = import.meta.env.VITE_OPENWEATHER_API_KEY;
+const OPENWEATHER_API_KEY = (() => {
+  try {
+    return typeof import.meta !== 'undefined' && import.meta.env
+      ? import.meta.env.VITE_OPENWEATHER_API_KEY
+      : undefined;
+  } catch {
+    return undefined;
+  }
+})();
+
+export const CANONICAL_CLIMATE_NODE_TYPES = [
+  'heat-wave-window',
+  'cold-snap-window',
+  'fog-low-visibility',
+  'snowfall-event',
+  'lightning-strike-proximate',
+] as const;
+
+export type CanonicalClimateNodeType =
+  (typeof CANONICAL_CLIMATE_NODE_TYPES)[number];
+
+export interface CanonicalClimateSignalInput {
+  conditionCode: string;
+  riskFactors: readonly string[];
+}
+
+/**
+ * Maps a climate forecast condition and its assessed risk factors to the
+ * canonical Zettelkasten climate catalog node types (F6-2).
+ *
+ * Factors without a dedicated catalog type (`slippery-surface`,
+ * `falling-objects`, `electrical-hazard`) are intentionally omitted — they
+ * remain on the primary `CLIMATE_RISK` assessment metadata/description.
+ */
+export function resolveCanonicalClimateNodeTypes(
+  input: CanonicalClimateSignalInput,
+): CanonicalClimateNodeType[] {
+  const out = new Set<CanonicalClimateNodeType>();
+  const factors = new Set(input.riskFactors);
+  const cond = input.conditionCode;
+
+  if (factors.has('heat-stress') || cond === 'extreme-heat') {
+    out.add('heat-wave-window');
+  }
+  if (factors.has('hypothermia') || cond === 'cold-snap') {
+    out.add('cold-snap-window');
+  }
+  if (factors.has('reduced-visibility') || cond === 'fog') {
+    out.add('fog-low-visibility');
+  }
+  if (cond === 'snow') {
+    out.add('snowfall-event');
+  }
+  if (factors.has('lightning-exposure') || cond === 'stormy') {
+    out.add('lightning-strike-proximate');
+  }
+
+  return Array.from(out);
+}
 
 function normalizeCoordinates(
   lat: unknown,

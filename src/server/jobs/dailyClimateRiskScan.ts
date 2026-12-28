@@ -127,6 +127,15 @@ function severityFor(assessment: ClimateRiskAssessment): DailyScanSeverity {
   const t = assessment.riskNodePayload.type;
   if (t === 'windload-warning') return 'critical';
   if (t === 'venturi-warning') return 'high';
+  if (t === 'lightning-strike-proximate') return 'critical';
+  if (t === 'heat-wave-window') return 'high';
+  if (
+    t === 'cold-snap-window' ||
+    t === 'fog-low-visibility' ||
+    t === 'snowfall-event'
+  ) {
+    return 'medium';
+  }
 
   const factors = new Set<ClimateRiskFactor>(assessment.riskFactors);
   if (factors.has('lightning-exposure')) return 'critical';
@@ -200,7 +209,7 @@ async function runDailyClimateRiskScanInner(
 
   // Lazy import to keep the module side-effect free for tests that don't
   // exercise the persistence path. Equivalent to firestoreCriticalReplicate.
-  const { buildClimateRiskNodes } = await import(
+  const { buildClimateRiskNodes, buildCanonicalClimateAssessments } = await import(
     '../../services/zettelkasten/climateRiskCoupling.js'
   );
 
@@ -219,12 +228,17 @@ async function runDailyClimateRiskScanInner(
           workTypes: project.workTypes,
         },
       ]);
-      result.nodesGenerated += assessments.length;
-      if (assessments.length === 0) continue;
+      const canonicalAssessments = buildCanonicalClimateAssessments(
+        assessments,
+        severityFor,
+      );
+      const allAssessments = [...assessments, ...canonicalAssessments];
+      result.nodesGenerated += allAssessments.length;
+      if (allAssessments.length === 0) continue;
 
       // Persist (idempotent at the writeNodes layer via SHA-256 keys).
-      const persistRes = await deps.persistNodes(assessments, project.id);
-      if (persistRes.ok) result.nodesPersisted += assessments.length;
+      const persistRes = await deps.persistNodes(allAssessments, project.id);
+      if (persistRes.ok) result.nodesPersisted += allAssessments.length;
 
       // Tag severities and pick the urgent slice for FCM.
       const ranked: DailyScanNode[] = assessments.map((a) => ({

@@ -20,6 +20,11 @@ import {
   type CalmRecommendation,
 } from '../external/recommendationBuilder.js';
 import { getErrorTracker } from '../observability/index.js';
+import {
+  resolveCanonicalClimateNodeTypes,
+  type CanonicalClimateNodeType,
+} from '../orchestratorService.js';
+import type { RiskNodeSeverity } from './types.js';
 
 const AIR_DENSITY_KG_M3 = 1.225;
 
@@ -81,12 +86,14 @@ export interface ClimateProjectContext {
 export type ClimateRiskNodeType =
   | 'CLIMATE_RISK'
   | 'venturi-warning'
-  | 'windload-warning';
+  | 'windload-warning'
+  | CanonicalClimateNodeType;
 
 export interface ClimateRiskNodePayload {
   title: string;
   description: string;
   type: ClimateRiskNodeType;
+  severity?: RiskNodeSeverity;
   metadata: {
     conditionCode: ClimateForecastDay['conditionCode'];
     temperatureC: number;
@@ -94,6 +101,7 @@ export interface ClimateRiskNodePayload {
     precipMm?: number;
     forecastDateISO: string;
     riskFactors: ClimateRiskFactor[];
+    projectId?: string;
   };
   connections: string[];
 }
@@ -318,6 +326,90 @@ export function buildClimateRiskNodes(
       if (windload) out.push(windload);
     }
   }
+  return out;
+}
+
+const CANONICAL_CLIMATE_LABEL: Record<CanonicalClimateNodeType, string> = {
+  'heat-wave-window': 'Ventana de ola de calor',
+  'cold-snap-window': 'Ventana de ola de frío',
+  'fog-low-visibility': 'Niebla o visibilidad reducida',
+  'snowfall-event': 'Evento de nevazón',
+  'lightning-strike-proximate': 'Actividad eléctrica / rayos próximos',
+};
+
+const CANONICAL_CLIMATE_FACTORS: Record<
+  CanonicalClimateNodeType,
+  readonly ClimateRiskFactor[]
+> = {
+  'heat-wave-window': ['heat-stress'],
+  'cold-snap-window': ['hypothermia'],
+  'fog-low-visibility': ['reduced-visibility'],
+  'snowfall-event': ['hypothermia', 'reduced-visibility', 'slippery-surface'],
+  'lightning-strike-proximate': ['lightning-exposure'],
+};
+
+/**
+ * Derives canonical climate catalog assessments from legacy `CLIMATE_RISK`
+ * assessments without changing `buildClimateRiskNodes`'s return shape.
+ * Deterministic (no `new Date()` / `Date.now()`). Deduplicates per
+ * `(projectId, forecastDateISO, canonicalType)`.
+ */
+export function buildCanonicalClimateAssessments(
+  assessments: ClimateRiskAssessment[],
+  resolveSeverity?: (assessment: ClimateRiskAssessment) => RiskNodeSeverity,
+): ClimateRiskAssessment[] {
+  const out: ClimateRiskAssessment[] = [];
+  const seen = new Set<string>();
+
+  for (const a of assessments) {
+    if (a.riskNodePayload.type !== 'CLIMATE_RISK') continue;
+
+    const canonicalTypes = resolveCanonicalClimateNodeTypes({
+      conditionCode: a.forecast.conditionCode,
+      riskFactors: a.riskFactors,
+    });
+    const forecastDateISO = a.riskNodePayload.metadata.forecastDateISO;
+
+    for (const canonicalType of canonicalTypes) {
+      const dedupeKey = `${a.projectId}|${forecastDateISO}|${canonicalType}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const allowedFactors = new Set<ClimateRiskFactor>(
+        CANONICAL_CLIMATE_FACTORS[canonicalType],
+      );
+      const filteredFactors = a.riskFactors.filter((f) => allowedFactors.has(f));
+      const matchedFactors =
+        filteredFactors.length > 0 ? filteredFactors : a.riskFactors;
+      const controls = buildControls(matchedFactors);
+
+      const payload: ClimateRiskNodePayload = {
+        title: `${CANONICAL_CLIMATE_LABEL[canonicalType]} (${formatSpanishDate(a.forecast.date)}) en proyecto ${a.projectId}`,
+        description: buildDescription(a.forecast, matchedFactors, controls),
+        type: canonicalType,
+        ...(resolveSeverity ? { severity: resolveSeverity(a) } : {}),
+        metadata: {
+          conditionCode: a.forecast.conditionCode,
+          temperatureC: a.forecast.temperatureC,
+          windKmh: a.forecast.windKmh,
+          precipMm: a.forecast.precipMm,
+          forecastDateISO,
+          riskFactors: matchedFactors,
+          projectId: a.projectId,
+        },
+        connections: [a.projectId],
+      };
+
+      out.push({
+        projectId: a.projectId,
+        forecast: a.forecast,
+        riskFactors: matchedFactors,
+        recommendedControls: controls,
+        riskNodePayload: payload,
+      });
+    }
+  }
+
   return out;
 }
 
