@@ -19,14 +19,16 @@
 //   • Fire-and-forget: si el embedding falla, log + Sentry capture y se
 //     retorna `{ ok: false, reason }` SIN tirar — el caller (trigger
 //     Firestore) NUNCA debe romper el cierre del incidente por esto.
-//   • Anchor fallback: si `ragSearch` no encuentra normativa, mapeamos el
-//     `incident.type` (string libre) a un nodo del catálogo estático
-//     `ohsNormativaNodeRegistry`. Si ningún match → DS-594 genérico.
+//   • Anchor resolution (PR F6-1): si `ragSearch` no encuentra normativa,
+//     resolvemos el `incident.type` vía `ontologyBridge.resolveAnchorFromType`.
+//     Si devuelve `null`, escribimos el nodo SIN arista al anchor y logueamos
+//     `postmortem.anchor_unresolved` (sin fallback silencioso a DS-594).
 //   • Edge: una sola arista `(postmortemNode) → (anchorNode)` con label
-//     'derived_from' (tipo canónico en `edges.ts`). Mantiene el grafo simple e idempotente.
+//     'derived_from' (tipo canónico en `edges.ts`) cuando hay anchor resuelto.
 
 import type { FamilyNodeSpec } from './families/climateNodeRegistry';
 import type { EdgeType } from './edges';
+import { resolveAnchorFromType } from './canonical/ontologyBridge.js';
 
 // ── Types ────────────────────────────────────────────────────────────
 
@@ -55,8 +57,8 @@ export interface PostmortemNode {
   id: string;
   type: 'incident_postmortem';
   title: string;
-  /** Anchor: el id del nodo normativo del catálogo estático. */
-  anchorNodeId: string;
+  /** Anchor: el id del nodo normativo del catálogo estático, o `null` si no resolvió. */
+  anchorNodeId: string | null;
   /** Vector embedding del rootCause. */
   embedding: number[];
   /** PR 0C-1 — el projectId aplanado a la raíz (es lo que lee firestore.rules). */
@@ -113,44 +115,14 @@ export interface PostmortemDeps {
 }
 
 export type WriteResult =
-  | { ok: true; nodeId: string; edgeId: string; anchorNodeId: string }
+  | { ok: true; nodeId: string; edgeId: string | null; anchorNodeId: string | null }
   | { ok: false; reason: string };
 
 // ── Anchor mapping (incident type → norma id) ───────────────────────
-//
-// Fallback table when ragSearch no retorna match. Conservador: cualquier
-// incidente sin mapping cae a DS-594 (norma chilena base de condiciones
-// sanitarias y ambientales). Mantener sincronizado con
-// `ohsNormativaNodeRegistry.ts`.
-const INCIDENT_TYPE_TO_NORM: Record<string, string> = {
-  fall: 'norma-DS-594',
-  'fall-from-height': 'norma-DS-594',
-  'struck-by': 'norma-DS-594',
-  'caught-in-between': 'norma-DS-594',
-  'crush-event': 'norma-DS-594',
-  'electric-arc-event': 'norma-DS-594',
-  'fire-event': 'norma-DS-594',
-  'explosion-event': 'norma-DS-594',
-  'gas-release-event': 'norma-DS-66',
-  'environmental-spill': 'norma-DS-43',
-  'noise-overexposure-event': 'norma-DS-594',
-  'exposure-acute': 'norma-DS-594',
-  'exposure-chronic-flag': 'norma-DS-594',
-  fatality: 'norma-Ley-16744',
-  'lost-time-injury': 'norma-Ley-16744',
-  'medical-treatment-injury': 'norma-Ley-16744',
-  'first-aid-event': 'norma-Ley-16744',
-  'audit-finding': 'norma-ISO-45001',
-  'audit-non-conformity': 'norma-ISO-45001',
-  'iper-finding': 'norma-ISO-45001',
-};
-
-const FALLBACK_ANCHOR = 'norma-DS-594';
-
-function pickAnchorFromType(type: string | undefined): string {
-  if (!type) return FALLBACK_ANCHOR;
-  const key = type.toLowerCase().trim();
-  return INCIDENT_TYPE_TO_NORM[key] ?? FALLBACK_ANCHOR;
+// Delegado al mapa unificado en `canonical/ontologyBridge.ts` (PR F6-1).
+// Sin fallback silencioso a DS-594: un tipo desconocido devuelve `null`.
+function pickAnchorFromType(type: string | undefined): string | null {
+  return resolveAnchorFromType(type);
 }
 
 function truncate(text: string, max: number): string {
@@ -231,8 +203,10 @@ export async function writeIncidentPostmortemNode(
     return { ok: false, reason: 'embedding_failed' };
   }
 
-  // 2. Anchor: ragSearch primero, fallback a la tabla por type.
-  let anchorNodeId = pickAnchorFromType(incident.type);
+  // 2. Anchor: ragSearch primero, luego mapa unificado del ontologyBridge.
+  // Si ningún origen resuelve un anchor válido, escribimos el nodo SIN edge
+  // (sin fallback silencioso a DS-594).
+  let anchorNodeId: string | null = pickAnchorFromType(incident.type);
   if (deps.ragSearch) {
     try {
       const hits = await deps.ragSearch(rootCause, 1);
@@ -240,7 +214,7 @@ export async function writeIncidentPostmortemNode(
         anchorNodeId = hits[0].id;
       }
     } catch (err) {
-      // ragSearch fail no bloquea — caemos al mapping por type.
+      // ragSearch fail no bloquea — conservamos el resultado de ontologyBridge.
       log.warn?.('zettelkasten_postmortem_rag_search_failed', {
         incidentId: incident.id,
         err: String(err),
@@ -252,8 +226,14 @@ export async function writeIncidentPostmortemNode(
       });
     }
   }
+  if (anchorNodeId === null) {
+    log.warn?.('postmortem.anchor_unresolved', {
+      incidentId: incident.id,
+      incidentType: incident.type ?? null,
+    });
+  }
 
-  // 3. Build node + edge.
+  // 3. Build node (+ edge only when an anchor resolved).
   const node: PostmortemNode = {
     id: nodeId,
     type: 'incident_postmortem',
@@ -271,14 +251,16 @@ export async function writeIncidentPostmortemNode(
     },
   };
 
-  const edgeId = `${nodeId}__to__${anchorNodeId}`;
-  const edge: PostmortemEdge = {
-    id: edgeId,
-    fromNodeId: nodeId,
-    toNodeId: anchorNodeId,
-    label: 'derived_from',
-    tenantId: incident.tenantId,
-  };
+  const edgeId = anchorNodeId ? `${nodeId}__to__${anchorNodeId}` : null;
+  const edge: PostmortemEdge | null = anchorNodeId && edgeId
+    ? {
+        id: edgeId,
+        fromNodeId: nodeId,
+        toNodeId: anchorNodeId,
+        label: 'derived_from',
+        tenantId: incident.tenantId,
+      }
+    : null;
 
   // 4. Persist (todo o nada — pero capturamos errores granulares).
   try {
@@ -294,21 +276,23 @@ export async function writeIncidentPostmortemNode(
         { merge: true },
       );
 
-    await deps.store
-      .collection(edgesPath(incident.tenantId))
-      .doc(edgeId)
-      .set(
-        {
-          ...edge,
-          createdAt: now(),
-        },
-        { merge: true },
-      );
+    if (edge && edgeId) {
+      await deps.store
+        .collection(edgesPath(incident.tenantId))
+        .doc(edgeId)
+        .set(
+          {
+            ...edge,
+            createdAt: now(),
+          },
+          { merge: true },
+        );
+    }
 
     // Audit log row.
     await deps.store
       .collection(auditPath(incident.tenantId))
-      .doc(`${edgeId}-${Date.now()}`)
+      .doc(`${edgeId ?? nodeId}-${Date.now()}`)
       .set({
         action: 'zettelkasten.incident_postmortem_written',
         tenantId: incident.tenantId,
@@ -345,7 +329,7 @@ export async function writeIncidentPostmortemNode(
  * Test-only helper: expone el anchor mapping para que los tests verifiquen
  * la cobertura sin tener que hacer llamadas reales.
  */
-export function __testOnly_pickAnchorFromType(type: string | undefined): string {
+export function __testOnly_pickAnchorFromType(type: string | undefined): string | null {
   return pickAnchorFromType(type);
 }
 

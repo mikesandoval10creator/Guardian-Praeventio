@@ -310,4 +310,35 @@ describe('SmartConnectionsPanel', () => {
     expect(panel.className).toContain('max-h-28');
     expect(panel.className).toContain('sm:max-h-[70vh]');
   });
+
+  it('treats create_node with an unknown nodeKind as non-executable advisory instead of falling back to NodeType.RISK', async () => {
+    h.smartActions = [
+      {
+        id: 'unknown-kind-action',
+        label: 'Sugerencia con tipo desconocido',
+        description: 'No debe fabricar un nodo Riesgo.',
+        context: ['general'],
+        icon: 'Sparkles',
+        priority: 'low',
+        proposedMutations: [
+          {
+            operation: 'create_node',
+            nodeKind: 'unknown-kind-xyz',
+            nodeId: 'draft-unknown',
+            payload: { title: 'Desconocido' },
+          },
+        ],
+      },
+    ];
+
+    render(<SmartConnectionsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /Sugerencia con tipo desconocido/i }));
+
+    expect(screen.queryByRole('button', { name: 'Confirmar y aplicar' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Entendido' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Sugerencia informativa revisada.');
+    expect(h.createNode).not.toHaveBeenCalled();
+    expect(h.createEdge).not.toHaveBeenCalled();
+  });
 });

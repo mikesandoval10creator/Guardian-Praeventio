@@ -21,6 +21,7 @@ import type { SmartAction, URLContext } from '../../hooks/useZettelkastenIntelli
 import { useUniversalKnowledge } from '../../contexts/UniversalKnowledgeContext';
 import { NodeType } from '../../types';
 import type { ProposedMutation } from '../../services/zettelkasten/smartActions';
+import { resolveNodeTypeFromKind } from '../../services/zettelkasten/canonical/ontologyBridge';
 import { logger } from '../../utils/logger';
 
 // ---------------------------------------------------------------------------
@@ -68,36 +69,11 @@ const PRIORITY_DOT: Record<SmartAction['priority'], string> = {
 // Proposed mutation helpers
 // ---------------------------------------------------------------------------
 
-const NODE_KIND_TO_TYPE: Record<string, NodeType> = {
-  worker: NodeType.WORKER,
-  machine: NodeType.MACHINE,
-  risk: NodeType.RISK,
-  normative: NodeType.NORMATIVE,
-  epp: NodeType.EPP,
-  inspection: NodeType.INSPECTION,
-  incident: NodeType.INCIDENT,
-  task: NodeType.TASK,
-  document: NodeType.DOCUMENT,
-  finding: NodeType.FINDING,
-  project: NodeType.PROJECT,
-  control: NodeType.CONTROL,
-  training: NodeType.TRAINING,
-  lesson_learned: NodeType.LESSON_LEARNED,
-  best_practice: NodeType.BEST_PRACTICE,
-};
-
-function resolveNodeType(nodeKind?: string): NodeType {
-  if (!nodeKind) return NodeType.RISK;
-  const normalized = nodeKind.trim().toLowerCase();
-  if (NODE_KIND_TO_TYPE[normalized]) return NODE_KIND_TO_TYPE[normalized];
-  const enumMatch = Object.values(NodeType).find(
-    (value) => value.toLowerCase() === normalized,
-  );
-  return enumMatch ?? NodeType.RISK;
-}
-
 function isGraphExecutableMutation(mutation: ProposedMutation): boolean {
-  return mutation.operation === 'create_node' || mutation.operation === 'create_edge';
+  if (mutation.operation === 'create_node') {
+    return resolveNodeTypeFromKind(mutation.nodeKind) !== null;
+  }
+  return mutation.operation === 'create_edge';
 }
 
 const SYMBOLIC_NODE_DESCRIPTORS: Record<string, { type: NodeType; title: string }> = {
@@ -331,7 +307,15 @@ export function SmartConnectionsPanel() {
               ? payload.connections.map(String)
               : [];
 
-            const nodeType = resolveNodeType(mutation.nodeKind);
+            const nodeType = resolveNodeTypeFromKind(mutation.nodeKind);
+            if (!nodeType) {
+              logger.warn('SmartConnectionsPanel: unresolved nodeKind skipped', {
+                actionId: pendingAction.id,
+                nodeKind: mutation.nodeKind ?? null,
+              });
+              failedCount += 1;
+              continue;
+            }
             const createdId = await createNode({
               type: nodeType,
               title,
