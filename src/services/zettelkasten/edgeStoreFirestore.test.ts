@@ -134,4 +134,47 @@ describe('buildEdgeStore', () => {
     });
     expect(page3).toEqual([]);
   });
+
+  it('F6-9 — does not lose tied-millisecond edges when paginating with composite cursor', async () => {
+    const db = createFakeFirestore();
+    const store = buildEdgeStore(db as unknown as Firestore);
+    const sameTs = '2026-06-01T00:00:00.000Z';
+    const e1 = buildEdge({
+      fromNodeId: 'tie-a',
+      toNodeId: 'tie-b',
+      type: 'causes',
+      tenantId: 'tenant-1',
+      projectId: 'project-1',
+      createdBy: 'user-1',
+      createdAt: sameTs,
+    });
+    const e2 = buildEdge({
+      fromNodeId: 'tie-c',
+      toNodeId: 'tie-d',
+      type: 'causes',
+      tenantId: 'tenant-1',
+      projectId: 'project-1',
+      createdBy: 'user-1',
+      createdAt: sameTs,
+    });
+    await store.saveEdge(e1);
+    await store.saveEdge(e2);
+
+    const orderedIds = [e1.id, e2.id].sort((a, b) => -Buffer.compare(Buffer.from(a), Buffer.from(b)));
+
+    const page1 = await store.listByProject?.('tenant-1', 'project-1', 1);
+    expect(page1?.map((e) => e.id)).toEqual([orderedIds[0]]);
+
+    const cursor1 = `${page1![0]!.createdAt}|${page1![0]!.id}`;
+    const page2 = await store.listByProject?.('tenant-1', 'project-1', 1, {
+      afterCursor: cursor1,
+    });
+    expect(page2?.map((e) => e.id)).toEqual([orderedIds[1]]);
+
+    const cursor2 = `${page2![0]!.createdAt}|${page2![0]!.id}`;
+    const page3 = await store.listByProject?.('tenant-1', 'project-1', 1, {
+      afterCursor: cursor2,
+    });
+    expect(page3).toEqual([]);
+  });
 });

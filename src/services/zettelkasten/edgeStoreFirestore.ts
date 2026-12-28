@@ -13,6 +13,36 @@ import type { Firestore, Query } from 'firebase-admin/firestore';
 export const EDGE_PATH = (tid: string): string =>
   `tenants/${tid}/zettelkasten_edges`;
 
+export interface EdgeListCursor {
+  createdAt: string;
+  id: string;
+}
+
+const CURSOR_SEP = '|';
+
+/** Encode a composite edge cursor `<createdAt>|<id>`. */
+export function encodeEdgeCursor(cursor: EdgeListCursor): string {
+  return `${cursor.createdAt}${CURSOR_SEP}${cursor.id}`;
+}
+
+/**
+ * Parse and validate a composite edge cursor `<createdAt>|<id>`.
+ * Returns `null` if malformed (missing separator, invalid ISO timestamp, empty
+ * id, extra separator, or whitespace). Never throws.
+ */
+export function decodeEdgeCursor(raw: string): EdgeListCursor | null {
+  const sepIdx = raw.indexOf(CURSOR_SEP);
+  if (sepIdx <= 0 || sepIdx === raw.length - 1) return null;
+  const createdAt = raw.slice(0, sepIdx);
+  const id = raw.slice(sepIdx + 1);
+  if (!id || id.includes(CURSOR_SEP) || /\s/.test(id)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(createdAt)) {
+    return null;
+  }
+  if (Number.isNaN(Date.parse(createdAt))) return null;
+  return { createdAt, id };
+}
+
 /** Build a Firestore-backed `EdgeStore` (the DI shape `edges.ts` expects). */
 export function buildEdgeStore(db: Firestore): EdgeStore {
   return {
@@ -59,21 +89,40 @@ export function buildEdgeStore(db: Firestore): EdgeStore {
       tenantId: string,
       projectId: string,
       limit?: number,
-      opts?: { afterCursor?: string },
+      opts?: { afterCursor?: string | EdgeListCursor },
     ) {
-      // Ordered by createdAt DESC so cursor pagination is deterministic across
-      // pages. Requires composite index (projectId ASC, createdAt DESC) on
-      // collectionGroup `zettelkasten_edges` (firestore.indexes.json).
-      // Caveat: Firestore excludes docs without `createdAt`, and startAfter on
-      // the ISO timestamp string is strictly exclusive across equal timestamps.
+      // Ordered by (createdAt DESC, __name__ DESC) so cursor pagination is
+      // deterministic across equal timestamps. Covered by the F5-4 composite
+      // index (projectId ASC, createdAt DESC) on collectionGroup
+      // `zettelkasten_edges` via Firestore's implicit `__name__` tiebreaker
+      // matching the last orderBy direction (DESC).
+      // Historical note (resolved in F6-9): previously this ordered only by
+      // `createdAt DESC` and used `startAfter(createdAt)`, which silently
+      // skipped tied-millisecond edges. Composite cursors (`createdAt|id` or
+      // `{ createdAt, id }`) now pass both values to `startAfter`. Bare ISO
+      // strings remain accepted for legacy callers (e.g. runCentralityRefresh
+      // until F6-4) and still exclude equal timestamps.
       let q: Query = db
         .collection(EDGE_PATH(tenantId))
         .where('projectId', '==', projectId)
-        .orderBy('createdAt', 'desc');
-      if (opts?.afterCursor) q = q.startAfter(opts.afterCursor);
+        .orderBy('createdAt', 'desc')
+        .orderBy('__name__', 'desc');
+      if (opts?.afterCursor) {
+        if (typeof opts.afterCursor === 'string') {
+          const parsed = decodeEdgeCursor(opts.afterCursor);
+          q = parsed
+            ? q.startAfter(parsed.createdAt, parsed.id)
+            : q.startAfter(opts.afterCursor);
+        } else {
+          q = q.startAfter(opts.afterCursor.createdAt, opts.afterCursor.id);
+        }
+      }
       if (typeof limit === 'number' && limit > 0) q = q.limit(limit);
       const snap = await q.get();
-      return snap.docs.map((d) => d.data() as ZkEdge);
+      return snap.docs.map((d) => {
+        const data = d.data() as ZkEdge;
+        return data.id ? data : { ...data, id: d.id };
+      });
     },
   };
 }
