@@ -130,6 +130,11 @@ export type RiskNodeType =
   // los ids 'ai-*' existentes son de otro dominio. Ver `src/server/routes/aiQuality.ts`
   // (`log-response`).
   | 'ai-quality-audit'
+  // Fase 4 (2026-12-27) — annual SGI management review conclude route. Nodo
+  // NUEVO del catálogo (families/workflowComplianceNodeRegistry.ts), agregado en
+  // este mismo PR: los ids anuales existentes no cubren la revisión SGI §9.3.
+  // Ver `src/server/routes/annualReview.ts` (`conclude`).
+  | 'annual-sgi-review'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'
