@@ -60,6 +60,7 @@ vi.mock('../../services/firebase', () => ({
   collection: vi.fn(),
   query: vi.fn(),
   orderBy: vi.fn(),
+  limit: vi.fn(),
   where: vi.fn(),
   onSnapshot: (_q: unknown, onNext: (snap: { docs: typeof H.initialSnapshotDocs }) => void) => {
     H.emitSnapshot = onNext;

@@ -16,11 +16,13 @@ import type { ZkEdge } from '../services/zettelkasten/edges';
 import { apiAuthHeaderOrThrow } from '../lib/apiAuth';
 import { logger } from '../utils/logger';
 
+export const ZK_EDGES_LIMIT = 2000;
+
 /**
  * Hook que fetchea las aristas ZkEdge de un proyecto desde el backend.
  *
  * @param projectId - ID del proyecto activo. Si es undefined/null, no hace fetch.
- * @returns { edges: ZkEdge[], loading: boolean, error?: string }
+ * @returns { edges, loading, error, truncated, limit }
  *
  * Pattern: similar a useUniversalKnowledge — guarda projectId en dependency,
  * fetch con AbortController, normaliza la respuesta a ZkEdge[].
@@ -29,15 +31,21 @@ export function useZkEdges(projectId?: string | null): {
   edges: ZkEdge[];
   loading: boolean;
   error?: string;
+  truncated: boolean;
+  limit: number | null;
 } {
   const [edges, setEdges] = useState<ZkEdge[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
+  const [truncated, setTruncated] = useState(false);
+  const [limit, setLimit] = useState<number | null>(null);
   const requestSequence = useRef(0);
 
   const fetchEdges = useCallback(async (pid: string, sequence: number) => {
     setLoading(true);
     setError(undefined);
+    setTruncated(false);
+    setLimit(null);
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
@@ -50,7 +58,7 @@ export function useZkEdges(projectId?: string | null): {
           'Content-Type': 'application/json',
           ...(authHeader ? { Authorization: authHeader } : {}),
         },
-        body: JSON.stringify({ projectId: pid, limit: 2000 }),
+        body: JSON.stringify({ projectId: pid, limit: ZK_EDGES_LIMIT }),
         signal: controller.signal,
       });
 
@@ -59,13 +67,21 @@ export function useZkEdges(projectId?: string | null): {
         throw new Error(`HTTP ${res.status}: ${detail.error ?? res.statusText}`);
       }
 
-      // El endpoint /get-edges ya retorna ZkEdge[] completo (PR-3a, ver brief).
-      // No necesitamos normalización — confiamos en el contrato del backend.
-      const data = (await res.json()) as { edges?: ZkEdge[] };
+      // El endpoint /get-edges ya retorna ZkEdge[] completo (PR-3a, ver brief)
+      // junto con la bandera honesta `truncated` y el `limit` aplicado (PR 1D).
+      const data = (await res.json()) as {
+        edges?: ZkEdge[];
+        truncated?: boolean;
+        limit?: number;
+      };
       const aristas = Array.isArray(data.edges) ? data.edges : [];
+      const isTruncated = data.truncated === true;
+      const effectiveLimit = typeof data.limit === 'number' ? data.limit : ZK_EDGES_LIMIT;
 
       if (requestSequence.current === sequence) {
         setEdges(aristas);
+        setTruncated(isTruncated);
+        setLimit(effectiveLimit);
       }
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
@@ -77,6 +93,8 @@ export function useZkEdges(projectId?: string | null): {
       logger.error('useZkEdges fetch failed', { projectId: pid, error: msg });
       setError(msg);
       setEdges([]);
+      setTruncated(false);
+      setLimit(null);
     } finally {
       clearTimeout(timeoutId);
       if (requestSequence.current === sequence) {
@@ -91,6 +109,8 @@ export function useZkEdges(projectId?: string | null): {
     if (!projectId) {
       setEdges([]);
       setError(undefined);
+      setTruncated(false);
+      setLimit(null);
       setLoading(false);
       return;
     }
@@ -99,8 +119,10 @@ export function useZkEdges(projectId?: string | null): {
     // still resolve after a project switch, so only the current sequence can
     // publish data or loading/error state.
     setEdges([]);
+    setTruncated(false);
+    setLimit(null);
     void fetchEdges(projectId, sequence);
   }, [projectId, fetchEdges]);
 
-  return { edges, loading, error };
+  return { edges, loading, error, truncated, limit };
 }

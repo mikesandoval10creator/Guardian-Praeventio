@@ -254,6 +254,9 @@ router.get('/:projectId/document-hygiene', verifyAuth, async (req, res) => {
         const snap = await db
           .collection('nodes')
           .where('projectId', '==', projectId)
+          // F5-1 — orden determinista por updatedAt DESC (usa el índice existente
+          // `nodes` projectId ASC + updatedAt DESC en firestore.indexes.json:168-180).
+          .orderBy('updatedAt', 'desc')
           .limit(2000)
           .get();
         return snap.docs

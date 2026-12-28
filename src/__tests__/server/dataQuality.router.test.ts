@@ -284,4 +284,31 @@ describe('GET /:projectId/document-hygiene', () => {
     expect(d.version).toBe('1.0');
     expect(d.updatedAt).toBe('2026-03-01T00:00:00Z');
   });
+
+  it('F5-1 — orders the nodes scan by updatedAt desc so the newest document link survives the 2000 cap', async () => {
+    H.db!._seed('projects/p1/documents/doc_new', {
+      name: 'Procedimiento reciente',
+      category: 'procedimiento',
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    for (let i = 0; i < 2000; i += 1) {
+      H.db!._seed(`nodes/old_${String(i).padStart(4, '0')}`, {
+        projectId: 'p1',
+        type: 'document',
+        metadata: { documentId: `other_${i}` },
+        updatedAt: '2026-01-01T00:00:00Z',
+      });
+    }
+    H.db!._seed('nodes/z_newest_doc', {
+      projectId: 'p1',
+      type: 'document',
+      metadata: { documentId: 'doc_new' },
+      updatedAt: '2026-12-01T00:00:00Z',
+    });
+
+    const res = await request(buildApp()).get(url).set(uid);
+    expect(res.status).toBe(200);
+    expect(res.body.documents).toHaveLength(1);
+    expect(res.body.documents[0].isLinkedToOperations).toBe(true);
+  });
 });

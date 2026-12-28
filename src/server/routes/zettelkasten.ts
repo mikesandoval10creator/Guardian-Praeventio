@@ -599,6 +599,9 @@ router.post(
       const nodesSnap = await db
         .collection('nodes')
         .where('projectId', '==', projectId)
+        // F5-1 — orden determinista por updatedAt DESC (usa el índice existente
+        // `nodes` projectId ASC + updatedAt DESC en firestore.indexes.json:168-180).
+        .orderBy('updatedAt', 'desc')
         // PR 1D — limit + 1: el documento sonda nos dice si el scan se cortó.
         .limit(STRUCTURED_QUERY_NODE_SCAN_LIMIT + 1)
         .get();
@@ -707,6 +710,9 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
     const nodesSnap = await db
       .collection('nodes')
       .where('projectId', '==', projectId)
+      // F5-1 — orden determinista por updatedAt DESC (usa el índice existente
+      // `nodes` projectId ASC + updatedAt DESC en firestore.indexes.json:168-180).
+      .orderBy('updatedAt', 'desc')
       // PR 1D — limit + 1: documento sonda para detectar el corte del scan.
       .limit(EDGES_NODE_SCAN_LIMIT + 1)
       .get();
