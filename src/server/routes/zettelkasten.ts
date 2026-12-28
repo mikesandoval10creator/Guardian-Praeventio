@@ -823,6 +823,7 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
 const getEdgesSchema = z.object({
   projectId: z.string().min(1).max(256),
   limit: z.number().int().min(1).max(2000).optional(),
+  cursor: z.string().min(1).max(256).optional(),
 });
 
 router.post(
@@ -833,7 +834,7 @@ router.post(
     const callerUid = req.user?.uid;
     if (!callerUid) return res.status(401).json({ error: 'unauthorized' });
 
-    const { projectId, limit } = req.validated as z.infer<
+    const { projectId, limit, cursor } = req.validated as z.infer<
       typeof getEdgesSchema
     >;
 
@@ -879,22 +880,37 @@ router.post(
         });
         return res.status(500).json({ error: 'internal_error' });
       }
-      // PR 1D — truncamiento honesto: pedimos limit + 1 para saber si habia mas.
+      // PR 1D / F5-4 — truncamiento honesto + paginación con cursor:
+      // pedimos limit + 1 para saber si había más; si trunca, nextCursor es
+      // el createdAt del último edge devuelto (exclusivo en la siguiente página).
       const effectiveLimit = limit ?? 2000;
-      const edges = await store.listByProject(tenantId, projectId, effectiveLimit + 1);
-      const truncated = edges.length > effectiveLimit;
+      const rawEdges = cursor
+        ? await store.listByProject(tenantId, projectId, effectiveLimit + 1, {
+            afterCursor: cursor,
+          })
+        : await store.listByProject(tenantId, projectId, effectiveLimit + 1);
+      const truncated = rawEdges.length > effectiveLimit;
+      const page = rawEdges.slice(0, effectiveLimit);
+      const nextCursor = truncated
+        ? (page[page.length - 1]?.createdAt ?? null)
+        : null;
       logger.info?.('zettelkasten_get_edges_succeeded', {
         callerUid,
         projectId,
         tenantId,
-        count: Math.min(edges.length, effectiveLimit),
+        count: page.length,
         truncated,
       });
       // Retornar el shape COMPLETO de ZkEdge (NO el DTO privacy-minimized
       // del POST /edges). RiskNetworkHealth.tsx lee peso/decay para el
       // cálculo de effectiveWeight.
       // El elemento +1 es SOLO sonda: no se devuelve.
-      return res.json({ edges: edges.slice(0, effectiveLimit), truncated, limit: effectiveLimit });
+      return res.json({
+        edges: page,
+        truncated,
+        limit: effectiveLimit,
+        nextCursor,
+      });
     } catch (err) {
       logger.error?.('zettelkasten_get_edges_failed', {
         callerUid,

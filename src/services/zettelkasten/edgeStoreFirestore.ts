@@ -55,10 +55,22 @@ export function buildEdgeStore(db: Firestore): EdgeStore {
       const snap = await q.get();
       return snap.docs.map((d) => d.data() as ZkEdge);
     },
-    async listByProject(tenantId: string, projectId: string, limit?: number) {
+    async listByProject(
+      tenantId: string,
+      projectId: string,
+      limit?: number,
+      opts?: { afterCursor?: string },
+    ) {
+      // Ordered by createdAt DESC so cursor pagination is deterministic across
+      // pages. Requires composite index (projectId ASC, createdAt DESC) on
+      // collectionGroup `zettelkasten_edges` (firestore.indexes.json).
+      // Caveat: Firestore excludes docs without `createdAt`, and startAfter on
+      // the ISO timestamp string is strictly exclusive across equal timestamps.
       let q: Query = db
         .collection(EDGE_PATH(tenantId))
-        .where('projectId', '==', projectId);
+        .where('projectId', '==', projectId)
+        .orderBy('createdAt', 'desc');
+      if (opts?.afterCursor) q = q.startAfter(opts.afterCursor);
       if (typeof limit === 'number' && limit > 0) q = q.limit(limit);
       const snap = await q.get();
       return snap.docs.map((d) => d.data() as ZkEdge);
