@@ -13,7 +13,12 @@ import {
   type ClimateRiskScanDeps,
   type DailyScanProject,
 } from './dailyClimateRiskScan';
-import type { ClimateForecastDay } from '../../services/zettelkasten/climateRiskCoupling';
+import type {
+  ClimateForecastDay,
+  ClimateRiskAssessment,
+} from '../../services/zettelkasten/climateRiskCoupling';
+import { nodeIdFor } from '../../services/zettelkasten/persistence/writeNode';
+import type { RiskNodePayload } from '../../services/zettelkasten/types';
 
 const FIXED_NOW = Date.UTC(2026, 4, 4, 8, 0, 0);
 
@@ -268,5 +273,205 @@ describe('runDailyClimateRiskScan', () => {
         }),
       ),
     ).resolves.toBeDefined();
+  });
+
+  describe('canonical climate catalog emissions (F6-2)', () => {
+    const EXTREME_HEAT_DAY: ClimateForecastDay = {
+      date: dayUTC(1),
+      conditionCode: 'extreme-heat',
+      temperatureC: 38,
+    };
+
+    const COLD_SNAP_DAY: ClimateForecastDay = {
+      date: dayUTC(1),
+      conditionCode: 'cold-snap',
+      temperatureC: -2,
+    };
+
+    const HEAVY_RAIN_DAY: ClimateForecastDay = {
+      date: dayUTC(1),
+      conditionCode: 'rainy',
+      temperatureC: 12,
+      precipMm: 25,
+    };
+
+    const SNOW_DAY: ClimateForecastDay = {
+      date: dayUTC(1),
+      conditionCode: 'snow',
+      temperatureC: -1,
+    };
+
+    it('emits heat-wave-window alongside legacy CLIMATE_RISK for extreme-heat', async () => {
+      const captured: ClimateRiskAssessment[][] = [];
+      await runDailyClimateRiskScan(
+        makeDeps({
+          listActiveProjects: async () => [makeProject()],
+          fetchForecast: async () => [EXTREME_HEAT_DAY],
+          persistNodes: async (assessments) => {
+            captured.push(assessments);
+            return { ok: true, ids: assessments.map((_, i) => `id-${i}`) };
+          },
+        }),
+      );
+      expect(captured).toHaveLength(1);
+      const types = captured[0]!.map((a) => a.riskNodePayload.type);
+      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('heat-wave-window');
+      const heatNode = captured[0]!.find((a) => a.riskNodePayload.type === 'heat-wave-window')!;
+      expect(heatNode.riskNodePayload.severity).toBe('high');
+      expect(heatNode.riskNodePayload.metadata.forecastDateISO).toBe(
+        EXTREME_HEAT_DAY.date.toISOString(),
+      );
+      expect(heatNode.riskNodePayload.metadata.temperatureC).toBe(38);
+      expect(heatNode.riskNodePayload.metadata.projectId).toBe('p1');
+    });
+
+    it('emits cold-snap-window alongside legacy CLIMATE_RISK for cold-snap', async () => {
+      const captured: ClimateRiskAssessment[][] = [];
+      await runDailyClimateRiskScan(
+        makeDeps({
+          listActiveProjects: async () => [makeProject()],
+          fetchForecast: async () => [COLD_SNAP_DAY],
+          persistNodes: async (assessments) => {
+            captured.push(assessments);
+            return { ok: true };
+          },
+        }),
+      );
+      const types = captured[0]!.map((a) => a.riskNodePayload.type);
+      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('cold-snap-window');
+    });
+
+    it('emits fog-low-visibility for reduced-visibility forecast (heavy rain)', async () => {
+      const captured: ClimateRiskAssessment[][] = [];
+      await runDailyClimateRiskScan(
+        makeDeps({
+          listActiveProjects: async () => [makeProject()],
+          fetchForecast: async () => [HEAVY_RAIN_DAY],
+          persistNodes: async (assessments) => {
+            captured.push(assessments);
+            return { ok: true };
+          },
+        }),
+      );
+      const types = captured[0]!.map((a) => a.riskNodePayload.type);
+      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('fog-low-visibility');
+    });
+
+    it('emits snowfall-event for snow forecast', async () => {
+      const captured: ClimateRiskAssessment[][] = [];
+      await runDailyClimateRiskScan(
+        makeDeps({
+          listActiveProjects: async () => [makeProject()],
+          fetchForecast: async () => [SNOW_DAY],
+          persistNodes: async (assessments) => {
+            captured.push(assessments);
+            return { ok: true };
+          },
+        }),
+      );
+      const types = captured[0]!.map((a) => a.riskNodePayload.type);
+      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('snowfall-event');
+    });
+
+    it('emits lightning-strike-proximate with critical severity for stormy forecast', async () => {
+      const captured: ClimateRiskAssessment[][] = [];
+      await runDailyClimateRiskScan(
+        makeDeps({
+          listActiveProjects: async () => [makeProject()],
+          fetchForecast: async () => [STORMY_DAY],
+          persistNodes: async (assessments) => {
+            captured.push(assessments);
+            return { ok: true };
+          },
+        }),
+      );
+      const types = captured[0]!.map((a) => a.riskNodePayload.type);
+      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('lightning-strike-proximate');
+      const lightning = captured[0]!.find(
+        (a) => a.riskNodePayload.type === 'lightning-strike-proximate',
+      )!;
+      expect(lightning.riskNodePayload.severity).toBe('critical');
+    });
+
+    it('emits only legacy CLIMATE_RISK for unmapped factors (slippery-surface, electrical-hazard, falling-objects)', async () => {
+      const captured: ClimateRiskAssessment[][] = [];
+      await runDailyClimateRiskScan(
+        makeDeps({
+          listActiveProjects: async () => [
+            makeProject({ workTypes: ['altura', 'electrico'] }),
+          ],
+          fetchForecast: async () => [
+            RAINY_DAY,
+            {
+              date: dayUTC(3),
+              conditionCode: 'windy',
+              temperatureC: 15,
+              windKmh: 70,
+            },
+          ],
+          persistNodes: async (assessments) => {
+            captured.push(assessments);
+            return { ok: true };
+          },
+        }),
+      );
+      const types = captured[0]!.map((a) => a.riskNodePayload.type);
+      expect(types).toEqual(['CLIMATE_RISK', 'CLIMATE_RISK']);
+    });
+
+    it('is idempotent across repeated runs with identical deterministic nodeIdFor hashes', async () => {
+      const runs: ClimateRiskAssessment[][] = [];
+      const runOnce = async () =>
+        runDailyClimateRiskScan(
+          makeDeps({
+            listActiveProjects: async () => [makeProject()],
+            fetchForecast: async () => [EXTREME_HEAT_DAY, STORMY_DAY],
+            persistNodes: async (assessments) => {
+              runs.push(assessments);
+              return { ok: true };
+            },
+          }),
+        );
+
+      await runOnce();
+      await runOnce();
+
+      expect(runs).toHaveLength(2);
+      expect(runs[1]).toEqual(runs[0]);
+
+      const toIds = async (list: ClimateRiskAssessment[]) =>
+        Promise.all(
+          list.map((a) => {
+            const md = a.riskNodePayload.metadata;
+            const proxy: RiskNodePayload = {
+              type: a.riskNodePayload.type,
+              title: a.riskNodePayload.title,
+              description: a.riskNodePayload.description,
+              severity: a.riskNodePayload.severity ?? 'medium',
+              metadata: {
+                conditionCode: md.conditionCode,
+                temperatureC: md.temperatureC,
+                windKmh: md.windKmh ?? null,
+                precipMm: md.precipMm ?? null,
+                forecastDateISO: md.forecastDateISO,
+                riskFactors: md.riskFactors.join(','),
+              },
+              connections: a.riskNodePayload.connections,
+              references: ['NCh 432'],
+            };
+            return nodeIdFor(proxy, a.projectId);
+          }),
+        );
+
+      const ids1 = await toIds(runs[0]!);
+      const ids2 = await toIds(runs[1]!);
+      expect(ids2).toEqual(ids1);
+      expect(new Set(ids1).size).toBe(ids1.length);
+    });
   });
 });

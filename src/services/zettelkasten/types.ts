@@ -144,7 +144,14 @@ export type RiskNodeType =
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'
   | 'venturi-warning'
-  | 'windload-warning';
+  | 'windload-warning'
+  // Fase 6 (F6-2) — canonical climate catalog node types emitted in parallel
+  // to legacy `CLIMATE_RISK` by `runDailyClimateRiskScan`.
+  | 'heat-wave-window'
+  | 'cold-snap-window'
+  | 'fog-low-visibility'
+  | 'snowfall-event'
+  | 'lightning-strike-proximate';
 
 export interface RiskNodePayload {
   /** Node title (Spanish, short). */

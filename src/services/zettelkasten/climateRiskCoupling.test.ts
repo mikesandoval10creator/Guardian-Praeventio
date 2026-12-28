@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   assessClimateRisk,
+  buildCanonicalClimateAssessments,
   buildClimateRiskNodes,
   generateVenturiRiskNode,
   generateWindloadRiskNode,
@@ -13,6 +14,11 @@ const CANONICAL_CLIMATE_NODE_TYPES = [
   'CLIMATE_RISK',
   'venturi-warning',
   'windload-warning',
+  'heat-wave-window',
+  'cold-snap-window',
+  'fog-low-visibility',
+  'snowfall-event',
+  'lightning-strike-proximate',
 ] as const satisfies readonly RiskNodeType[];
 
 describe('assessClimateRisk', () => {
@@ -251,5 +257,132 @@ describe('buildClimateRiskNodes', () => {
     for (const type of CANONICAL_CLIMATE_NODE_TYPES) {
       expect(VALID_ZK_NODE_TYPES.has(type)).toBe(true);
     }
+  });
+});
+
+describe('buildCanonicalClimateAssessments', () => {
+  const project = { id: 'proj-canon', workTypes: ['altura', 'electrico'], outdoor: true };
+
+  it('maps extreme-heat to heat-wave-window', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-01-15T00:00:00.000Z'),
+          conditionCode: 'extreme-heat',
+          temperatureC: 37,
+        },
+      ],
+      [project],
+    );
+    const canonical = buildCanonicalClimateAssessments(legacy, () => 'high');
+    expect(canonical).toHaveLength(1);
+    expect(canonical[0]!.riskNodePayload.type).toBe('heat-wave-window');
+    expect(canonical[0]!.riskNodePayload.severity).toBe('high');
+    expect(canonical[0]!.riskNodePayload.metadata.projectId).toBe('proj-canon');
+    expect(canonical[0]!.riskNodePayload.metadata.temperatureC).toBe(37);
+    expect(canonical[0]!.riskNodePayload.metadata.forecastDateISO).toBe(
+      '2026-01-15T00:00:00.000Z',
+    );
+  });
+
+  it('maps cold-snap to cold-snap-window', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-07-15T00:00:00.000Z'),
+          conditionCode: 'cold-snap',
+          temperatureC: -3,
+        },
+      ],
+      [project],
+    );
+    const canonical = buildCanonicalClimateAssessments(legacy);
+    expect(canonical.map((c) => c.riskNodePayload.type)).toEqual(['cold-snap-window']);
+  });
+
+  it('maps rainy with reduced-visibility to fog-low-visibility', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-06-10T00:00:00.000Z'),
+          conditionCode: 'rainy',
+          temperatureC: 12,
+          precipMm: 25,
+        },
+      ],
+      [project],
+    );
+    const canonical = buildCanonicalClimateAssessments(legacy);
+    expect(canonical.map((c) => c.riskNodePayload.type)).toEqual(['fog-low-visibility']);
+  });
+
+  it('maps snow to include snowfall-event', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-07-20T00:00:00.000Z'),
+          conditionCode: 'snow',
+          temperatureC: -1,
+        },
+      ],
+      [project],
+    );
+    const canonical = buildCanonicalClimateAssessments(legacy);
+    expect(canonical.map((c) => c.riskNodePayload.type)).toContain('snowfall-event');
+  });
+
+  it('maps stormy to include lightning-strike-proximate', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-05-04T00:00:00.000Z'),
+          conditionCode: 'stormy',
+          temperatureC: 18,
+          precipMm: 25,
+        },
+      ],
+      [project],
+    );
+    const canonical = buildCanonicalClimateAssessments(legacy);
+    expect(canonical.map((c) => c.riskNodePayload.type)).toContain(
+      'lightning-strike-proximate',
+    );
+  });
+
+  it('does not invent canonical types for slippery-surface, electrical-hazard, or falling-objects', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-05-05T00:00:00.000Z'),
+          conditionCode: 'rainy',
+          temperatureC: 14,
+          precipMm: 5,
+        },
+        {
+          date: new Date('2026-05-06T00:00:00.000Z'),
+          conditionCode: 'windy',
+          temperatureC: 15,
+          windKmh: 70,
+        },
+      ],
+      [{ id: 'proj-only-unmapped', workTypes: ['altura', 'electrico'], outdoor: true }],
+    );
+    expect(buildCanonicalClimateAssessments(legacy)).toEqual([]);
+  });
+
+  it('is deterministic across repeated calls', () => {
+    const legacy = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-05-04T00:00:00.000Z'),
+          conditionCode: 'extreme-heat',
+          temperatureC: 39,
+        },
+      ],
+      [project],
+    );
+    const run1 = buildCanonicalClimateAssessments(legacy, () => 'high');
+    const run2 = buildCanonicalClimateAssessments(legacy, () => 'high');
+    expect(run1).toEqual(run2);
   });
 });
