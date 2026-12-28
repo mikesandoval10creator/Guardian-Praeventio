@@ -24,7 +24,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { humanErrorMessage } from '../../lib/humanError';
 import { apiAuthHeaders } from '../../lib/apiAuth';
 import {
-  EDGE_TYPES,
   type EdgeType,
   type InverseEdgeType,
 } from '../../services/zettelkasten/edges';
@@ -44,7 +43,34 @@ export const EDGE_TYPE_LABELS: Record<EdgeType, string> = {
   instance_of: 'Instancia de',
   precedes: 'Precede',
   physical_proximity: 'Cercanía física',
+  // PR F5-7 — inventario página × tipo de nodo §3.3.
+  inspects: 'Inspecciona',
+  located_in: 'Ubicado en',
+  supersedes: 'Reemplaza a',
+  maintains: 'Mantiene',
+  monitors: 'Monitorea',
 };
+
+const EDGE_TYPE_OPTIONS: ReadonlyArray<{ type: EdgeType; label: string }> = [
+  { type: 'requires', label: EDGE_TYPE_LABELS.requires },
+  { type: 'mitigates', label: EDGE_TYPE_LABELS.mitigates },
+  { type: 'references', label: EDGE_TYPE_LABELS.references },
+  { type: 'causes', label: EDGE_TYPE_LABELS.causes },
+  { type: 'assigned_to', label: EDGE_TYPE_LABELS.assigned_to },
+  { type: 'expires_into', label: EDGE_TYPE_LABELS.expires_into },
+  { type: 'generated_by', label: EDGE_TYPE_LABELS.generated_by },
+  { type: 'documented_by', label: EDGE_TYPE_LABELS.documented_by },
+  { type: 'regulates', label: EDGE_TYPE_LABELS.regulates },
+  { type: 'derived_from', label: EDGE_TYPE_LABELS.derived_from },
+  { type: 'instance_of', label: EDGE_TYPE_LABELS.instance_of },
+  { type: 'precedes', label: EDGE_TYPE_LABELS.precedes },
+  { type: 'physical_proximity', label: EDGE_TYPE_LABELS.physical_proximity },
+  { type: 'inspects', label: EDGE_TYPE_LABELS.inspects },
+  { type: 'located_in', label: EDGE_TYPE_LABELS.located_in },
+  { type: 'supersedes', label: EDGE_TYPE_LABELS.supersedes },
+  { type: 'maintains', label: EDGE_TYPE_LABELS.maintains },
+  { type: 'monitors', label: EDGE_TYPE_LABELS.monitors },
+];
 
 const EDGE_VIA_LABELS: Record<EdgeType | InverseEdgeType, string> = {
   ...EDGE_TYPE_LABELS,
@@ -61,6 +87,11 @@ const EDGE_VIA_LABELS: Record<EdgeType | InverseEdgeType, string> = {
   has_instance: 'Tiene instancia',
   succeeds: 'Sucede a',
   physical_proximity_of: 'Cercano a',
+  inspected_by: 'Inspeccionado por',
+  contains: 'Contiene',
+  superseded_by: 'Reemplazado por',
+  maintained_by: 'Mantenido por',
+  monitored_by: 'Monitoreado por',
 };
 
 interface BacklinksResponse {
@@ -615,9 +646,9 @@ export function RiskNetworkManager() {
                   onChange={(e) => setEdgeType(e.target.value as EdgeType)}
                   className="w-full bg-white dark:bg-white/5 border border-zinc-200 dark:border-white/10 rounded-xl px-3 py-2.5 text-xs text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 >
-                  {EDGE_TYPES.map((type) => (
+                  {EDGE_TYPE_OPTIONS.map(({ type, label }) => (
                     <option key={type} value={type}>
-                      {EDGE_TYPE_LABELS[type]} ({type})
+                      {label} ({type})
                     </option>
                   ))}
                 </select>

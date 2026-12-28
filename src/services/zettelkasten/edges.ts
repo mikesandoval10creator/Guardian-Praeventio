@@ -50,6 +50,11 @@ import { bytesToHex } from '@noble/hashes/utils.js';
  *   - instance_of    : nodo es una instancia de otro (DS-594-Art-65 → norma-DS-594)
  *   - precedes       : nodo precede temporalmente a otro (hydrant-q-flow → hydrant-alert)
  *   - physical_proximity : nodo está cerca de otro (radio decidido por el productor)
+ *   - inspects       : nodo inspecciona/evalúa vigencia de otro (epp-inspection → epp, auditoría → matriz)
+ *   - located_in     : contención topológica jerárquica (asset/sensor → site-zona → site-faena)
+ *   - supersedes     : nueva versión reemplaza/invalida a la previa (PTS v2 → v1, norma vigente → derogada)
+ *   - maintains      : ciclo de mantenimiento/calibración sobre un activo o EPP
+ *   - monitors       : vínculo estructural permanente de monitoreo (sensor/beacon → zona/trabajador/activo)
  *
  * ── REGLA DE EVOLUCIÓN (ZETTELKASTEN_V2_SPEC §3, reconciliada 2026-12-23) ──
  * El vocabulario es ABIERTO pero GOBERNADO: un tipo nuevo entra al catálogo
@@ -76,6 +81,12 @@ import { bytesToHex } from '@noble/hashes/utils.js';
  * esta reconciliación los incorpora (ver AGENTS/ADR si se agrega uno nuevo:
  * un tipo que sale de la spec NO necesita ADR, un tipo que inventa un
  * dominio nuevo sí).
+ *
+ * PR F5-7 — Los cinco tipos `inspects`, `located_in`, `supersedes`,
+ * `maintains` y `monitors` provienen del inventario página × tipo de nodo
+ * (444aa66d-73fe-81e8-83b1-c2e79e39b64a §3.3, ≥5 pares distintos c/u).
+ * `authorizes` queda diferido (marcado condicional en el inventario por
+ * solapamiento parcial con `requires`; evaluar en ADR).
  */
 export const EDGE_TYPES = [
   'requires',
@@ -91,6 +102,13 @@ export const EDGE_TYPES = [
   'instance_of',
   'precedes',
   'physical_proximity',
+  // PR F5-7 — 5 relaciones del inventario página × tipo de nodo
+  // (444aa66d-73fe-81e8-83b1-c2e79e39b64a §3.3, ≥5 pares distintos c/u).
+  'inspects',
+  'located_in',
+  'supersedes',
+  'maintains',
+  'monitors',
 ] as const;
 
 export type EdgeType = (typeof EDGE_TYPES)[number];
@@ -124,6 +142,12 @@ export const EDGE_INVERSES = {
   instance_of: 'has_instance',
   precedes: 'succeeds',
   physical_proximity: 'physical_proximity_of',
+  // PR F5-7 — inversos exactos del inventario §3.3.
+  inspects: 'inspected_by',
+  located_in: 'contains',
+  supersedes: 'superseded_by',
+  maintains: 'maintained_by',
+  monitors: 'monitored_by',
 } as const;
 
 export type InverseEdgeType = (typeof EDGE_INVERSES)[EdgeType];
