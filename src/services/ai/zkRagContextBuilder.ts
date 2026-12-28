@@ -28,6 +28,7 @@
 import type { ZkReadAdapter, ZkNodeRef } from '../mcp/zettelkastenServer.js';
 import { computeDegreeCentrality } from '../zettelkasten/centrality.js';
 import type { ZkEdge } from '../zettelkasten/edges.js';
+import type { NodeCentralityFields } from '../zettelkasten/types.js';
 import { logger } from '../../utils/logger.js';
 
 // ────────────────────────────────────────────────────────────────────────
@@ -36,13 +37,29 @@ import { logger } from '../../utils/logger.js';
 
 export const DEFAULT_CENTRALITY_EDGE_LIMIT = 2000;
 
+export type ZkRagNodeRef = ZkNodeRef & NodeCentralityFields;
+
 export type ZkProjectEdgesLoader = (
   tenantId: string,
   projectId: string,
   limit: number,
 ) => Promise<readonly ZkEdge[]>;
 
-export type ZkRagAdapter = ZkReadAdapter & {
+export type ZkRagAdapter = Omit<
+  ZkReadAdapter,
+  'getNode' | 'listNodes' | 'expandSubgraph'
+> & {
+  getNode(tenantId: string, nodeId: string): Promise<ZkRagNodeRef | null>;
+  listNodes(
+    tenantId: string,
+    filter: { projectId?: string; type?: string; severity?: string; limit?: number },
+  ): Promise<ZkRagNodeRef[]>;
+  expandSubgraph(
+    tenantId: string,
+    rootNodeId: string,
+    depth: number,
+    projectId?: string,
+  ): Promise<ZkRagNodeRef[]>;
   /** Lector opcional de aristas tipadas del proyecto (ej. `buildEdgeStore(db).listByProject`). */
   listProjectEdges?: ZkProjectEdgesLoader;
 };
@@ -105,6 +122,8 @@ export interface ZkRagContext {
   centralityPartial: boolean;
   /** Tope de aristas usado cuando se evaluó centralidad. */
   centralityEdgeLimit?: number;
+  /** Fuente efectiva del ranking de centralidad cuando se aplicó. */
+  centralitySource?: 'materialized' | 'edges';
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -210,6 +229,16 @@ function nodeLine(n: ZkRagContextNode): string {
   return `[${n.id}] ${n.type}${sev} · ${n.title} · ${n.description}`;
 }
 
+function readMaterializedCentrality(node: ZkRagNodeRef): number | undefined {
+  if (typeof node.centralityScore === 'number' && Number.isFinite(node.centralityScore)) {
+    return node.centralityScore;
+  }
+  if (typeof node.degree === 'number' && Number.isFinite(node.degree)) {
+    return node.degree;
+  }
+  return undefined;
+}
+
 function scoreNode(n: ZkNodeRef, keywords: string[]): number {
   if (keywords.length === 0) return 0;
   const blob = `${n.title} ${n.description} ${n.tags.join(' ')}`
@@ -260,10 +289,10 @@ export async function buildZkRagContext(
   }
 
   // 1) Discover candidates across allowed types.
-  const candidates: ZkNodeRef[] = [];
+  const candidates: ZkRagNodeRef[] = [];
   const seenIds = new Set<string>();
   for (const t of relevantTypes) {
-    let chunk: ZkNodeRef[];
+    let chunk: ZkRagNodeRef[];
     try {
       chunk = await adapter.listNodes(query.tenantId, {
         projectId: query.contextProjectId,
@@ -290,7 +319,7 @@ export async function buildZkRagContext(
 
   // 3) Seed set: top-K by score + optional contextUid.
   const seedTarget = Math.min(maxNodes, 6);
-  const seeds = new Map<string, ZkNodeRef>();
+  const seeds = new Map<string, ZkRagNodeRef>();
   for (const { n } of scored.slice(0, seedTarget)) {
     seeds.set(n.id, n);
   }
@@ -313,13 +342,16 @@ export async function buildZkRagContext(
   const hasEdgeSource =
     options.edges !== undefined ||
     (edgeLoader !== undefined && Boolean(query.contextProjectId));
-  // Cuando hay aristas para rankear por centralidad, recolectamos hasta el tope
-  // duro MAX_NODES_CAP (20) para que un hub no quede fuera antes del reordenamiento;
-  // el cap final `maxNodes` se aplica siempre en el paso 5 sin abrirlo.
-  const collectCap = hasEdgeSource ? MAX_NODES_CAP : maxNodes;
+  const hasMaterializedCentrality =
+    candidates.some((n) => readMaterializedCentrality(n) !== undefined) ||
+    Array.from(seeds.values()).some((n) => readMaterializedCentrality(n) !== undefined);
+  // Cuando hay aristas o centralidad materializada para rankear, recolectamos
+  // hasta el tope duro MAX_NODES_CAP (20) para que un hub no quede fuera antes
+  // del reordenamiento; el cap final `maxNodes` se aplica siempre en el paso 5 sin abrirlo.
+  const collectCap = hasEdgeSource || hasMaterializedCentrality ? MAX_NODES_CAP : maxNodes;
 
   // 4) BFS expand from each seed (depth-limited).
-  const collected = new Map<string, ZkNodeRef>();
+  const collected = new Map<string, ZkRagNodeRef>();
   for (const [, seed] of seeds) {
     collected.set(seed.id, seed);
     if (collected.size >= collectCap) break;
@@ -345,34 +377,41 @@ export async function buildZkRagContext(
     return emptyContext(query, keywords);
   }
 
-  // 4b) Degree-centrality re-ranking (PR F2-6) before enforcing `maxNodes`.
+  // 4b) Degree-centrality re-ranking (PR F2-6 / PR F5-5) before enforcing `maxNodes`.
+  // Prefer materialized `centralityScore` / `degree` persisted on canonical nodes
+  // by `runCentralityRefresh` to avoid scanning up to 2000 edges.
   const edgeScanLimit = Math.max(
     1,
     Math.floor(options.edgeScanLimit ?? DEFAULT_CENTRALITY_EDGE_LIMIT),
   );
+  const orderedCandidatesInit = Array.from(collected.values());
+  const useMaterialized =
+    options.edges === undefined &&
+    orderedCandidatesInit.some((n) => readMaterializedCentrality(n) !== undefined);
+
   let centralityApplied = false;
   let centralityPartial = false;
-  let edgesForCentrality: readonly ZkEdge[] = [];
+  let centralitySource: 'materialized' | 'edges' | undefined;
+  let orderedCandidates = orderedCandidatesInit;
 
-  if (options.edges !== undefined) {
-    centralityPartial = options.edges.length > edgeScanLimit;
-    edgesForCentrality = options.edges.slice(0, edgeScanLimit);
-    if (centralityPartial) {
-      logger.warn?.('zkRag.centrality.edgesTruncated', {
-        tenantId: query.tenantId,
-        projectId: query.contextProjectId,
-        edgeScanLimit,
-      });
-    }
-  } else if (edgeLoader && query.contextProjectId) {
-    try {
-      const fetched = await edgeLoader(
-        query.tenantId,
-        query.contextProjectId,
-        edgeScanLimit + 1,
-      );
-      centralityPartial = fetched.length > edgeScanLimit;
-      edgesForCentrality = fetched.slice(0, edgeScanLimit);
+  if (useMaterialized) {
+    const discoveryIndex = new Map<string, number>();
+    orderedCandidatesInit.forEach((node, idx) => discoveryIndex.set(node.id, idx));
+    orderedCandidates = [...orderedCandidatesInit].sort((a, b) => {
+      const scoreA = readMaterializedCentrality(a) ?? 0;
+      const scoreB = readMaterializedCentrality(b) ?? 0;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return (discoveryIndex.get(a.id) ?? 0) - (discoveryIndex.get(b.id) ?? 0);
+    });
+    centralityApplied = true;
+    centralityPartial = false;
+    centralitySource = 'materialized';
+  } else {
+    let edgesForCentrality: readonly ZkEdge[] = [];
+
+    if (options.edges !== undefined) {
+      centralityPartial = options.edges.length > edgeScanLimit;
+      edgesForCentrality = options.edges.slice(0, edgeScanLimit);
       if (centralityPartial) {
         logger.warn?.('zkRag.centrality.edgesTruncated', {
           tenantId: query.tenantId,
@@ -380,34 +419,51 @@ export async function buildZkRagContext(
           edgeScanLimit,
         });
       }
-    } catch (err) {
-      // Best-effort: no tumbar el contexto del coach, pero declarar centralidad parcial.
-      centralityPartial = true;
-      logger.warn?.('zkRag.centrality.edgeLoadFailed', {
-        tenantId: query.tenantId,
-        projectId: query.contextProjectId,
-        err,
+    } else if (edgeLoader && query.contextProjectId) {
+      try {
+        const fetched = await edgeLoader(
+          query.tenantId,
+          query.contextProjectId,
+          edgeScanLimit + 1,
+        );
+        centralityPartial = fetched.length > edgeScanLimit;
+        edgesForCentrality = fetched.slice(0, edgeScanLimit);
+        if (centralityPartial) {
+          logger.warn?.('zkRag.centrality.edgesTruncated', {
+            tenantId: query.tenantId,
+            projectId: query.contextProjectId,
+            edgeScanLimit,
+          });
+        }
+      } catch (err) {
+        // Best-effort: no tumbar el contexto del coach, pero declarar centralidad parcial.
+        centralityPartial = true;
+        logger.warn?.('zkRag.centrality.edgeLoadFailed', {
+          tenantId: query.tenantId,
+          projectId: query.contextProjectId,
+          err,
+        });
+      }
+    }
+
+    if (edgesForCentrality.length > 0) {
+      const centralityRanking = computeDegreeCentrality(edgesForCentrality, options.now);
+      const degreeById = new Map<string, number>();
+      for (const entry of centralityRanking) {
+        degreeById.set(entry.nodeId, entry.degree);
+      }
+      const discoveryIndex = new Map<string, number>();
+      orderedCandidates.forEach((node, idx) => discoveryIndex.set(node.id, idx));
+
+      orderedCandidates = [...orderedCandidates].sort((a, b) => {
+        const degA = degreeById.get(a.id) ?? 0;
+        const degB = degreeById.get(b.id) ?? 0;
+        if (degB !== degA) return degB - degA;
+        return (discoveryIndex.get(a.id) ?? 0) - (discoveryIndex.get(b.id) ?? 0);
       });
+      centralityApplied = true;
+      centralitySource = 'edges';
     }
-  }
-
-  let orderedCandidates = Array.from(collected.values());
-  if (edgesForCentrality.length > 0) {
-    const centralityRanking = computeDegreeCentrality(edgesForCentrality, options.now);
-    const degreeById = new Map<string, number>();
-    for (const entry of centralityRanking) {
-      degreeById.set(entry.nodeId, entry.degree);
-    }
-    const discoveryIndex = new Map<string, number>();
-    orderedCandidates.forEach((node, idx) => discoveryIndex.set(node.id, idx));
-
-    orderedCandidates = [...orderedCandidates].sort((a, b) => {
-      const degA = degreeById.get(a.id) ?? 0;
-      const degB = degreeById.get(b.id) ?? 0;
-      if (degB !== degA) return degB - degA;
-      return (discoveryIndex.get(a.id) ?? 0) - (discoveryIndex.get(b.id) ?? 0);
-    });
-    centralityApplied = true;
   }
 
   // 5) Materialize (strictly bounded by `maxNodes`).
@@ -429,7 +485,8 @@ export async function buildZkRagContext(
     keywords,
     centralityApplied,
     centralityPartial,
-    ...(hasEdgeSource ? { centralityEdgeLimit: edgeScanLimit } : {}),
+    ...(!useMaterialized && hasEdgeSource ? { centralityEdgeLimit: edgeScanLimit } : {}),
+    ...(centralitySource ? { centralitySource } : {}),
   };
 }
 

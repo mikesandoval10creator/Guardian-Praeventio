@@ -119,6 +119,7 @@ import { sendMulticastChunked } from "../utils/fcmMulticast.js";
 import { runContractorRankingSnapshot } from "../jobs/runContractorRankingSnapshot.js";
 import { runComplianceSnapshot } from "../jobs/runComplianceSnapshot.js";
 import { runSloMetricsRefresh } from "../jobs/runSloMetricsRefresh.js";
+import { runCentralityRefresh } from "../jobs/runCentralityRefresh.js";
 
 import { getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -1611,6 +1612,22 @@ router.post(
         captureRouteError(err, "maintenance.uf-rate-refresh");
       }
 
+      let centrality = {
+        projects: 0,
+        updated: 0,
+        missingNodes: 0,
+        errors: 0,
+      };
+      try {
+        centrality = await runCentralityRefresh({ db });
+      } catch (err) {
+        logger.warn("[maintenance] centrality-refresh failed", {
+          err: String(err),
+        });
+        captureRouteError(err, "maintenance.centrality-refresh");
+        centrality.errors += 1;
+      }
+
       logger.info("[maintenance] daily-housekeeping done", {
         projectsScanned,
         exceptions,
@@ -1618,6 +1635,7 @@ router.post(
         legalReconcile,
         legalReminders,
         ufRate,
+        centrality,
         tookMs: Date.now() - start,
       });
       return res.status(200).json({
@@ -1628,6 +1646,7 @@ router.post(
         legalReconcile,
         legalReminders,
         ufRate,
+        centrality,
         tookMs: Date.now() - start,
       });
     } catch (err) {

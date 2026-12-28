@@ -773,6 +773,15 @@
         { "fieldPath": "projectId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "_comment": "F5-5 — Materialized centrality ranking for project-scoped canonical nodes: where('projectId','==',P) + orderBy('centralityScore','desc'). Requires Firestore index deploy.",
+      "collectionGroup": "nodes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectId", "order": "ASCENDING" },
+        { "fieldPath": "centralityScore", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [

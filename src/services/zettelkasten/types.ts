@@ -162,3 +162,18 @@ export interface RiskNodePayload {
   /** Standards cited (NCh / DS / NFPA / NIOSH / ANSI). */
   references: string[];
 }
+
+/**
+ * Materialized graph centrality fields persisted on canonical `nodes`
+ * documents by `runCentralityRefresh` (PR F5-5).
+ *
+ * Kept optional so writers (`materializeNode`) and 0-degree (isolated) nodes
+ * never have to emit them; 0-degree nodes remain untouched and are surfaced
+ * by `findArchiveCandidates`.
+ */
+export interface NodeCentralityFields {
+  /** Effective total degree (`inDegree + outDegree`, decay-weighted). */
+  degree?: number;
+  /** Indexed centrality score used for `orderBy('centralityScore', 'desc')`. */
+  centralityScore?: number;
+}
