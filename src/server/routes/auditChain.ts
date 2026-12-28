@@ -51,6 +51,8 @@ import {
   type AppendInput,
 } from '../../services/audit/tamperProofChain.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 
 
 const router = Router();
@@ -146,6 +148,39 @@ router.post(
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
       const result = await verifyChain(body.chain);
+      // Best-effort ZK node emission: broken hash chain escalates to 'critical',
+      // intact chain logs as 'info'. Actor is the verifying human user.
+      try {
+        const zkNodePayload: RiskNodePayload = {
+          title: `Cadena de auditoria: ${result.valid ? 'integra' : 'INVALIDA'} (${result.verifiedCount} eventos)`,
+          description: result.valid
+            ? `Verificados ${result.verifiedCount} eventos de la cadena de hash sin alteraciones.`
+            : `Fallo de integridad en seq ${result.failedAt ?? 'desconocido'}: ${result.errorCode ?? 'chain_error'}.`,
+          type: 'audit-chain-verified',
+          severity: result.valid ? 'info' : 'critical',
+          metadata: {
+            valid: result.valid,
+            verifiedCount: result.verifiedCount,
+            failedAt: result.failedAt ?? null,
+            errorCode: result.errorCode ?? null,
+            chainLength: body.chain.length,
+            projectId,
+          },
+          connections: [],
+          references: [],
+        };
+        await serverWriteNodes(
+          [zkNodePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('auditChain.verify.zk_node_write_failed', {
+          projectId,
+          chainLength: body.chain.length,
+          err: String(zkErr),
+        });
+      }
       return res.json({ result });
     } catch (err) {
       logger.error?.('auditChain.verify.error', err);

@@ -135,6 +135,11 @@ export type RiskNodeType =
   // este mismo PR: los ids anuales existentes no cubren la revisión SGI §9.3.
   // Ver `src/server/routes/annualReview.ts` (`conclude`).
   | 'annual-sgi-review'
+  // Fase 4 (2026-12-28) — tamper-proof audit hash chain verify route. Nodo
+  // NUEVO del catálogo (families/workflowComplianceNodeRegistry.ts), agregado en
+  // este mismo PR: los ids de auditoría SGI y audit-trail-* no cubren la cadena
+  // de hash. Ver `src/server/routes/auditChain.ts` (`verify`).
+  | 'audit-chain-verified'
   // Climate/environment producer contract. These values are shared by the
   // climate coupling generator, the validator allowlist, and persistence.
   | 'CLIMATE_RISK'
