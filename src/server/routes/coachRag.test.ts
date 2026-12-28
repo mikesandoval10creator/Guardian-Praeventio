@@ -93,8 +93,8 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
     H.db._seed('projects/p2', { tenantId: 't2', members: ['u2'] });
     H.db._seed('projects/p-no-tenant', { members: ['u1'] });
 
-    // Grounded nodes for tenant t1 / project p1
-    H.db._seed('tenants/t1/zettelkasten_nodes/risk-altura-1', {
+    // Grounded nodes for tenant t1 / project p1 (canonical `nodes` collection)
+    H.db._seed('nodes/t1_p1_risk-altura-1', {
       id: 'risk-altura-1',
       type: 'Riesgo',
       title: 'Caída desde altura en andamios',
@@ -105,7 +105,7 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
       projectId: 'p1',
       tenantId: 't1',
     });
-    H.db._seed('tenants/t1/zettelkasten_nodes/epp-arnes-1', {
+    H.db._seed('nodes/t1_p1_epp-arnes-1', {
       id: 'epp-arnes-1',
       type: 'EPP',
       title: 'Arnés de cuerpo completo NCh 1258',
@@ -116,7 +116,7 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
       tenantId: 't1',
     });
     // Cross-project node inside t1 — must NOT leak into p1 queries
-    H.db._seed('tenants/t1/zettelkasten_nodes/risk-other-proj', {
+    H.db._seed('nodes/t1_p2_risk-other-proj', {
       id: 'risk-other-proj',
       type: 'Riesgo',
       title: 'Riesgo secreto altura proyecto ajeno',
@@ -127,7 +127,7 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
       tenantId: 't1',
     });
     // Cross-tenant node — must NEVER leak into t1
-    H.db._seed('tenants/t2/zettelkasten_nodes/risk-tenant-2', {
+    H.db._seed('nodes/t2_p1_risk-tenant-2', {
       id: 'risk-tenant-2',
       type: 'Riesgo',
       title: 'Riesgo altura otro tenant',
@@ -138,7 +138,7 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
       tenantId: 't2',
     });
     // Worker PII node — hidden from non-privileged callers, PII stripped
-    H.db._seed('tenants/t1/zettelkasten_nodes/worker-pii-1', {
+    H.db._seed('nodes/t1_p1_worker-pii-1', {
       id: 'worker-pii-1',
       type: 'Trabajador',
       title: 'Trabajador altura Juan 12.345.678-9',
@@ -364,7 +364,7 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
   });
 
   it('redacts formatted and unformatted RUTs/emails even when a privileged role queries worker-tagged nodes', async () => {
-    H.db!._seed('tenants/t1/zettelkasten_nodes/worker-pii-1', {
+    H.db!._seed('nodes/t1_p1_worker-pii-1', {
       id: 'worker-pii-1',
       type: 'Trabajador',
       title: 'Trabajador altura Juan 12.345.678-9',
@@ -388,5 +388,45 @@ describe('POST /:projectId/coach-rag/zk-context (Zettelkasten RAG + citation enf
     expect(res.body.answer).not.toContain('12345678-9');
     expect(res.body.answer).not.toContain('juan@empresa.cl');
     expect(res.body.validation.ok).toBe(true);
+  });
+
+  it('ranks hubs ahead of isolated higher-keyword nodes using materialized centralityScore from canonical nodes', async () => {
+    H.db!._seed('nodes/t1_p1_risk-leaf', {
+      id: 'risk-leaf',
+      type: 'Riesgo',
+      title: 'Caída altura andamio aislado',
+      description: 'Riesgo altura en andamios.',
+      tags: ['altura', 'andamios'],
+      connections: [],
+      severity: 'medium',
+      projectId: 'p1',
+      tenantId: 't1',
+      centralityScore: 0,
+    });
+    H.db!._seed('nodes/t1_p1_risk-hub', {
+      id: 'risk-hub',
+      type: 'Riesgo',
+      title: 'Riesgo en faena',
+      description: 'Riesgo altura muy conectado.',
+      tags: ['altura'],
+      connections: [],
+      severity: 'critical',
+      projectId: 'p1',
+      tenantId: 't1',
+      degree: 18,
+      centralityScore: 18,
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'u1')
+      .send({ question: 'caída altura andamios', maxNodes: 4 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.relevantNodes[0].id).toBe('risk-hub');
+    const ids = res.body.relevantNodes.map((n: { id: string }) => n.id);
+    expect(ids.indexOf('risk-hub')).toBeLessThan(ids.indexOf('risk-altura-1'));
+    expect(ids.indexOf('risk-hub')).toBeLessThan(ids.indexOf('risk-leaf'));
+    expect(res.body.groundingNodeIds).toContain('risk-hub');
   });
 });

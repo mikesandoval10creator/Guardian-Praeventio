@@ -7,11 +7,17 @@
  * solo declara `zk.getNode` + `zk.listNodes` + `zk.expandSubgraph`).
  *
  * Schema asumido en Firestore (acordado con
- * `services/zettelkasten/canonical/materializer.ts`):
+ * `services/zettelkasten/canonical/materializer.ts`, alineado en PR F5-6):
  *
- *   tenants/{tenantId}/zettelkasten_nodes/{nodeId}
+ *   nodes/{tenantId}_{projectId}_{zkNodeId} (colección canónica raíz `nodes`)
  *     - id, type, title, description, tags[], connections[],
- *       severity?, projectId?, metadata{}
+ *       severity?, projectId?, tenantId, metadata{},
+ *       degree?, centralityScore?
+ *
+ * Aislamiento multi-tenant:
+ *   Todas las consultas a la colección compartida `nodes` filtran
+ *   explícitamente por `tenantId` y verifican coincidencia estricta de
+ *   `data.tenantId === tenantId` antes de devolver un documento.
  *
  * Tenant scope:
  *   El caller del adapter (entrypoint) debe filtrar `listAccessibleTenants`
@@ -22,6 +28,26 @@
  */
 
 import type { ZkNodeRef, ZkReadAdapter } from '../../services/mcp/zettelkastenServer.js';
+import type { NodeCentralityFields } from '../../services/zettelkasten/types.js';
+
+export type ZkFirebaseNodeRef = ZkNodeRef & NodeCentralityFields;
+
+export type ZkFirebaseReadAdapter = Omit<
+  ZkReadAdapter,
+  'getNode' | 'listNodes' | 'expandSubgraph'
+> & {
+  getNode(tenantId: string, nodeId: string): Promise<ZkFirebaseNodeRef | null>;
+  listNodes(
+    tenantId: string,
+    filter: { projectId?: string; type?: string; severity?: string; limit?: number },
+  ): Promise<ZkFirebaseNodeRef[]>;
+  expandSubgraph(
+    tenantId: string,
+    rootNodeId: string,
+    depth: number,
+    projectId?: string,
+  ): Promise<ZkFirebaseNodeRef[]>;
+};
 
 /**
  * Tipo estructural minimalista de Firestore Admin que necesitamos.
@@ -78,8 +104,25 @@ const DEFAULT_MAX_SUBGRAPH = 200;
 const DEFAULT_MAX_LIST = 100;
 const UTF8_ENCODER = new TextEncoder();
 
+function encodeCanonicalSegment(value: string): string {
+  return encodeURIComponent(value).replaceAll('_', '%5F');
+}
+
+/**
+ * Canonical doc ID in top-level `nodes`, mirroring `canonicalNodePath`
+ * (`services/zettelkasten/canonical/materializer.ts`) without dragging
+ * node-type registries into the standalone MCP bundle.
+ */
+export function canonicalNodeDocId(
+  tenantId: string,
+  projectId: string,
+  zkNodeId: string,
+): string {
+  return `${encodeCanonicalSegment(tenantId)}_${encodeCanonicalSegment(projectId)}_${encodeCanonicalSegment(zkNodeId)}`;
+}
+
 // Connections may also be URI references. Only Firestore document IDs
-// can be used for reads within this tenant's immediate nodes collection.
+// can be used for reads within the canonical `nodes` collection.
 function isFirestoreNodeId(value: string): boolean {
   return value.length > 0
     && !value.includes('/')
@@ -89,13 +132,20 @@ function isFirestoreNodeId(value: string): boolean {
     && UTF8_ENCODER.encode(value).byteLength <= 1500;
 }
 
+function matchesTenant(
+  data: Record<string, unknown> | undefined,
+  tenantId: string,
+): boolean {
+  return typeof data?.tenantId === 'string' && data.tenantId === tenantId;
+}
+
 /**
  * Construye el adapter read-only contra Firestore Admin.
  * NUNCA implementa write — el server MCP es por contrato read-only.
  */
 export function createZkFirebaseReadAdapter(
   config: ZkFirebaseAdapterConfig,
-): ZkReadAdapter {
+): ZkFirebaseReadAdapter {
   const tenants = Array.from(new Set(config.accessibleTenants ?? []));
   const maxSubgraph = config.maxSubgraphNodes ?? DEFAULT_MAX_SUBGRAPH;
   const rawMaxList = config.maxListNodes;
@@ -111,18 +161,24 @@ export function createZkFirebaseReadAdapter(
     }
   }
 
-  function nodesCollection(tenantId: string): AdminCollectionLike {
-    // tenants/{tid}/zettelkasten_nodes
-    return config.firestore
-      .collection('tenants')
-      .doc(tenantId)
-      .collection('zettelkasten_nodes');
+  function nodesCollection(): AdminCollectionLike {
+    // Colección canónica raíz `nodes` (PR F5-6): contiene canonicalKind y
+    // degree/centralityScore materializados por runCentralityRefresh (PR F5-5).
+    return config.firestore.collection('nodes');
   }
 
-  function snapshotToNode(snap: AdminDocSnapshot): ZkNodeRef {
+  function snapshotToNode(snap: AdminDocSnapshot): ZkFirebaseNodeRef {
     const data = snap.data() ?? {};
+    const degree =
+      typeof data.degree === 'number' && Number.isFinite(data.degree)
+        ? data.degree
+        : undefined;
+    const centralityScore =
+      typeof data.centralityScore === 'number' && Number.isFinite(data.centralityScore)
+        ? data.centralityScore
+        : undefined;
     return {
-      id: snap.id,
+      id: typeof data.id === 'string' && data.id.length > 0 ? data.id : snap.id,
       type: String(data.type ?? 'UNKNOWN'),
       title: String(data.title ?? ''),
       description: String(data.description ?? ''),
@@ -148,7 +204,43 @@ export function createZkFirebaseReadAdapter(
         data.metadata && typeof data.metadata === 'object'
           ? (data.metadata as Record<string, unknown>)
           : undefined,
+      ...(degree !== undefined ? { degree } : {}),
+      ...(centralityScore !== undefined ? { centralityScore } : {}),
     };
+  }
+
+  async function resolveNodeSnapshot(
+    tenantId: string,
+    nodeId: string,
+    projectId?: string,
+  ): Promise<AdminDocSnapshot | null> {
+    const col = nodesCollection();
+    if (projectId !== undefined) {
+      const canonId = canonicalNodeDocId(tenantId, projectId, nodeId);
+      const canonSnap = await col.doc(canonId).get();
+      if (canonSnap.exists && matchesTenant(canonSnap.data(), tenantId)) {
+        return canonSnap;
+      }
+      if (canonId !== nodeId) {
+        const directSnap = await col.doc(nodeId).get();
+        if (directSnap.exists && matchesTenant(directSnap.data(), tenantId)) {
+          return directSnap;
+        }
+      }
+      return null;
+    }
+
+    const direct = await col.doc(nodeId).get();
+    if (direct.exists && matchesTenant(direct.data(), tenantId)) {
+      return direct;
+    }
+    const q = await col
+      .where('tenantId', '==', tenantId)
+      .where('id', '==', nodeId)
+      .limit(1)
+      .get();
+    const matched = q.docs.find((d) => matchesTenant(d.data(), tenantId));
+    return matched ?? null;
   }
 
   return {
@@ -159,15 +251,15 @@ export function createZkFirebaseReadAdapter(
     async getNode(tenantId, nodeId) {
       assertTenantAllowed(tenantId);
       if (!isFirestoreNodeId(nodeId)) throw new Error('zkFirebase: invalid node ID');
-      const ref = nodesCollection(tenantId).doc(nodeId);
-      const snap = await ref.get();
-      if (!snap.exists) return null;
+      const snap = await resolveNodeSnapshot(tenantId, nodeId);
+      if (!snap) return null;
       return snapshotToNode(snap);
     },
 
     async listNodes(tenantId, filter) {
       assertTenantAllowed(tenantId);
-      let q: AdminQueryLike | AdminCollectionLike = nodesCollection(tenantId);
+      // Enforcement multi-tenant obligatorio en la colección compartida `nodes`.
+      let q: AdminQueryLike = nodesCollection().where('tenantId', '==', tenantId);
       if (filter.projectId) q = q.where('projectId', '==', filter.projectId);
       if (filter.type) q = q.where('type', '==', filter.type);
       if (filter.severity) q = q.where('severity', '==', filter.severity);
@@ -177,14 +269,16 @@ export function createZkFirebaseReadAdapter(
         : maxList;
       q = q.limit(lim);
       const result = await q.get();
-      return result.docs.map(snapshotToNode);
+      return result.docs
+        .filter((d) => matchesTenant(d.data(), tenantId))
+        .map(snapshotToNode);
     },
 
     async expandSubgraph(tenantId, rootNodeId, depth, projectId) {
       assertTenantAllowed(tenantId);
       if (!isFirestoreNodeId(rootNodeId)) throw new Error('zkFirebase: invalid node ID');
       const cappedDepth = Math.max(0, Math.min(depth, 5));
-      const visited = new Map<string, ZkNodeRef>();
+      const visited = new Map<string, ZkFirebaseNodeRef>();
       const queue: Array<{ id: string; depthLeft: number }> = [
         { id: rootNodeId, depthLeft: cappedDepth },
       ];
@@ -196,9 +290,8 @@ export function createZkFirebaseReadAdapter(
       while (cursor < queue.length && cursor < maxSubgraph) {
         const { id, depthLeft } = queue[cursor++];
 
-        const ref = nodesCollection(tenantId).doc(id);
-        const snap = await ref.get();
-        if (!snap.exists) continue;
+        const snap = await resolveNodeSnapshot(tenantId, id, projectId);
+        if (!snap) continue;
         const node = snapshotToNode(snap);
         if (projectId !== undefined && node.projectId !== projectId) continue;
         visited.set(id, node);

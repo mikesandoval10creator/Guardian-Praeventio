@@ -21,8 +21,12 @@ const { handleMcpRequest } = await import(
 
 function listFixture(maxListNodes) {
   const limits = [];
+  const filters = [];
   const query = {
-    where() { return this; },
+    where(field, op, value) {
+      filters.push([field, op, value]);
+      return this;
+    },
     limit(value) {
       assert.ok(Number.isInteger(value) && value >= 1, 'Firestore requires a positive integer limit');
       limits.push(value);
@@ -31,16 +35,10 @@ function listFixture(maxListNodes) {
     async get() { return { docs: [] }; },
   };
   const firestore = { collection(path) {
-    assert.equal(path, 'tenants');
-    return { doc(tenant) {
-      assert.equal(tenant, 'test-tenant');
-      return { collection(path) {
-        assert.equal(path, 'zettelkasten_nodes');
-        return query;
-      } };
-    } };
+    assert.equal(path, 'nodes');
+    return query;
   } };
-  return { limits, adapter: createZkFirebaseReadAdapter({ firestore, accessibleTenants: ['test-tenant'], maxListNodes }) };
+  return { limits, filters, adapter: createZkFirebaseReadAdapter({ firestore, accessibleTenants: ['test-tenant'], maxListNodes }) };
 }
 
 test('MCP list requests send bounded integer limits to Firestore', async () => {
@@ -71,38 +69,50 @@ test('list caps are positive integers even when configuration is fractional or n
 });
 
 test('list normalization never allows an unauthorized tenant to reach Firestore', async () => {
-  const { limits, adapter } = listFixture();
+  const { limits, filters, adapter } = listFixture();
   await assert.rejects(adapter.listNodes('other-tenant', { limit: 1.5 }), /not in accessible list/);
   assert.deepEqual(limits, []);
+  assert.deepEqual(filters, []);
+});
+
+test('list queries always enforce tenantId equality on canonical nodes', async () => {
+  const { filters, adapter } = listFixture();
+  await adapter.listNodes('test-tenant', { projectId: 'p1' });
+  assert.deepEqual(filters, [['tenantId', '==', 'test-tenant'], ['projectId', '==', 'p1']]);
 });
 
 function fixture(nodes, maxSubgraphNodes) {
   const reads = [];
+  const withTenant = new Map([...nodes].map(([id, data]) => [id, { id, tenantId: 'test-tenant', ...data }]));
+  function makeQuery(filters = [], lim = Infinity) {
+    return {
+      where(field, _op, value) { return makeQuery([...filters, [field, value]], lim); },
+      limit(n) { return makeQuery(filters, n); },
+      async get() {
+        const docs = [...withTenant]
+          .filter(([, data]) => filters.every(([f, v]) => data[f] === v))
+          .slice(0, lim)
+          .map(([id, data]) => ({ id, exists: true, data: () => data }));
+        return { docs };
+      },
+    };
+  }
   const collection = {
-    limit() { return this; },
-    async get() {
-      return { docs: [...nodes].map(([id, data]) => ({ id, exists: true, data: () => data })) };
-    },
+    ...makeQuery(),
     doc(id) {
       assert.ok(typeof id === 'string' && id.length > 0, 'Firestore document path must be a nonempty string');
       return {
         async get() {
           reads.push(id);
-          return { id, exists: nodes.has(id), data: () => nodes.get(id) };
+          return { id, exists: withTenant.has(id), data: () => withTenant.get(id) };
         },
       };
     },
   };
   const firestore = {
     collection(name) {
-      assert.equal(name, 'tenants');
-      return { doc(tenant) {
-        assert.equal(tenant, 'test-tenant');
-        return { collection(name) {
-          assert.equal(name, 'zettelkasten_nodes');
-          return collection;
-        } };
-      } };
+      assert.equal(name, 'nodes');
+      return collection;
     },
   };
   return {

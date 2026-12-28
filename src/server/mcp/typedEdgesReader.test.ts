@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { createTypedEdgesReader } from './typedEdgesReader';
-import type { AdminFirestoreLike, AdminCollectionLike, AdminDocLike, AdminQueryLike } from './zkFirebaseReadAdapter';
+import { canonicalNodeDocId, type AdminFirestoreLike, type AdminCollectionLike, type AdminDocLike, type AdminQueryLike } from './zkFirebaseReadAdapter';
 const edge = (id = 'edge-01', extra: Record<string, unknown> = {}) => ({ id, tenantId: 't1', projectId: 'p1', fromNodeId: 'n1', toNodeId: 'n2', type: 'mitigates', inverseType: 'mitigated_by', weight: 0.8, createdBy: 'private-worker', metadata: { secret: 'not-for-host' }, ...extra });
 function fixture(rows = [edge()], nodeOverrides: Record<string, Record<string, unknown> | null> = {}) {
   const trace: unknown[][] = [];
-  const nodes: Record<string, Record<string, unknown> | null> = { n1: { projectId: 'p1', tenantId: 't1' }, n2: { projectId: 'p1', tenantId: 't1' }, ...nodeOverrides };
+  const nodes: Record<string, Record<string, unknown> | null> = {
+    [canonicalNodeDocId('t1', 'p1', 'n1')]: { id: 'n1', projectId: 'p1', tenantId: 't1' },
+    [canonicalNodeDocId('t1', 'p1', 'n2')]: { id: 'n2', projectId: 'p1', tenantId: 't1' },
+  };
+  for (const [key, val] of Object.entries(nodeOverrides)) {
+    nodes[canonicalNodeDocId('t1', 'p1', key)] = val;
+  }
   const query = (filters: Array<[string, unknown]> = [], limit = Infinity): AdminQueryLike => ({
     where(field, op, value) { trace.push(['where', field, op, value]); return query([...filters, [field, value]], limit); },
     limit(n) { trace.push(['limit', n]); return query(filters, n); },
@@ -13,11 +19,27 @@ function fixture(rows = [edge()], nodeOverrides: Record<string, Record<string, u
   const empty = () => { throw new Error('unexpected read'); };
   const collection = (name: string): AdminCollectionLike => ({
     ...query(),
-    doc(id): AdminDocLike { return { id, async get() { trace.push(['node-get', id]); return { id, exists: Boolean(nodes[id]), data: () => nodes[id] ?? undefined }; }, collection: empty }; },
+    doc(id): AdminDocLike {
+      return {
+        id,
+        async get() {
+          if (name === 'nodes') trace.push(['node-get', id]);
+          return { id, exists: Boolean(nodes[id]), data: () => nodes[id] ?? undefined };
+        },
+        collection: empty,
+      };
+    },
     where(field, op, value) { if (name !== 'zettelkasten_edges') throw new Error('wrong collection'); return query().where(field,op,value); },
   });
-  const firestore: AdminFirestoreLike = { collection(path) { trace.push(['collection',path]); if(path !== 'tenants') throw new Error('global access'); return { ...query(), doc(tenantId) { trace.push(['tenant',tenantId]); return { id: tenantId, get: empty, collection(name) { trace.push(['subcollection',name]); return collection(name); } }; } }; } };
-  return { trace, read: createTypedEdgesReader({ firestore, accessibleTenants: ['t1'], allowedProjects: [{ tenantId: 't1', projectId: 'p1' }] }) };
+  const firestore: AdminFirestoreLike = {
+    collection(path) {
+      trace.push(['collection', path]);
+      if (path === 'nodes') return collection('nodes');
+      if (path !== 'tenants') throw new Error('global access');
+      return { ...query(), doc(tenantId) { trace.push(['tenant',tenantId]); return { id: tenantId, get: empty, collection(name) { trace.push(['subcollection',name]); return collection(name); } }; } };
+    },
+  };
+  return { trace, nodes, read: createTypedEdgesReader({ firestore, accessibleTenants: ['t1'], allowedProjects: [{ tenantId: 't1', projectId: 'p1' }] }) };
 }
 describe('typed-edge reader: bounded tenant/project read-only projection', () => {
   it('queries project before limit and returns literal stored relation without PII', async () => {
@@ -65,5 +87,19 @@ describe('typed-edge reader: bounded tenant/project read-only projection', () =>
   });
   it.each([0,-1,51,1.5,NaN,Infinity])('rejects invalid limit %s without reads', async limit => {
     const {read,trace}=fixture(); await expect(read({tenantId:'t1',projectId:'p1',limit})).rejects.toThrow(); expect(trace).toEqual([]);
+  });
+  it('omits endpoint in canonical nodes lacking explicit tenantId', async () => {
+    const { read } = fixture([edge()], { n2: { projectId: 'p1' } });
+    const result = await read({ tenantId: 't1', projectId: 'p1' });
+    expect(result.edges).toEqual([]);
+    expect(result.omitted).toBe(1);
+  });
+  it('accepts direct-ID endpoint in canonical nodes when tenantId and projectId match', async () => {
+    const { read, nodes } = fixture([edge('direct-edge', { fromNodeId: 'd1', toNodeId: 'd2' })], { d1: null, d2: null });
+    nodes.d1 = { projectId: 'p1', tenantId: 't1' };
+    nodes.d2 = { projectId: 'p1', tenantId: 't1' };
+    const result = await read({ tenantId: 't1', projectId: 'p1' });
+    expect(result.edges.map((e) => e.id)).toEqual(['direct-edge']);
+    expect(result.omitted).toBe(0);
   });
 });
