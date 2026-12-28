@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { RiskNode, EnvironmentContext } from '../types';
 import type { EdgeType } from '../services/zettelkasten/edges';
-import { db, collection, onSnapshot, query, orderBy, where, handleFirestoreError, OperationType } from '../services/firebase';
+import { db, collection, onSnapshot, query, orderBy, where, limit, handleFirestoreError, OperationType } from '../services/firebase';
 import { useFirebase } from './FirebaseContext';
 import { useProject } from './ProjectContext';
 import { fetchEnvironmentContext } from '../services/orchestratorService';
@@ -27,9 +27,15 @@ export interface KnowledgeGraph {
   edges: { from: string; to: string }[];
 }
 
+// F5-1 — tope del suscriptor de nodos (espeja RISK_ENGINE_NODE_LIMIT en
+// useRiskEngine.ts:17). Antes el onSnapshot no tenia limit y bajaba el grafo
+// entero del proyecto al cliente en cada reconexion.
+export const UNIVERSAL_KNOWLEDGE_NODE_LIMIT = 2000;
+
 interface UniversalKnowledgeContextType {
   nodes: RiskNode[];
   loading: boolean;
+  truncated: boolean;
   projectClusters: Record<string, RiskNode[]>;
   environment: EnvironmentContext | null;
   communityGlossary: any[];
@@ -53,6 +59,7 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
   const nodesRef = useRef<RiskNode[]>([]);
   const [communityGlossary, setCommunityGlossary] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [truncated, setTruncated] = useState(false);
   const [environment, setEnvironment] = useState<EnvironmentContext | null>(null);
   const { isAuthReady, user, userIndustry } = useFirebase();
   const { selectedProject } = useProject();
@@ -113,6 +120,7 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
       nodesRef.current = [];
       setNodes([]);
       setCommunityGlossary([]);
+      setTruncated(false);
       setLoading(false);
       return undefined;
     }
@@ -125,6 +133,7 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
     if (!selectedProject) {
       nodesRef.current = [];
       setNodes([]);
+      setTruncated(false);
       setLoading(false);
       return undefined;
     }
@@ -140,9 +149,18 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
       collection(db, 'nodes'),
       where('projectId', '==', activeProjectId),
       orderBy('updatedAt', 'desc'),
+      limit(UNIVERSAL_KNOWLEDGE_NODE_LIMIT),
     );
 
     const unsubscribeNodes = onSnapshot(q, (snapshot) => {
+      const hitCap = snapshot.docs.length >= UNIVERSAL_KNOWLEDGE_NODE_LIMIT;
+      if (hitCap) {
+        logger.warn('UniversalKnowledgeProvider: nodes subscription hit the cap', {
+          limit: UNIVERSAL_KNOWLEDGE_NODE_LIMIT,
+          projectId: activeProjectId,
+        });
+      }
+      setTruncated(hitCap);
       // Sprint 24 (Bucket MM.2): lazy schema upgrade on read.
       //
       // Older nodes pre-date `metadata.geo`, the tags-as-array invariant,
@@ -339,8 +357,8 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
   // hooks que leen nodes para RAG. Sin esta memo, cada render del
   // Provider re-rendereaba toda la cadena de UI del grafo de conocimiento.
   const contextValue = useMemo(
-    () => ({ nodes, loading, projectClusters, environment, communityGlossary, graph, stats, createNode, createEdge }),
-    [nodes, loading, projectClusters, environment, communityGlossary, graph, stats, createNode, createEdge],
+    () => ({ nodes, loading, truncated, projectClusters, environment, communityGlossary, graph, stats, createNode, createEdge }),
+    [nodes, loading, truncated, projectClusters, environment, communityGlossary, graph, stats, createNode, createEdge],
   );
 
   return (

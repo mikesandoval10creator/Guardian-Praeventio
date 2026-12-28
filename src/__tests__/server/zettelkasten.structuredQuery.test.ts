@@ -211,4 +211,49 @@ describe('POST /api/zettelkasten/structured-query (real router)', () => {
     expect(res.body.truncated).toBe(true);
     expect(res.body.scanLimit).toBe(2000);
   });
+
+  it('F5-1 — orders the bounded node scan by updatedAt desc so the newest matching nodes survive the cap', async () => {
+    for (let i = 0; i < 2000; i += 1) {
+      H.db!._seed(`nodes/t1_p1_old_${String(i).padStart(4, '0')}`, {
+        id: `old_${i}`,
+        type: 'Riesgo',
+        title: `Viejo ${i}`,
+        projectId: 'p1',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      });
+    }
+    // Seeded AFTER the 2000 old nodes with a later doc id and newer updatedAt.
+    H.db!._seed('nodes/t1_p1_z_ctrl_new', {
+      id: 'z_ctrl_new',
+      type: 'Control',
+      title: 'Control reciente',
+      projectId: 'p1',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    H.db!._seed('nodes/t1_p1_z_risk_new', {
+      id: 'z_risk_new',
+      type: 'Riesgo',
+      title: 'Riesgo reciente',
+      projectId: 'p1',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+    H.db!._seed('tenants/t1/zettelkasten_edges/e_new', {
+      id: 'e_new',
+      fromNodeId: 'z_ctrl_new',
+      toNodeId: 'z_risk_new',
+      type: 'mitigates',
+      inverseType: 'mitigated_by',
+      tenantId: 't1',
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1', pattern: '(:Control)-[:mitigates]->(:Riesgo)' });
+    expect(res.status).toBe(200);
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.matches).toHaveLength(1);
+    expect(res.body.matches[0].from.id).toBe('z_ctrl_new');
+    expect(res.body.matches[0].to.id).toBe('z_risk_new');
+  });
 });

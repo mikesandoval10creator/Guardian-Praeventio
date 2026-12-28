@@ -304,4 +304,34 @@ describe('POST /api/zettelkasten/edges (real router)', () => {
     expect(res.status).toBe(200);
     expect(res.body.edges).toEqual([]);
   });
+
+  it('F5-1 — orders the bounded node scan by updatedAt desc so newest endpoints survive the cap', async () => {
+    for (let i = 0; i < 2000; i += 1) {
+      seedNode(`old_${String(i).padStart(4, '0')}`, {
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      });
+    }
+    const ctrlDoc = seedNode('z_ctrl_new', { updatedAt: '2026-12-01T00:00:00.000Z' });
+    const riskDoc = seedNode('z_risk_new', { updatedAt: '2026-12-01T00:00:00.000Z' });
+    H.db!._seed('tenants/t1/zettelkasten_edges/e_new', {
+      id: 'e_new',
+      fromNodeId: 'z_ctrl_new',
+      toNodeId: 'z_risk_new',
+      type: 'mitigates',
+      tenantId: 't1',
+      projectId: 'p1',
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1' });
+    expect(res.status).toBe(200);
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.edges).toContainEqual({
+      source: ctrlDoc,
+      target: riskDoc,
+      type: 'mitigates',
+    });
+  });
 });
