@@ -22,6 +22,7 @@ import request from 'supertest';
 
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
+  serverWriteNodes: vi.fn(),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -32,7 +33,11 @@ vi.mock('../../server/middleware/verifyAuth.js', () => ({
   verifyAuth: (req: Request, res: Response, next: NextFunction) => {
     const uid = req.header('x-test-uid');
     if (!uid) return void res.status(401).json({ error: 'unauthorized' });
-    (req as Request & { user: { uid: string } }).user = { uid };
+    const email = req.header('x-test-email');
+    (req as Request & { user: { uid: string; email?: string } }).user = {
+      uid,
+      ...(email ? { email } : {}),
+    };
     next();
   },
 }));
@@ -42,8 +47,12 @@ vi.mock('../../utils/logger.js', () => ({
 vi.mock('../../services/observability/index.js', () => ({
   getErrorTracker: () => ({ captureException: vi.fn() }),
 }));
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...args: unknown[]) => H.serverWriteNodes(...args),
+}));
 
 import auditChainRouter from '../../server/routes/auditChain.js';
+import { logger } from '../../utils/logger.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 import {
   GENESIS_HASH,
@@ -82,6 +91,8 @@ function genesisEvent(): AuditEvent {
 
 beforeEach(() => {
   H.db = createFakeFirestore();
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-chain-1'] });
+  vi.mocked(logger.warn).mockClear();
   // Caller u1 is a member of project p1; project p2 exists but excludes u1.
   H.db._seed('projects/p1', { members: ['u1'], createdBy: 'owner' });
   H.db._seed('projects/p2', { members: ['someone-else'], createdBy: 'owner' });
@@ -229,6 +240,96 @@ describe('POST /:projectId/audit-chain/verify', () => {
       .send({ chain: [] });
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('forbidden');
+  });
+
+  it('emits audit-chain-verified node with severity=info for a valid chain and human actor', async () => {
+    const res = await request(buildApp())
+      .post(url)
+      .set({ ...uid, 'x-test-email': 'auditor@example.com' })
+      .send({ chain: [genesisEvent()] });
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes, ctx, actor] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+        connections: string[];
+        references: string[];
+      }>,
+      { projectId: string },
+      { createdBy: string; createdByEmail: string | null },
+    ];
+    expect(ctx).toEqual({ projectId: 'p1' });
+    expect(actor).toEqual({ createdBy: 'u1', createdByEmail: 'auditor@example.com' });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      type: 'audit-chain-verified',
+      severity: 'info',
+      title: 'Cadena de auditoria: integra (1 eventos)',
+      connections: [],
+      references: [],
+      metadata: {
+        valid: true,
+        verifiedCount: 1,
+        failedAt: null,
+        errorCode: null,
+        chainLength: 1,
+        projectId: 'p1',
+      },
+    });
+  });
+
+  it('emits audit-chain-verified node with severity=critical when chain is tampered', async () => {
+    const tampered = { ...genesisEvent(), payload: { foo: 'TAMPERED' } };
+    const res = await request(buildApp())
+      .post(url)
+      .set(uid)
+      .send({ chain: [tampered] });
+
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodes] = H.serverWriteNodes.mock.calls[0] as unknown as [
+      Array<{
+        type: string;
+        severity: string;
+        title: string;
+        metadata: Record<string, unknown>;
+      }>,
+    ];
+    expect(nodes[0]).toMatchObject({
+      type: 'audit-chain-verified',
+      severity: 'critical',
+      title: 'Cadena de auditoria: INVALIDA (0 eventos)',
+      metadata: {
+        valid: false,
+        verifiedCount: 0,
+        failedAt: 0,
+        errorCode: 'HASH_MISMATCH',
+        chainLength: 1,
+        projectId: 'p1',
+      },
+    });
+  });
+
+  it('still returns 200 with result when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk unavailable'));
+    const res = await request(buildApp())
+      .post(url)
+      .set(uid)
+      .send({ chain: [genesisEvent()] });
+
+    expect(res.status).toBe(200);
+    expect(res.body.result).toEqual({ valid: true, verifiedCount: 1 });
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      'auditChain.verify.zk_node_write_failed',
+      expect.objectContaining({
+        projectId: 'p1',
+        chainLength: 1,
+      }),
+    );
   });
 });
 

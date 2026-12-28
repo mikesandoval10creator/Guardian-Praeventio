@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Static catalog for the WORKFLOW & COMPLIANCE family (89 nodes).
+// Static catalog for the WORKFLOW & COMPLIANCE family (90 nodes).
 //
 // NOTA REGULATORIA: los códigos de `source` 'DS-54' y 'DS-40' son claves
 // taxonómicas estables (legacy). La materia que regulaban — Comités
@@ -104,4 +104,5 @@ export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('bbs-observation', 'Observacion BBS (behavior-based safety): comportamiento seguro o de riesgo por area.', 'internal', 'src/server/routes/bbs.ts'),
   ROW('ai-quality-audit', 'Registro de calidad IA: respuesta entregada, fuente, decision humana y rating.', 'internal', 'src/server/routes/aiQuality.ts'),
   ROW('annual-sgi-review', 'Revision anual del SGI: objetivos del ano, tasa de logro y conclusion firmada.', 'internal', 'src/server/routes/annualReview.ts'),
+  ROW('audit-chain-verified', 'Verificacion de la cadena de hash de auditoria: integridad y conteo de eventos.', 'internal', 'src/server/routes/auditChain.ts'),
 ];
