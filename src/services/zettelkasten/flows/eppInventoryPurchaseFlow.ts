@@ -31,17 +31,17 @@
 //   - El orquestador `onEppInspectionCompleted(...)` toma una inspeccion
 //     completa, produce la lista de payloads + edges, y los persiste via
 //     writeNodes + createEdge inyectados como deps. Tests inyectan fakes.
-//   - El `type` discriminator de RiskNodePayload usa 'safety-learning' (es
-//     el unico no-Bernoulli admitido por VALID_TYPES del route
-//     /api/zettelkasten/nodes). El sub-tipo de la cadena vive en
-//     `metadata.sourceType` (ej: 'epp-inspection-event'). Mismo patron que
-//     usa `objectLifecycleOrchestrator` y el flujo Bloque 4.1 horometro.
+//   - PR 7-B: cada fabrica emite su id canonico real en `type` (EppFlowNodeType,
+//     ya admitido en ACCEPTED_NODE_TYPE_IDS y mapeado en BERNOULLI_TYPE_TO_NODE_TYPE
+//     desde F7-1+), evitando el colapso de las 7 etapas bajo 'safety-learning'.
+//     `metadata.sourceType` se conserva para compatibilidad con queries de
+//     `src/server/routes/eppFlow.ts` sobre documentos historicos y nuevos.
 //   - El sourceType.size es 7 — el mismo orden que la cadena.
 //
 // ADR 0019: Google ecosystem. No introducimos backend externo; Firestore via
 // writeNodes (que usa Auth + admin SDK del lado servidor).
 
-import type { RiskNodePayload } from '../types.js';
+import type { EppFlowNodeType, RiskNodePayload } from '../types.js';
 import type {
   WriteContext,
   WriteResult,
@@ -58,17 +58,10 @@ import type {
 // ────────────────────────────────────────────────────────────────────────
 
 /**
- * Sub-tipos de la cadena. Viven en `metadata.sourceType` porque el campo
- * `type: RiskNodeType` esta acotado a BernoulliNodeType | 'safety-learning'.
+ * Sub-tipos canonicos de la cadena (alias de `EppFlowNodeType`).
+ * Se emiten en `payload.type` y se preservan en `metadata.sourceType`.
  */
-export type EppFlowSourceType =
-  | 'epp-inspection-event'
-  | 'epp-item-failed'
-  | 'inventory-adjusted'
-  | 'inventory-below-threshold'
-  | 'purchase-order-suggested'
-  | 'purchase-order-signed'
-  | 'purchase-order-pdf-generated';
+export type EppFlowSourceType = EppFlowNodeType;
 
 /** Estado puntual de un EPP en una inspeccion. */
 export type EppItemStatus = 'ok' | 'warning' | 'failed';
@@ -176,8 +169,6 @@ export interface FlowRunResult {
 // de las factory functions (que NO deben tocar globalThis.crypto.subtle).
 // ────────────────────────────────────────────────────────────────────────
 
-const SAFETY_LEARNING_TYPE: RiskNodePayload['type'] = 'safety-learning';
-
 function localRef(sourceType: EppFlowSourceType, key: string): string {
   // Solo se usa en `connections[]` para enlazar dentro del batch. El edge
   // real se crea con los nodeIds que devuelve writeNodes (mas abajo).
@@ -209,7 +200,7 @@ export function createEppInspectionNode(
       `Inspeccion EPP completada para trabajador ${inspection.workerUid}. ` +
       `${total} items revisados — ${failedCount} failed, ${warningCount} warning. ` +
       `Si hay items failed, se gatilla ajuste de inventario + posible OC.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'epp-inspection-event',
     severity,
     metadata: {
       sourceType: 'epp-inspection-event',
@@ -246,7 +237,7 @@ export function createEppItemFailedNode(
       `failed en inspeccion ${inspection.inspectionId}. Razon: ${reason}. ` +
       (failedItem.notes ? `Notas: ${failedItem.notes}. ` : '') +
       `Trabajador ${inspection.workerUid} debe ser reasignado con repuesto.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'epp-item-failed',
     severity,
     metadata: {
       sourceType: 'epp-item-failed',
@@ -281,7 +272,7 @@ export function createInventoryAdjustedNode(
       `Stock previo ${snapshot.previousStock} -> nuevo ${snapshot.newStock}. ` +
       `Inspeccion origen: ${inspection.inspectionId}. ` +
       `Umbral reorden: ${snapshot.reorderThreshold}.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'inventory-adjusted',
     severity: snapshot.newStock <= 0 ? 'high' : 'low',
     metadata: {
       sourceType: 'inventory-adjusted',
@@ -315,7 +306,7 @@ export function createInventoryBelowThresholdNode(
       `del umbral de reorden (${snapshot.reorderThreshold}). ` +
       `Deficit: ${deficit}. Se sugiere generar orden de compra. ` +
       `Inspeccion origen: ${inspection.inspectionId}.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'inventory-below-threshold',
     severity: snapshot.newStock <= 0 ? 'critical' : 'high',
     metadata: {
       sourceType: 'inventory-below-threshold',
@@ -350,7 +341,7 @@ export function createPurchaseOrderSuggestedNode(
       `entrega estimada semana ${draft.deliveryWeekHint}. ` +
       `Pendiente de firma del admin (WebAuthn 'epp_order_signing'). ` +
       `Inspeccion origen: ${inspection.inspectionId}.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'purchase-order-suggested',
     severity: hasEmergency ? 'critical' : 'medium',
     metadata: {
       sourceType: 'purchase-order-suggested',
@@ -398,7 +389,7 @@ export function createPurchaseOrderSignedNode(
       `ChallengeId consumido: ${signature.challengeId}. ` +
       `La empresa puede ahora descargar el PDF y enviarlo manualmente ` +
       `al proveedor — Praeventio NO empuja al proveedor automaticamente.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'purchase-order-signed',
     severity: 'info',
     metadata: {
       sourceType: 'purchase-order-signed',
@@ -438,7 +429,7 @@ export function createPurchaseOrderPdfNode(
       `Tamano: ${meta.pdfBytesLength} bytes. SHA-256: ${meta.pdfSha256Hex.slice(0, 16)}... ` +
       `Este documento NO fue enviado automaticamente al proveedor — ` +
       `la empresa debe descargar, revisar y enviar manualmente.`,
-    type: SAFETY_LEARNING_TYPE,
+    type: 'purchase-order-pdf-generated',
     severity: 'info',
     metadata: {
       sourceType: 'purchase-order-pdf-generated',
@@ -883,5 +874,4 @@ export async function renderPurchaseOrderPdf(
 
 export const __testOnly = {
   localRef,
-  SAFETY_LEARNING_TYPE,
 };

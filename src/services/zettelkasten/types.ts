@@ -47,9 +47,25 @@ export type IncidentLessonTrainingNodeType =
   | 'microtraining-completed'
   | 'incident-investigation-closed';
 
+/**
+ * PR 7-B — 7 canonical stages of `eppInventoryPurchaseFlow.ts`.
+ * All 7 IDs already live in `ACCEPTED_NODE_TYPE_IDS` (catalog) and in
+ * `BERNOULLI_TYPE_TO_NODE_TYPE` (added by PR F7-1+), so the flow can emit
+ * its real canonical `type` instead of masquerading as `'safety-learning'`.
+ */
+export type EppFlowNodeType =
+  | 'epp-inspection-event'
+  | 'epp-item-failed'
+  | 'inventory-adjusted'
+  | 'inventory-below-threshold'
+  | 'purchase-order-suggested'
+  | 'purchase-order-signed'
+  | 'purchase-order-pdf-generated';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | 'safety-learning'
+  | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
   // (privacy: imagen NUNCA sale del device, solo classification result).
   // Ver `src/services/ai/eppDetectorOnDevice.ts`.

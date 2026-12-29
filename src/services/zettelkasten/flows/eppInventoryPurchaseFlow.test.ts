@@ -15,13 +15,13 @@ import {
   createPurchaseOrderPdfNode,
   persistSignedNode,
   persistPdfNode,
-  __testOnly,
   type EppInspectionInput,
   type InspectedEppItem,
   type InventorySnapshot,
   type EppFlowDeps,
   type FlowRunResult,
 } from './eppInventoryPurchaseFlow';
+import { materializeNode, dematerializeNode } from '../canonical/materializer';
 import type { RiskNodePayload } from '../types';
 import type { ZkEdge, EdgeStore, EdgeType } from '../edges';
 import type { WriteResult } from '../persistence/writeNode';
@@ -172,7 +172,7 @@ const baseDraft = (): PurchaseOrderDraft => ({
 describe('node factory functions', () => {
   it('createEppInspectionNode reflects failed/warning counts in severity', () => {
     const n = createEppInspectionNode(baseInspection());
-    expect(n.type).toBe(__testOnly.SAFETY_LEARNING_TYPE);
+    expect(n.type).toBe('epp-inspection-event');
     expect(n.metadata.sourceType).toBe('epp-inspection-event');
     expect(n.metadata.failedCount).toBe(2);
     expect(n.metadata.itemCount).toBe(3);
@@ -196,6 +196,7 @@ describe('node factory functions', () => {
     const insp = baseInspection();
     const failedItem = insp.items[0]; // helmet damaged
     const n = createEppItemFailedNode(insp, failedItem);
+    expect(n.type).toBe('epp-item-failed');
     expect(n.metadata.sourceType).toBe('epp-item-failed');
     expect(n.metadata.reason).toBe('damaged');
     expect(n.metadata.itemId).toBe('epp-001');
@@ -218,6 +219,7 @@ describe('node factory functions', () => {
       snap,
       '2026-05-20T10:00:00.000Z',
     );
+    expect(n.type).toBe('inventory-adjusted');
     expect(n.metadata.sourceType).toBe('inventory-adjusted');
     expect(n.metadata.previousStock).toBe(1);
     expect(n.metadata.newStock).toBe(0);
@@ -234,6 +236,7 @@ describe('node factory functions', () => {
       reorderThreshold: 5,
     };
     const n = createInventoryBelowThresholdNode(insp, snap, '2026-05-20T10:00:00.000Z');
+    expect(n.type).toBe('inventory-below-threshold');
     expect(n.metadata.sourceType).toBe('inventory-below-threshold');
     expect(n.metadata.deficit).toBe(5);
     expect(n.severity).toBe('critical');
@@ -256,6 +259,7 @@ describe('node factory functions', () => {
       notes: [],
     };
     const n = createPurchaseOrderSuggestedNode(insp, 'oc-1', draft, '2026-05-20T10:00:00.000Z');
+    expect(n.type).toBe('purchase-order-suggested');
     expect(n.metadata.sourceType).toBe('purchase-order-suggested');
     expect(n.metadata.lineCount).toBe(1);
     expect(n.metadata.hasEmergency).toBe(true);
@@ -274,6 +278,7 @@ describe('node factory functions', () => {
       },
       100000,
     );
+    expect(n.type).toBe('purchase-order-signed');
     expect(n.metadata.sourceType).toBe('purchase-order-signed');
     expect(n.metadata.signerUid).toBe('admin-1');
     expect(n.metadata.challengeId).toBe('chal-abc');
@@ -288,6 +293,7 @@ describe('node factory functions', () => {
       pdfSha256Hex: 'abcd1234efef5678abcd1234efef5678abcd1234efef5678abcd1234efef5678',
       generatedAt: '2026-05-20T12:00:00.000Z',
     });
+    expect(n.type).toBe('purchase-order-pdf-generated');
     expect(n.metadata.sourceType).toBe('purchase-order-pdf-generated');
     expect(n.metadata.pushedToSupplier).toBe(false);
   });
@@ -529,5 +535,51 @@ describe('FlowRunResult typing sanity', () => {
       (n) => n.metadata.sourceType === 'purchase-order-suggested',
     );
     expect(ocNode?.metadata.orderId).toBe('oc-custom');
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// PR 7-B — canonicalKind + materializer/dematerializer round-trip
+// ──────────────────────────────────────────────────────────────────────
+
+describe('PR 7-B — canonicalKind + materializer/dematerializer round-trip', () => {
+  it('emite el tipo canónico real en las 7 etapas, sin flowStage y con round-trip intacto', () => {
+    const insp = baseInspection();
+    const snap: InventorySnapshot = {
+      kind: 'gloves',
+      previousStock: 1,
+      newStock: 0,
+      reorderThreshold: 5,
+    };
+    const cases: ReadonlyArray<readonly [RiskNodePayload, string, string]> = [
+      [createEppInspectionNode(insp), 'epp-inspection-event', 'Inspección'],
+      [createEppItemFailedNode(insp, insp.items[0]), 'epp-item-failed', 'Hallazgo'],
+      [createInventoryAdjustedNode(insp, insp.items[0], snap, '2026-05-20T10:00:00.000Z'), 'inventory-adjusted', 'EPP'],
+      [createInventoryBelowThresholdNode(insp, snap, '2026-05-20T10:00:00.000Z'), 'inventory-below-threshold', 'Hallazgo'],
+      [createPurchaseOrderSuggestedNode(insp, 'oc-1', baseDraft(), '2026-05-20T10:00:00.000Z'), 'purchase-order-suggested', 'Tarea'],
+      [createPurchaseOrderSignedNode({ orderId: 'oc-1', signerUid: 'admin-1', signedAt: '2026-05-20T11:00:00.000Z', challengeId: 'chal-1' }, 100000), 'purchase-order-signed', 'Documento'],
+      [createPurchaseOrderPdfNode({ orderId: 'oc-1', pdfBytesLength: 1024, pdfSha256Hex: 'a'.repeat(64), generatedAt: '2026-05-20T12:00:00.000Z' }), 'purchase-order-pdf-generated', 'Documento'],
+    ];
+
+    expect(cases).toHaveLength(7);
+    for (const [payload, expectedStageId, expectedNodeType] of cases) {
+      expect(payload.type).toBe(expectedStageId);
+      expect(payload.type).not.toBe('safety-learning');
+      expect(payload.metadata.sourceType).toBe(expectedStageId);
+
+      const canonical = materializeNode({
+        zkNodeId: `zk-7b-${expectedStageId}`,
+        payload,
+        projectId: 'proj-1',
+        tenantId: 'tenant-A',
+        now: new Date('2026-05-20T12:00:00.000Z'),
+      });
+      expect(canonical.type).toBe(expectedNodeType);
+      expect(canonical.metadata.canonicalKind).toBe(expectedStageId);
+      expect(canonical.metadata.sourceType).toBe(expectedStageId);
+      expect(Object.hasOwn(canonical.metadata, 'flowStage')).toBe(false);
+
+      expect(dematerializeNode(canonical).type).toBe(expectedStageId);
+    }
   });
 });
