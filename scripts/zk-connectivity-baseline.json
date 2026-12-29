@@ -1,18 +1,26 @@
 {
-  "_doc": "Baseline del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cobertura (nodeIdsCited, nodesEmittedByHint, producerFilesWithId, edgeTypesWithEmitter, zkModuleConsumers, canonicalKindCoverage) solo puede SUBIR. Hueco (nodesNotEmitted, edgeTypesUnemitted, orphanZkServices) solo puede BAJAR. Regenerar con: npx tsx scripts/zk-connectivity-ratchet.ts --write",
-  "measuredAt": "6a0cd53c",
+  "_doc": "Baseline del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cobertura (nodeIdsCited, nodesEmittedByHint, producerFilesWithId, nodesConsumedByHint, transversalConsumers, edgeTypesWithEmitter, zkModuleConsumers, canonicalKindCoverage) solo puede SUBIR. Hueco (nodesNotEmitted, consumerHintsMissingFiles, edgeTypesUnemitted, orphanZkServices) solo puede BAJAR. Regenerar con: npx tsx scripts/zk-connectivity-ratchet.ts --write",
+  "measuredAt": "9b43ce30",
   "catalogTotal": 540,
-  "nodeIdsCited": 83,
+  "nodeIdsCited": 85,
   "nodesEmittedByHint": 34,
   "nodesNotEmitted": 506,
   "producerFilesWithId": 17,
   "producerHintsTotal": 53,
+  "nodesConsumedByHint": 0,
+  "transversalConsumers": 2,
+  "consumerHintsMissingFiles": 0,
   "edgeTypesTotal": 18,
   "edgeTypesWithEmitter": 18,
   "edgeTypesUnemitted": 0,
   "orphanZkServices": 0,
   "zkModuleConsumers": 59,
   "canonicalKindCoverage": 6,
+  "transversalConsumerPaths": [
+    "src/hooks/useCoachRag.ts",
+    "src/pages/SafetyCoach.tsx"
+  ],
+  "consumerHintsMissingList": [],
   "orphanZkServicePaths": [],
   "edgeTypesUnemittedList": []
 }

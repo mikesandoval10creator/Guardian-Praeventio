@@ -1,9 +1,9 @@
 #!/usr/bin/env tsx
 // scripts/zk-connectivity-ratchet.ts
 //
-// Ratchet de conectividad del Zettelkasten (PR 0D).
+// Ratchet de conectividad del Zettelkasten (PR 0D + PR 7-D).
 //
-// Mide 10 metricas del grafo ZK y las congela en
+// Mide las metricas de emision y recepcion del grafo ZK y las congela en
 // `scripts/zk-connectivity-baseline.json`, que SOLO PUEDE BAJAR en hueco
 // (o SUBIR en cobertura). Mismo patron que connectivity-ratchet-baseline.json
 // y any-ratchet.
@@ -55,8 +55,17 @@ const files = walk(SRC).map((abs) => ({
   src: readFileSync(abs, 'utf8'),
 }));
 
-const ids = (ALL_FAMILY_NODES as readonly { id: string; producerHint: string }[]).map((n) => n.id);
+const familyNodes = ALL_FAMILY_NODES as ReadonlyArray<{
+  id: string;
+  producerHint: string;
+  consumerHints: readonly string[];
+}>;
+const ids = familyNodes.map((n) => n.id);
 const catalogTotal = ids.length;
+
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+}
 
 // ── 1. nodeIdsCited: ids del catalogo citados FUERA de families/ ─────────
 const outside = files.filter((f) => !f.rel.includes('/families/'));
@@ -159,6 +168,48 @@ const zkModuleConsumers = files.filter(
 // ── 10. canonicalKindCoverage: archivos que usan canonicalKind ───────────
 const canonicalKindFiles = files.filter((f) => /canonicalKind/.test(f.src)).length;
 
+// ── 11. eje receptor (PR 7-D + 7-H): literales + transversales + exists ──
+// Separamos consumo por ID literal en consumerHints (hoy 0/540) de los
+// receptores transversales (coach-rag/zk-context, canonicalKind, graphLayer)
+// para no castigar a los consumidores dinamicos que no hardcodean 40+ strings.
+const uniqueConsumerHints = [...new Set(familyNodes.flatMap((n) => n.consumerHints))];
+const missingConsumerHints = uniqueConsumerHints
+  .filter((h) => !existsSync(resolve(REPO_ROOT, h)))
+  .sort();
+const consumerHintsMissingFiles = missingConsumerHints.length;
+
+const strippedHintCache = new Map<string, string>();
+function hintCodeWithoutComments(h: string): string {
+  if (!strippedHintCache.has(h)) {
+    strippedHintCache.set(h, stripComments(hintSrc(h)));
+  }
+  return strippedHintCache.get(h)!;
+}
+
+const nodesConsumedByHintList: string[] = [];
+for (const n of familyNodes) {
+  const consumed = n.consumerHints.some((h) => {
+    const code = hintCodeWithoutComments(h);
+    return code.includes(`'${n.id}'`) || code.includes(`"${n.id}"`);
+  });
+  if (consumed) nodesConsumedByHintList.push(n.id);
+}
+const nodesConsumedByHint = nodesConsumedByHintList.length;
+
+const TRANSVERSAL_CONSUMER_RE =
+  /coach-rag\/zk-context|fetchCoachZkContext|\.\s*canonicalKind\b|\[\s*['"]canonicalKind['"]\s*\]|\.\s*graphLayer\b|['"]graphLayer['"]/;
+const transversalConsumerPaths = files
+  .filter((f) => {
+    if (f.rel.startsWith('src/services/zettelkasten/')) return false;
+    if (f.rel.startsWith('src/services/migration/')) return false;
+    if (f.rel.startsWith('src/services/engineeringControls/')) return false;
+    if (f.rel === 'src/server/routes/coachRag.ts') return false;
+    return TRANSVERSAL_CONSUMER_RE.test(stripComments(f.src));
+  })
+  .map((f) => f.rel)
+  .sort();
+const transversalConsumers = transversalConsumerPaths.length;
+
 const measured = {
   catalogTotal,
   nodeIdsCited,
@@ -166,6 +217,9 @@ const measured = {
   nodesNotEmitted,
   producerFilesWithId,
   producerHintsTotal: hints.length,
+  nodesConsumedByHint,
+  transversalConsumers,
+  consumerHintsMissingFiles,
   edgeTypesTotal: (EDGE_TYPES as readonly string[]).length,
   edgeTypesWithEmitter: edgesWithEmitter.length,
   edgeTypesUnemitted: edgesUnemitted.length,
@@ -201,11 +255,15 @@ if (write) {
     _doc:
       'Baseline del ratchet ZK (scripts/zk-connectivity-ratchet.ts). ' +
       'Cobertura (nodeIdsCited, nodesEmittedByHint, producerFilesWithId, ' +
-      'edgeTypesWithEmitter, zkModuleConsumers, canonicalKindCoverage) solo puede SUBIR. ' +
-      'Hueco (nodesNotEmitted, edgeTypesUnemitted, orphanZkServices) solo puede BAJAR. ' +
+      'nodesConsumedByHint, transversalConsumers, edgeTypesWithEmitter, ' +
+      'zkModuleConsumers, canonicalKindCoverage) solo puede SUBIR. ' +
+      'Hueco (nodesNotEmitted, consumerHintsMissingFiles, edgeTypesUnemitted, ' +
+      'orphanZkServices) solo puede BAJAR. ' +
       'Regenerar con: npx tsx scripts/zk-connectivity-ratchet.ts --write',
     measuredAt: process.env.GIT_SHA ?? 'main',
     ...measured,
+    transversalConsumerPaths,
+    consumerHintsMissingList: missingConsumerHints,
     orphanZkServicePaths: orphans.sort(),
     edgeTypesUnemittedList: edgesUnemitted.sort(),
   };
@@ -224,11 +282,18 @@ const mustGrow = [
   'nodeIdsCited',
   'nodesEmittedByHint',
   'producerFilesWithId',
+  'nodesConsumedByHint',
+  'transversalConsumers',
   'edgeTypesWithEmitter',
   'zkModuleConsumers',
   'canonicalKindCoverage',
 ] as const;
-const mustShrink = ['nodesNotEmitted', 'edgeTypesUnemitted', 'orphanZkServices'] as const;
+const mustShrink = [
+  'nodesNotEmitted',
+  'consumerHintsMissingFiles',
+  'edgeTypesUnemitted',
+  'orphanZkServices',
+] as const;
 
 const violations: string[] = [];
 for (const k of mustGrow) {
@@ -255,7 +320,11 @@ if (violations.length) {
 
 console.log(
   `[zk-ratchet] PASS — ${measured.nodeIdsCited}/${measured.catalogTotal} ids citados, ` +
-    `${measured.nodesEmittedByHint} nodos emitidos, ${measured.edgeTypesWithEmitter}/${measured.edgeTypesTotal} ` +
-    `tipos de arista con emisor, ${measured.orphanZkServices} servicio(s) huerfano(s), ` +
+    `${measured.nodesEmittedByHint} nodos emitidos, ` +
+    `${measured.nodesConsumedByHint}/${measured.catalogTotal} recibidos por hint, ` +
+    `${measured.transversalConsumers} consumidor(es) transversal(es), ` +
+    `${measured.consumerHintsMissingFiles} consumerHint(s) faltante(s), ` +
+    `${measured.edgeTypesWithEmitter}/${measured.edgeTypesTotal} tipos de arista con emisor, ` +
+    `${measured.orphanZkServices} servicio(s) huerfano(s), ` +
     `canonicalKind en ${measured.canonicalKindCoverage} archivo(s).`,
 );
