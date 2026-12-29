@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useMemo, useState, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import {
@@ -42,13 +42,79 @@ import { useUniversalKnowledge } from '../contexts/UniversalKnowledgeContext';
 import { useProject } from '../contexts/ProjectContext';
 import { useSubscription } from '../contexts/SubscriptionContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
 import { generateExecutiveSummary } from '../services/geminiService';
 import { computeExecutiveScorecards } from '../services/analytics/executiveScorecard';
 import { cacheAIResponse, getCachedAIResponse } from '../utils/pwa-offline';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
 import { logger } from '../utils/logger';
+
+export const WORKFLOW_COMPLIANCE_SIGNALS = [
+  { id: 'compliance-category-status', label: 'Semáforo Cumplimiento' },
+  { id: 'operational-change-declared', label: 'Cambios Operacionales (MOC)' },
+  { id: 'ergonomics-assessment', label: 'Evaluaciones Ergonómicas' },
+  { id: 'weekly-digest-snapshot', label: 'Resúmenes Semanales' },
+  { id: 'circadian-alertness-assessment', label: 'Alerta Circadiana' },
+  { id: 'bowtie-analysis', label: 'Análisis Bowtie' },
+  { id: 'bbs-observation', label: 'Observaciones BBS' },
+  { id: 'ai-quality-audit', label: 'Auditoría Calidad IA' },
+  { id: 'annual-sgi-review', label: 'Revisión Anual SGI' },
+  { id: 'audit-chain-verified', label: 'Cadena Hash Verificada' },
+] as const;
+
+export interface WorkflowComplianceSignalSummaryItem {
+  id: string;
+  label: string;
+  count: number;
+  latestAt: string | null;
+}
+
+export interface WorkflowComplianceSignalSummary {
+  items: WorkflowComplianceSignalSummaryItem[];
+  totalCount: number;
+  activeCategories: number;
+}
+
+const WORKFLOW_COMPLIANCE_IDS = new Set<string>(
+  WORKFLOW_COMPLIANCE_SIGNALS.map((signal) => signal.id),
+);
+
+export function summarizeWorkflowComplianceSignals(
+  nodes: readonly RiskNode[],
+): WorkflowComplianceSignalSummary {
+  const counts = new Map<string, number>();
+  const latest = new Map<string, string>();
+
+  for (const node of nodes) {
+    const rawKind = node.metadata?.canonicalKind ?? node.metadata?.sourceType;
+    if (typeof rawKind !== 'string' || !WORKFLOW_COMPLIANCE_IDS.has(rawKind)) {
+      continue;
+    }
+    counts.set(rawKind, (counts.get(rawKind) ?? 0) + 1);
+    const ts = typeof node.updatedAt === 'string' && node.updatedAt
+      ? node.updatedAt
+      : typeof node.createdAt === 'string' && node.createdAt
+        ? node.createdAt
+        : null;
+    if (ts) {
+      const prev = latest.get(rawKind);
+      if (!prev || ts > prev) {
+        latest.set(rawKind, ts);
+      }
+    }
+  }
+
+  const items = WORKFLOW_COMPLIANCE_SIGNALS.map((signal) => ({
+    id: signal.id,
+    label: signal.label,
+    count: counts.get(signal.id) ?? 0,
+    latestAt: latest.get(signal.id) ?? null,
+  }));
+
+  const totalCount = items.reduce((sum, item) => sum + item.count, 0);
+  const activeCategories = items.filter((item) => item.count > 0).length;
+
+  return { items, totalCount, activeCategories };
+}
 
 // Compliance calculation reused from Dashboard.tsx
 function calculateCompliance(project: any, allNodes: any[]): number {
@@ -107,11 +173,9 @@ function UpgradeBlock() {
   );
 }
 
-const CHART_COLORS = ['#EF4444', '#F97316', '#EAB308', '#22C55E', '#3B82F6', '#8B5CF6', '#F43F5E', '#06B6D4'];
-
 export function ExecutiveDashboard() {
   const { t } = useTranslation();
-  const { nodes, loading } = useUniversalKnowledge();
+  const { nodes } = useUniversalKnowledge();
   const { projects } = useProject();
   // Tightened: `canAccessExecutiveDashboard` previously aliased `isPremium`
   // (any paid tier, including Comité Paritario). It is now backed by the
@@ -122,92 +186,136 @@ export function ExecutiveDashboard() {
   const navigate = useNavigate();
   const reportRef = useRef<HTMLDivElement>(null);
 
-  const [executiveSummary, setExecutiveSummary] = useState<any>(null);
+  const [executiveSummary, setExecutiveSummary] = useState<unknown>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  if (!canAccessExecutiveDashboard) {
-    return <UpgradeBlock />;
-  }
+  // ---- Memoized KPI & chart derivations (always before early return) ----
+  const allIncidents = useMemo(
+    () => nodes.filter((n) => n.type === NodeType.INCIDENT),
+    [nodes],
+  );
+  const allRisks = useMemo(
+    () => nodes.filter((n) => n.type === NodeType.RISK),
+    [nodes],
+  );
 
-  // ---- KPI calculations ----
-  const allIncidents = nodes.filter(n => n.type === NodeType.INCIDENT);
-  const allRisks = nodes.filter(n => n.type === NodeType.RISK);
+  const { recentIncidents, incidentTrendDirection, incidentTrend } = useMemo(() => {
+    const nowDate = new Date();
+    const nowMs = nowDate.getTime();
+    const thirtyDaysAgo = new Date(nowMs - 30 * 24 * 60 * 60 * 1000);
+    const sixtyDaysAgo = new Date(nowMs - 60 * 24 * 60 * 60 * 1000);
 
-  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-  const recentIncidents = allIncidents.filter(n => new Date(n.createdAt) >= thirtyDaysAgo);
+    const recent = allIncidents.filter((n) => new Date(n.createdAt) >= thirtyDaysAgo);
+    // Real 30d-vs-prior-30d incident trend.
+    const prior = allIncidents.filter((n) => {
+      const d = new Date(n.createdAt);
+      return d >= sixtyDaysAgo && d < thirtyDaysAgo;
+    }).length;
+    const trendDirection: 'up' | 'down' | null =
+      recent.length > prior
+        ? 'up'
+        : recent.length < prior
+          ? 'down'
+          : null;
 
-  // Real 30d-vs-prior-30d incident trend. The KPI arrow used to be a
-  // presence-check (`recentIncidents.length > 0 ? 'up' : 'down'`) — it implied
-  // a temporal direction it never computed. Now the arrow reflects an actual
-  // period-over-period change: more incidents than the previous 30 days = 'up'
-  // (worse, rose), fewer = 'down' (better, emerald), equal = no arrow.
-  const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
-  const priorIncidents = allIncidents.filter(n => {
-    const d = new Date(n.createdAt);
-    return d >= sixtyDaysAgo && d < thirtyDaysAgo;
-  }).length;
-  const incidentTrendDirection: 'up' | 'down' | null =
-    recentIncidents.length > priorIncidents
-      ? 'up'
-      : recentIncidents.length < priorIncidents
-        ? 'down'
-        : null;
+    const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+    const trendSeries = Array.from({ length: 6 }, (_, i) => {
+      const monthIndex = (nowDate.getMonth() - (5 - i) + 12) % 12;
+      const count = allIncidents.filter((n) => new Date(n.createdAt).getMonth() === monthIndex).length;
+      return { month: months[monthIndex], incidentes: count };
+    });
 
-  const totalWorkers = projects.reduce((acc, p) => acc + (p.workersCount ?? 0), 0);
-  const avgCompliance = projects.length > 0
-    ? Math.round(projects.reduce((acc, p) => acc + calculateCompliance(p, nodes), 0) / projects.length)
-    : 0;
+    return {
+      recentIncidents: recent,
+      incidentTrendDirection: trendDirection,
+      incidentTrend: trendSeries,
+    };
+  }, [allIncidents]);
 
-  // ---- Chart data ----
-
-  // Incident trend (last 6 months)
-  const months = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-  const now = new Date();
-  const incidentTrend = Array.from({ length: 6 }, (_, i) => {
-    const monthIndex = (now.getMonth() - (5 - i) + 12) % 12;
-    const count = allIncidents.filter(n => new Date(n.createdAt).getMonth() === monthIndex).length;
-    return { month: months[monthIndex], incidentes: count };
-  });
+  const totalWorkers = useMemo(
+    () => projects.reduce((acc, p) => acc + (p.workersCount ?? 0), 0),
+    [projects],
+  );
+  const hasReportedWorkers = useMemo(
+    () => projects.some((p) => typeof p.workersCount === 'number' && p.workersCount > 0),
+    [projects],
+  );
+  const avgCompliance = useMemo(
+    () => (
+      projects.length > 0
+        ? Math.round(projects.reduce((acc, p) => acc + calculateCompliance(p, nodes), 0) / projects.length)
+        : 0
+    ),
+    [projects, nodes],
+  );
 
   // Risks per project (top 5)
-  const risksByProject = projects
-    .map(p => ({ name: p.name.substring(0, 18), riesgos: nodes.filter(n => n.type === NodeType.RISK && n.projectId === p.id).length }))
-    .sort((a, b) => b.riesgos - a.riesgos)
-    .slice(0, 5);
+  const risksByProject = useMemo(
+    () => projects
+      .map((p) => ({
+        name: p.name.substring(0, 18),
+        riesgos: nodes.filter((n) => n.type === NodeType.RISK && n.projectId === p.id).length,
+      }))
+      .sort((a, b) => b.riesgos - a.riesgos)
+      .slice(0, 5),
+    [projects, nodes],
+  );
 
   // Risk level distribution
-  const riskLevelData = [
-    { name: 'Crítico', value: allRisks.filter(r => r.metadata?.level === 'Crítico').length, color: '#EF4444' },
-    { name: 'Alto',    value: allRisks.filter(r => r.metadata?.level === 'Alto').length,    color: '#F97316' },
-    { name: 'Medio',   value: allRisks.filter(r => r.metadata?.level === 'Medio').length,   color: '#EAB308' },
-    { name: 'Bajo',    value: allRisks.filter(r => r.metadata?.level === 'Bajo').length,    color: '#22C55E' },
-  ].filter(d => d.value > 0);
+  const riskLevelData = useMemo(
+    () => [
+      { name: 'Crítico', value: allRisks.filter((r) => r.metadata?.level === 'Crítico').length, color: '#EF4444' },
+      { name: 'Alto', value: allRisks.filter((r) => r.metadata?.level === 'Alto').length, color: '#F97316' },
+      { name: 'Medio', value: allRisks.filter((r) => r.metadata?.level === 'Medio').length, color: '#EAB308' },
+      { name: 'Bajo', value: allRisks.filter((r) => r.metadata?.level === 'Bajo').length, color: '#22C55E' },
+    ].filter((d) => d.value > 0),
+    [allRisks],
+  );
 
   // ESG + ISO 45001 scorecards — derived from REAL node data by the pure,
-  // unit-tested computeExecutiveScorecards (services/analytics). It replaces the
-  // old in-component formulas that padded empty categories with fabricated
-  // floors (50 / 40 / `|| 70` / `?? 70`) — those invented numbers shipped into
-  // the mandante PDF. Empty categories now read 0 and are flagged
-  // `insufficient_data` (rendered "—" / "sin datos"), never a plausible constant.
-  const { esgData, isoData, esgTotal, esgEnvironmental, esgSocial, esgGovernance } =
-    computeExecutiveScorecards({
+  // unit-tested computeExecutiveScorecards (services/analytics).
+  const { esgData, isoData, esgTotal, esgEnvironmental, esgSocial, esgGovernance } = useMemo(
+    () => computeExecutiveScorecards({
       nodes,
       projectIds: projects.map((p) => p.id),
       totalWorkers,
       avgCompliance,
-    });
-  const esgInsufficient = esgData.filter((d) => d.insufficient_data).map((d) => d.subject);
-  const isoInsufficient = isoData.filter((d) => d.insufficient_data).map((d) => d.subject);
-  const esgFlags: Record<string, boolean> = Object.fromEntries(
-    esgData.map((d) => [d.subject, d.insufficient_data]),
+    }),
+    [nodes, projects, totalWorkers, avgCompliance],
+  );
+  const esgInsufficient = useMemo(
+    () => esgData.filter((d) => d.insufficient_data).map((d) => d.subject),
+    [esgData],
+  );
+  const isoInsufficient = useMemo(
+    () => isoData.filter((d) => d.insufficient_data).map((d) => d.subject),
+    [isoData],
+  );
+  const esgFlags = useMemo<Record<string, boolean>>(
+    () => Object.fromEntries(esgData.map((d) => [d.subject, d.insufficient_data])),
+    [esgData],
   );
 
   // Project table
-  const projectRows = projects.map(p => {
-    const pIncidents = nodes.filter(n => n.type === NodeType.INCIDENT && n.projectId === p.id && new Date(n.createdAt) >= thirtyDaysAgo).length;
-    return { id: p.id, name: p.name, compliance: calculateCompliance(p, nodes), incidents: pIncidents, updatedAt: p.updatedAt };
-  });
+  const projectRows = useMemo(() => {
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    return projects.map((p) => {
+      const pIncidents = nodes.filter(
+        (n) => n.type === NodeType.INCIDENT && n.projectId === p.id && new Date(n.createdAt) >= thirtyDaysAgo,
+      ).length;
+      return { id: p.id, name: p.name, compliance: calculateCompliance(p, nodes), incidents: pIncidents, updatedAt: p.updatedAt };
+    });
+  }, [projects, nodes]);
+
+  const workflowComplianceSignals = useMemo(
+    () => summarizeWorkflowComplianceSignals(nodes),
+    [nodes],
+  );
+
+  if (!canAccessExecutiveDashboard) {
+    return <UpgradeBlock />;
+  }
 
   // ---- AI Summary ----
   const stats = { totalProjects: projects.length, totalWorkers, recentIncidents: recentIncidents.length, avgCompliance };
@@ -235,6 +343,10 @@ export function ExecutiveDashboard() {
     if (!reportRef.current) return;
     setIsExporting(true);
     try {
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import('html2canvas'),
+        import('jspdf'),
+      ]);
       const canvas = await html2canvas(reportRef.current, { scale: 2, useCORS: true, logging: false });
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfWidth = pdf.internal.pageSize.getWidth();
@@ -285,7 +397,7 @@ export function ExecutiveDashboard() {
       <div ref={reportRef} className="space-y-6">
 
         {/* AI Summary */}
-        {executiveSummary && (
+        {Boolean(executiveSummary) && (
           <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className="bg-gradient-to-br from-violet-500/5 to-blue-500/5 border border-violet-500/20 rounded-2xl p-6">
             <h3 className="text-[10px] font-black uppercase tracking-widest text-violet-500 mb-3 flex items-center gap-2">
               <BrainCircuit className="w-3 h-3" /> {t('executive.aiExecSummary', 'Resumen Ejecutivo IA')}
@@ -301,11 +413,11 @@ export function ExecutiveDashboard() {
         {/* KPI Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { label: 'Proyectos Activos', value: projects.length, icon: Briefcase, color: 'text-blue-500', bg: 'bg-blue-500/10 border-blue-500/20', trend: null },
-            { label: 'Trabajadores', value: totalWorkers || projects.length, icon: Users, color: 'text-emerald-500', bg: 'bg-emerald-500/10 border-emerald-500/20', trend: null },
-            { label: 'Incidentes (30 días)', value: recentIncidents.length, icon: AlertTriangle, color: 'text-rose-500', bg: 'bg-rose-500/10 border-rose-500/20', trend: incidentTrendDirection },
+            { label: 'Proyectos Activos', value: projects.length, icon: Briefcase, color: 'text-blue-500', bg: 'bg-blue-500/10 border-blue-500/20', trend: null, testId: 'kpi-projects-value' },
+            { label: 'Trabajadores', value: hasReportedWorkers ? totalWorkers : '—', icon: Users, color: 'text-emerald-500', bg: 'bg-emerald-500/10 border-emerald-500/20', trend: null, testId: 'kpi-workers-value' },
+            { label: 'Incidentes (30 días)', value: recentIncidents.length, icon: AlertTriangle, color: 'text-rose-500', bg: 'bg-rose-500/10 border-rose-500/20', trend: incidentTrendDirection, testId: 'kpi-incidents-value' },
             // No stored historical compliance snapshot to compute a real trend from — show the value only.
-            { label: 'Cumplimiento Prom.', value: `${avgCompliance}%`, icon: ShieldCheck, color: 'text-violet-500', bg: 'bg-violet-500/10 border-violet-500/20', trend: null },
+            { label: 'Cumplimiento Prom.', value: `${avgCompliance}%`, icon: ShieldCheck, color: 'text-violet-500', bg: 'bg-violet-500/10 border-violet-500/20', trend: null, testId: 'kpi-compliance-value' },
           ].map((kpi, i) => (
             <motion.div key={i} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
               className="bg-elevated border border-default-token rounded-2xl p-5"
@@ -320,11 +432,59 @@ export function ExecutiveDashboard() {
                     : <TrendingDown className="w-4 h-4 text-emerald-500" />
                 )}
               </div>
-              <p className={`text-2xl font-black ${kpi.color}`}>{kpi.value}</p>
+              <p data-testid={kpi.testId} className={`text-2xl font-black ${kpi.color}`}>{kpi.value}</p>
               <p className="text-[9px] font-bold uppercase tracking-widest text-zinc-500 mt-1">{kpi.label}</p>
             </motion.div>
           ))}
         </div>
+
+        {/* Zettelkasten Workflow & Compliance Signals */}
+        <section
+          data-testid="executive-zk-signals"
+          className="bg-elevated border border-default-token rounded-2xl p-5 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-widest text-zinc-500">
+                Señales Zettelkasten · Workflow &amp; Compliance
+              </p>
+              <p className="text-xs text-muted-token mt-0.5">
+                {workflowComplianceSignals.activeCategories}/10 activas · {workflowComplianceSignals.totalCount} nodos
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/risk-network')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-default-token text-[10px] font-black uppercase tracking-widest text-secondary-token hover:text-primary-token hover:bg-zinc-100 dark:hover:bg-white/5 transition-colors self-start sm:self-auto"
+            >
+              Explorar grafo <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {workflowComplianceSignals.items.map((item) => (
+              <div
+                key={item.id}
+                data-testid={`zk-signal-${item.id}`}
+                className={`rounded-xl p-3 border transition-colors ${
+                  item.count > 0
+                    ? 'bg-emerald-500/5 border-emerald-500/20'
+                    : 'bg-zinc-50/50 dark:bg-black/20 border-default-token opacity-70'
+                }`}
+              >
+                <p
+                  className={`text-xl font-black ${
+                    item.count > 0 ? 'text-emerald-500' : 'text-zinc-400'
+                  }`}
+                >
+                  {item.count}
+                </p>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-500 mt-1 leading-tight">
+                  {item.label}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
 
         {/* Charts row 1 */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
