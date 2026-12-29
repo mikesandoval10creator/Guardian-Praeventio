@@ -246,7 +246,7 @@ export function validateMaterializeInput(input: unknown): MaterializeValidationI
  * detección de riesgo). Mantenible: añadir entry por cada nuevo
  * generador.
  */
-const BERNOULLI_TYPE_TO_NODE_TYPE: Record<string, string> = {
+export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   'hidrante-pressure': 'Riesgo',
   'misting-suppression': 'Control',
   'scaffold-uplift': 'Riesgo',
@@ -286,10 +286,50 @@ const BERNOULLI_TYPE_TO_NODE_TYPE: Record<string, string> = {
   'CLIMATE_RISK': 'Riesgo',
   'venturi-warning': 'Riesgo',
   'windload-warning': 'Riesgo',
+  // PR F7-1+ — 31 entradas nuevas para que ningún tipo emitido (actual ni de
+  // 7-B / F7-3+) caiga al fallback silencioso 'Riesgo'. Se conservan las 4
+  // claves legacy arriba para compatibilidad con documentos históricos.
+  // Bloque 1 — 12 emitidos de F3-4..F4-11:
+  'brigade-resource-expired': 'Emergencia',
+  'lone-worker-escalated': 'Emergencia',
+  'compliance-category-status': 'Auditoría',
+  'operational-change-declared': 'Control',
+  'ergonomics-assessment': 'Ergonomía',
+  'weekly-digest-snapshot': 'Informe',
+  'circadian-alertness-assessment': 'Medicina',
+  'bowtie-analysis': 'Riesgo',
+  'bbs-observation': 'Patrón de Comportamiento',
+  'ai-quality-audit': 'Auditoría',
+  'annual-sgi-review': 'Auditoría',
+  'audit-chain-verified': 'Auditoría',
+  // Bloque 2 — 7 etapas EPP (7-B):
+  'epp-inspection-event': 'Inspección',
+  'epp-item-failed': 'Hallazgo',
+  'inventory-adjusted': 'EPP',
+  'inventory-below-threshold': 'Hallazgo',
+  'purchase-order-suggested': 'Tarea',
+  'purchase-order-signed': 'Documento',
+  'purchase-order-pdf-generated': 'Documento',
+  // Bloque 3 — 5 climáticos canónicos (F6-2):
+  'lightning-strike-proximate': 'Riesgo',
+  'cold-snap-window': 'Riesgo',
+  'heat-wave-window': 'Riesgo',
+  'snowfall-event': 'Riesgo',
+  'fog-low-visibility': 'Riesgo',
+  // Bloque 4 — 7 canónicos de F7-3+ (alias + fuera de producerHint):
+  'epp-inspection': 'Inspección',
+  'climate-risk': 'Riesgo',
+  'incident-investigation-opened': 'Incidente',
+  'lessons-learned-published': 'Lección Aprendida',
+  'epp-replacement-due': 'EPP',
+  'man-down-confirmed': 'Emergencia',
+  'permit-expired': 'Hallazgo',
 };
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
-  return BERNOULLI_TYPE_TO_NODE_TYPE[t] ?? 'Riesgo';
+  return Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, t)
+    ? BERNOULLI_TYPE_TO_NODE_TYPE[t]
+    : 'Riesgo';
 }
 
 // ────────────────────────────────────────────────────────────────────────
