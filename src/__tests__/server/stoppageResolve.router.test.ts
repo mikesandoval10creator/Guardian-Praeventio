@@ -460,6 +460,15 @@ describe('POST /:projectId/stoppage/resume', () => {
     expect(rows[0].userId).toBe(MEMBER_UID);
     expect(rows[0].projectId).toBe(PROJECT);
     expect((rows[0].details as Record<string, unknown>).resumedByRole).toBe('supervisor');
+
+    // PR F8-4 (Ola 4) — persists levantamiento-paralizacion in zettelkasten_nodes (no PII).
+    const zkNodes = Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    const liftNode = zkNodes.find((n) => n.type === 'levantamiento-paralizacion');
+    expect(liftNode).toBeTruthy();
+    expect(liftNode!.severity).toBe('medium');
+    expect(JSON.stringify(liftNode)).not.toContain(WORKER_UID);
   });
 
   it('ignores a client-supplied role/uid in the body — the token claim wins', async () => {

@@ -70,6 +70,8 @@ import { PositiveObservationsAdapter } from '../../services/positiveObservations
 import { getFirestore } from 'firebase-admin/firestore';
 import type { Firestore } from 'firebase-admin/firestore';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 
 
 const router = Router();
@@ -220,6 +222,35 @@ router.post(
       } catch (err) {
         logger.error?.('audit_event_failed', err);
         captureRouteError(err, 'stoppage.declare.audit', { projectId });
+      }
+      // PR F8-4 (Ola 4) — best-effort ZK node emission on stoppage declaration (no PII).
+      try {
+        const zkPayload: RiskNodePayload = {
+          title: `Orden de paralización: ${stoppage.category}`,
+          description: `Paralización ${stoppage.id} declarada sobre ${stoppage.scope} (${stoppage.scopeTargetId}). Motivo: ${stoppage.reason.trim().slice(0, 300)}`,
+          type: 'orden-paralizacion',
+          severity: 'critical',
+          metadata: {
+            stoppageId: stoppage.id,
+            category: stoppage.category,
+            scope: stoppage.scope,
+            scopeTargetId: stoppage.scopeTargetId,
+            status: stoppage.status,
+          },
+          connections: [stoppage.id, stoppage.scopeTargetId],
+          references: ['DS-594', 'Ley 16.744'],
+        };
+        await serverWriteNodes(
+          [zkPayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('stoppage.declare.zk_emit_failed', {
+          projectId,
+          stoppageId: stoppage.id,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
       }
       return res.json({ stoppage });
     } catch (err) {
@@ -404,6 +435,36 @@ router.post(
       } catch (err) {
         logger.error?.('audit_event_failed', err);
         captureRouteError(err, 'stoppage.resume.audit', { projectId });
+      }
+      // PR F8-4 (Ola 4) — best-effort ZK node emission on stoppage resumption (no PII).
+      try {
+        const zkPayload: RiskNodePayload = {
+          title: `Levantamiento de paralización: ${resumed.category}`,
+          description: `Paralización ${resumed.id} levantada sobre ${resumed.scope} (${resumed.scopeTargetId}). Justificación: ${body.justification.trim().slice(0, 300)}`,
+          type: 'levantamiento-paralizacion',
+          severity: 'medium',
+          metadata: {
+            stoppageId: resumed.id,
+            category: resumed.category,
+            scope: resumed.scope,
+            scopeTargetId: resumed.scopeTargetId,
+            status: resumed.status,
+            measuresCount: body.measuresAdopted.length,
+          },
+          connections: [resumed.id, resumed.scopeTargetId],
+          references: ['DS-594', 'Ley 16.744'],
+        };
+        await serverWriteNodes(
+          [zkPayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('stoppage.resume.zk_emit_failed', {
+          projectId,
+          stoppageId: resumed.id,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
       }
 
       return res.json({ stoppage: resumed });

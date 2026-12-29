@@ -370,4 +370,46 @@ describe('POST apply-lock / verify-zero-energy / release lifecycle', () => {
       expect(res.status).toBe(200);
     });
   });
+
+  // PR F8-4 (Ola 4) — Zettelkasten emission on create and full release.
+  describe('Zettelkasten emission (PR F8-4)', () => {
+    function zkNodes(): Record<string, unknown>[] {
+      return Object.entries(H.db!._dump())
+        .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+        .map(([, v]) => v as Record<string, unknown>);
+    }
+
+    it('POST /loto persists permit-aislamiento-loto and worker-hv-electrical-permit when electric energy is included', async () => {
+      const created = await createApp(['electric', 'mechanical']);
+      expect(created.status).toBe(201);
+      const nodes = zkNodes();
+      expect(nodes.map((n) => n.type)).toContain('permit-aislamiento-loto');
+      expect(nodes.map((n) => n.type)).toContain('worker-hv-electrical-permit');
+      expect(JSON.stringify(nodes)).not.toContain(WORKER);
+    });
+
+    it('POST /loto/:appId/release persists released permit-aislamiento-loto node', async () => {
+      const created = await createApp(['pressure']);
+      const appId = created.body.application.id;
+      await request(buildApp())
+        .post(`${base}/${appId}/apply-lock`)
+        .set(asUser(WORKER))
+        .send({ pointId: 'lp1', description: 'Válvula', energyType: 'pressure', tagId: 'BLU-1' });
+      await request(buildApp())
+        .post(`${base}/${appId}/verify-zero-energy`)
+        .set(asUser(WORKER))
+        .send({ pointId: 'lp1' });
+      const released = await request(buildApp())
+        .post(`${base}/${appId}/release`)
+        .set(asUser(LEADER))
+        .send({});
+      expect(released.status).toBe(200);
+      const releasedNode = zkNodes().find(
+        (n) =>
+          n.type === 'permit-aislamiento-loto' &&
+          (n.metadata as Record<string, unknown> | undefined)?.event === 'released',
+      );
+      expect(releasedNode).toBeTruthy();
+    });
+  });
 });

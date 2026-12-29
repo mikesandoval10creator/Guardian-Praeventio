@@ -43,6 +43,8 @@ import {
   type LotoLockPoint,
 } from '../../services/loto/lotoDigitalLight.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import { buildLotoZkPayloads } from '../../services/workPermits/permitLifecycleAdvisor.js';
 
 
 const router = Router();
@@ -174,6 +176,27 @@ router.post('/:projectId/loto', verifyAuth, async (req, res) => {
       { applicationId: application.id, equipmentId: body.equipmentId },
       { projectId },
     );
+    // PR F8-4 (Ola 4) — best-effort ZK node emission on LOTO creation (no PII).
+    try {
+      const zkPayloads = buildLotoZkPayloads({
+        applicationId: application.id,
+        equipmentId: body.equipmentId,
+        energiesIdentified: body.energiesIdentified,
+        event: 'created',
+        workDescription: body.workDescription,
+      });
+      await serverWriteNodes(
+        zkPayloads,
+        { projectId },
+        { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+      );
+    } catch (zkErr) {
+      logger.warn?.('loto.create.zk_emit_failed', {
+        projectId,
+        applicationId: application.id,
+        err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+      });
+    }
     return res.status(201).json({ application });
   } catch (err) {
     logger.error?.('loto.create.error', err);
@@ -363,6 +386,26 @@ router.post('/:projectId/loto/:appId/release', verifyAuth, async (req, res) => {
       { applicationId: appId },
       { projectId },
     );
+    // PR F8-4 (Ola 4) — best-effort ZK node emission on LOTO full release (no PII).
+    try {
+      const zkPayloads = buildLotoZkPayloads({
+        applicationId: updated.id,
+        equipmentId: updated.equipmentId,
+        energiesIdentified: updated.energiesIdentified,
+        event: 'released',
+      });
+      await serverWriteNodes(
+        zkPayloads,
+        { projectId },
+        { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+      );
+    } catch (zkErr) {
+      logger.warn?.('loto.release.zk_emit_failed', {
+        projectId,
+        applicationId: updated.id,
+        err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+      });
+    }
     return res.status(200).json({ application: updated });
   } catch (err) {
     logger.error?.('loto.release.error', err);

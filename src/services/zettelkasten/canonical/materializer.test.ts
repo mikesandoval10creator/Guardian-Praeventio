@@ -664,4 +664,46 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
     }
   });
+
+  it('F8-4: all 15 permit/worker-auth and 2 stoppage types have explicit mappings (no fallback) and graphLayer=event', () => {
+    const expected: Record<string, string> = {
+      'permit-issued': 'Control',
+      'permit-revoked': 'Hallazgo',
+      'worker-hot-work-permit': 'Documento',
+      'worker-hv-electrical-permit': 'Documento',
+      'permit-trabajo-altura': 'Control',
+      'permit-trabajo-caliente': 'Control',
+      'permit-espacio-confinado': 'Control',
+      'permit-electrico-bt': 'Control',
+      'permit-electrico-mt-at': 'Control',
+      'permit-izaje-critico': 'Control',
+      'permit-excavacion': 'Control',
+      'permit-buceo': 'Control',
+      'permit-radiografia': 'Control',
+      'permit-trabajo-nocturno': 'Control',
+      'permit-aislamiento-loto': 'Control',
+      'orden-paralizacion': 'Emergencia',
+      'levantamiento-paralizacion': 'Control',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'medium',
+          metadata: {},
+          connections: [],
+          references: ['DS-594'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+  });
 });
