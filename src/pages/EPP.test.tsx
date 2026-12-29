@@ -19,7 +19,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { EPP } from "./EPP";
+import { EPP, EPP_FLOW_ZK_STAGES, summarizeEppZkFlowNodes } from "./EPP";
+import { NodeType, type RiskNode } from "../types";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -60,19 +61,42 @@ vi.mock("framer-motion", () => {
 let mockEppItems: Array<Record<string, unknown>> = [];
 let mockEppFromCache = false;
 let mockEppHasPendingWrites = false;
+let mockEppItemsLoadFail: Error | null = null;
+let mockEppAssignmentsLoadFail: Error | null = null;
+let mockWorkersLoadFail: Error | null = null;
+let mockZkNodes: RiskNode[] = [];
+const mockAddDoc = vi.fn<(...args: unknown[]) => Promise<{ id: string }>>(
+  async () => ({ id: "x" }),
+);
+
+vi.mock("../hooks/useRiskEngine", () => ({
+  useRiskEngine: () => ({ nodes: mockZkNodes, loading: false, error: null }),
+}));
+
 vi.mock("../hooks/useFirestoreCollection", () => ({
   useFirestoreCollection: (path: string | null) => {
     if (path && path.includes("/epp_items")) {
       return {
         data: mockEppItems,
         loading: false,
+        error: mockEppItemsLoadFail,
         fromCache: mockEppFromCache,
         hasPendingWrites: mockEppHasPendingWrites,
+      };
+    }
+    if (path && path.includes("/epp_assignments")) {
+      return {
+        data: [],
+        loading: false,
+        error: mockEppAssignmentsLoadFail,
+        fromCache: false,
+        hasPendingWrites: false,
       };
     }
     return {
       data: [],
       loading: false,
+      error: mockWorkersLoadFail,
       fromCache: false,
       hasPendingWrites: false,
     };
@@ -153,7 +177,7 @@ vi.mock("../services/firebase", () => ({
 }));
 vi.mock("firebase/firestore", () => ({
   collection: vi.fn(() => ({})),
-  addDoc: vi.fn(async () => ({ id: "x" })),
+  addDoc: (...args: unknown[]) => mockAddDoc(...args),
   where: vi.fn(() => ({})),
 }));
 vi.mock("../utils/logger", () => ({
@@ -193,6 +217,12 @@ beforeEach(() => {
   mockPendingOrders = [];
   mockEppFromCache = false;
   mockEppHasPendingWrites = false;
+  mockEppItemsLoadFail = null;
+  mockEppAssignmentsLoadFail = null;
+  mockWorkersLoadFail = null;
+  mockZkNodes = [];
+  mockAddDoc.mockClear();
+  mockAddDoc.mockResolvedValue({ id: "x" });
   mockEppItems = [
     {
       id: "epp-casco",
@@ -416,5 +446,113 @@ describe("<EPP /> — PendingPurchaseOrdersPanel mount (Bloque 4.2)", () => {
         id: "credential-1",
       }),
     });
+  });
+});
+
+describe("<EPP /> — Audit-P21 (modal detalle, role-gate, errores humanizados y flujo ZK)", () => {
+  it("muestra empty-state explícito cuando no hay proyecto seleccionado", () => {
+    mockProject = null;
+    render(<EPP />);
+    expect(screen.getByTestId("epp-no-project")).toBeInTheDocument();
+  });
+
+  it("aplica role-gate: worker no ve Asignar ni Agregar; prevencionista sí", () => {
+    mockFirebase = {
+      user: { uid: "worker-7", displayName: "Pedro" },
+      userRole: "worker",
+      isAdmin: false,
+    };
+    const { rerender } = render(<EPP />);
+    expect(screen.queryByTestId("epp-assign-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("epp-add-btn")).not.toBeInTheDocument();
+
+    mockFirebase = {
+      user: { uid: "prev-1", displayName: "Ana" },
+      userRole: "prevencionista",
+      isAdmin: false,
+    };
+    rerender(<EPP />);
+    expect(screen.getByTestId("epp-assign-btn")).toBeInTheDocument();
+    expect(screen.getByTestId("epp-add-btn")).toBeInTheDocument();
+  });
+
+  it("abre el modal de detalle desde el botón ArrowRight y permite cerrarlo", () => {
+    render(<EPP />);
+    fireEvent.click(screen.getByTestId("epp-card-detail-epp-casco"));
+    expect(screen.getByTestId("epp-detail-modal")).toBeInTheDocument();
+    expect(within(screen.getByTestId("epp-detail-modal")).getByText("Casco clase B")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Cerrar detalle de EPP"));
+    expect(screen.queryByTestId("epp-detail-modal")).not.toBeInTheDocument();
+  });
+
+  it("expone errores de suscripción con mensaje humanizado sin texto técnico crudo", () => {
+    mockEppItemsLoadFail = Object.assign(new Error("Missing or insufficient permissions."), {
+      code: "permission-denied",
+    });
+    render(<EPP />);
+    const alert = screen.getByTestId("epp-load-notice");
+    expect(alert).toHaveAttribute("role", "alert");
+    expect(alert.textContent).not.toContain("Missing or insufficient permissions.");
+  });
+
+  it("muestra aviso humanizado si falla handleAddItem y re-habilita el botón submit", async () => {
+    mockFirebase = {
+      user: { uid: "admin-1", displayName: "Jefe" },
+      userRole: "admin",
+      isAdmin: true,
+    };
+    mockAddDoc.mockRejectedValueOnce(
+      Object.assign(new Error("permission-denied"), { code: "permission-denied" }),
+    );
+
+    render(<EPP />);
+    fireEvent.click(screen.getByTestId("epp-add-btn"));
+    fireEvent.change(screen.getByPlaceholderText("epp.placeholder_name"), {
+      target: { value: "Casco dieléctrico" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("epp.placeholder_category"), {
+      target: { value: "cabeza" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("epp.placeholder_description"), {
+      target: { value: "Clase E" },
+    });
+    fireEvent.click(screen.getByTestId("epp-add-submit"));
+
+    const notice = await screen.findByTestId("epp-add-notice");
+    expect(notice).toHaveAttribute("role", "alert");
+    expect(screen.getByTestId("epp-add-submit")).toBeEnabled();
+  });
+
+  it("resume las 7 etapas canónicas del flujo ZK EPP aisladas por proyecto", () => {
+    const base: Omit<RiskNode, "id" | "metadata"> = {
+      type: NodeType.DOCUMENT,
+      title: "Etapa",
+      description: "",
+      tags: [],
+      connections: [],
+      projectId: "proj-1",
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    };
+    mockZkNodes = EPP_FLOW_ZK_STAGES.map((stage, idx) => ({
+      ...base,
+      id: `zk-${idx}`,
+      metadata: idx % 2 === 0
+        ? { canonicalKind: stage.id }
+        : { sourceType: stage.id },
+    }));
+    mockZkNodes.push({
+      ...base,
+      id: "zk-other-project",
+      projectId: "proj-2",
+      metadata: { canonicalKind: "epp-inspection-event" },
+    });
+
+    const summary = summarizeEppZkFlowNodes(mockZkNodes, "proj-1");
+    expect(summary.activeStages).toBe(7);
+    expect(summary.totalCount).toBe(7);
+
+    render(<EPP />);
+    expect(screen.getByTestId("epp-zk-flow-summary")).toHaveTextContent("7/7 etapas activas · 7 nodos");
   });
 });
