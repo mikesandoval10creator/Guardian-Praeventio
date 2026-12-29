@@ -1,6 +1,6 @@
 {
   "_doc": "Ratchet baseline for scripts/check-any-ratchet.cjs. Per-file `as any` counts (production src, tests excluded). A file may only SHRINK: remove a cast -> regenerate with `node scripts/check-any-ratchet.cjs --write`. A file whose count GROWS (or a new file with `as any` absent here) fails the gate.",
-  "total": 147,
+  "total": 146,
   "counts": {
     "src/components/ai/GuardianVoiceAssistant.tsx": 2,
     "src/components/digital-twin/MaintenanceStatusPanel.tsx": 3,
@@ -25,7 +25,6 @@
     "src/pages/Attendance.tsx": 1,
     "src/pages/AutoCADViewer.tsx": 1,
     "src/pages/BioAnalysis.tsx": 1,
-    "src/pages/BlueprintViewer.tsx": 1,
     "src/pages/CphsModule.tsx": 3,
     "src/pages/Diagnostico.tsx": 1,
     "src/pages/Documents.tsx": 2,
