@@ -134,10 +134,10 @@ describe('POST /api/zettelkasten/edges (real router)', () => {
 
     // Edges reference the zkNodeId — NOT the composite doc id.
     H.db!._seed('tenants/t1/zettelkasten_edges/e1', {
-      id: 'e1', fromNodeId: 'ctrl1', toNodeId: 'risk1', type: 'mitigates', tenantId: 't1',
+      id: 'e1', fromNodeId: 'ctrl1', toNodeId: 'risk1', type: 'mitigates', tenantId: 't1', projectId: 'p1',
     });
     H.db!._seed('tenants/t1/zettelkasten_edges/e2', {
-      id: 'e2', fromNodeId: 'risk1', toNodeId: 'epp1', type: 'requires', tenantId: 't1',
+      id: 'e2', fromNodeId: 'risk1', toNodeId: 'epp1', type: 'requires', tenantId: 't1', projectId: 'p1',
     });
 
     const res = await request(buildApp())
@@ -164,7 +164,7 @@ describe('POST /api/zettelkasten/edges (real router)', () => {
     const riskDoc = seedNode('risk1', { description: '' });
     const controlDoc = seedNode('ctrl1', { title: '' });
     H.db!._seed('tenants/t1/zettelkasten_edges/e-missing-display', {
-      id: 'e-missing-display', fromNodeId: 'ctrl1', toNodeId: 'risk1', type: 'mitigates', tenantId: 't1',
+      id: 'e-missing-display', fromNodeId: 'ctrl1', toNodeId: 'risk1', type: 'mitigates', tenantId: 't1', projectId: 'p1',
     });
 
     const res = await request(buildApp())
@@ -185,7 +185,7 @@ describe('POST /api/zettelkasten/edges (real router)', () => {
     expect(riskDoc).toBe('t1_p1_risk1'); // sanity: the composite id shape
     // `ghost` is never materialized into this project's nodes.
     H.db!._seed('tenants/t1/zettelkasten_edges/e1', {
-      id: 'e1', fromNodeId: 'risk1', toNodeId: 'ghost', type: 'causes', tenantId: 't1',
+      id: 'e1', fromNodeId: 'risk1', toNodeId: 'ghost', type: 'causes', tenantId: 't1', projectId: 'p1',
     });
 
     const res = await request(buildApp())
@@ -229,7 +229,7 @@ describe('POST /api/zettelkasten/edges (real router)', () => {
       connections: ['safe'],
     });
     H.db!._seed('tenants/t1/zettelkasten_edges/e-private', {
-      id: 'e-private', fromNodeId: 'safe', toNodeId: 'private', type: 'references', tenantId: 't1',
+      id: 'e-private', fromNodeId: 'safe', toNodeId: 'private', type: 'references', tenantId: 't1', projectId: 'p1',
     });
 
     const res = await request(buildApp())
@@ -333,5 +333,56 @@ describe('POST /api/zettelkasten/edges (real router)', () => {
       target: riskDoc,
       type: 'mitigates',
     });
+  });
+
+  it('F6-9 / ADR 0030 — excludes legacy edges without projectId', async () => {
+    seedNode('risk1');
+    seedNode('ctrl1');
+    H.db!._seed('tenants/t1/zettelkasten_edges/e-legacy-no-project', {
+      id: 'e-legacy-no-project',
+      fromNodeId: 'ctrl1',
+      toNodeId: 'risk1',
+      type: 'mitigates',
+      tenantId: 't1',
+      createdAt: '2026-08-20T00:00:00.000Z',
+    });
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.edges).toEqual([]);
+    expect(res.body.projectEdgesTruncated).toBe(false);
+    expect(res.body.edgesTruncated).toBe(false);
+  });
+
+  it('F6-9 — bounds project edges at EDGES_PROJECT_LIMIT (2000) and reports projectEdgesTruncated', async () => {
+    seedNode('risk1');
+    seedNode('ctrl1');
+    for (let i = 0; i < 2001; i += 1) {
+      H.db!._seed(`tenants/t1/zettelkasten_edges/pe-${String(i).padStart(4, '0')}`, {
+        id: `pe-${String(i).padStart(4, '0')}`,
+        fromNodeId: 'ctrl1',
+        toNodeId: 'risk1',
+        type: 'mitigates',
+        tenantId: 't1',
+        projectId: 'p1',
+        createdAt: '2026-08-20T00:00:00.000Z',
+      });
+    }
+
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'u1')
+      .send({ projectId: 'p1' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.edges).toHaveLength(2000);
+    expect(res.body.projectEdgesTruncated).toBe(true);
+    expect(res.body.edgesTruncated).toBe(true);
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.edgeScanLimit).toBe(2000);
   });
 });

@@ -335,7 +335,7 @@ describe('POST /api/zettelkasten/get-edges', () => {
     expect(page1.body.edges.map((e: any) => e.fromNodeId)).toEqual(['A3', 'A2']);
     expect(page1.body.truncated).toBe(true);
     expect(page1.body.limit).toBe(2);
-    expect(page1.body.nextCursor).toBe('2026-08-20T00:00:02.000Z');
+    expect(page1.body.nextCursor).toBe('2026-08-20T00:00:02.000Z|e2');
 
     const page2 = await request(buildApp())
       .post(path)
@@ -350,5 +350,55 @@ describe('POST /api/zettelkasten/get-edges', () => {
     expect(page2.body.edges.map((e: any) => e.fromNodeId)).toEqual(['A1']);
     expect(page2.body.truncated).toBe(false);
     expect(page2.body.nextCursor).toBeNull();
+  });
+
+  it('F6-9 — paginación con cursor compuesto no pierde aristas con el mismo milisegundo', async () => {
+    H.db._seed(
+      `${EDGE_COLLECTION}/e1`,
+      makeEdge('A1', 'B1', 'causes', 1, { createdAt: '2026-08-20T00:00:01.000Z' }) as any,
+    );
+    H.db._seed(
+      `${EDGE_COLLECTION}/e2`,
+      makeEdge('A2', 'B2', 'causes', 1, { createdAt: '2026-08-20T00:00:01.000Z' }) as any,
+    );
+    H.db._seed(
+      `${EDGE_COLLECTION}/e3`,
+      makeEdge('A3', 'B3', 'causes', 1, { createdAt: '2026-08-20T00:00:02.000Z' }) as any,
+    );
+
+    const page1 = await request(buildApp())
+      .post(path)
+      .set('x-test-uid', MEMBER_UID)
+      .send({ projectId: PROJECT_ID, limit: 2 });
+
+    expect(page1.status).toBe(200);
+    expect(page1.body.edges.map((e: any) => e.fromNodeId)).toEqual(['A3', 'A2']);
+    expect(page1.body.truncated).toBe(true);
+    expect(page1.body.nextCursor).toBe('2026-08-20T00:00:01.000Z|e2');
+
+    const page2 = await request(buildApp())
+      .post(path)
+      .set('x-test-uid', MEMBER_UID)
+      .send({
+        projectId: PROJECT_ID,
+        limit: 2,
+        cursor: page1.body.nextCursor,
+      });
+
+    expect(page2.status).toBe(200);
+    expect(page2.body.edges.map((e: any) => e.fromNodeId)).toEqual(['A1']);
+    expect(page2.body.truncated).toBe(false);
+    expect(page2.body.nextCursor).toBeNull();
+  });
+
+  it('F6-9 — cursor malformado devuelve 400 invalid_cursor sin 500', async () => {
+    for (const badCursor of ['not-a-valid-cursor', '2026-08-20T00:00:01.000Z', 'bad-date|e1', '2026-08-20T00:00:01.000Z|']) {
+      const res = await request(buildApp())
+        .post(path)
+        .set('x-test-uid', MEMBER_UID)
+        .send({ projectId: PROJECT_ID, cursor: badCursor });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'invalid_cursor' });
+    }
   });
 });

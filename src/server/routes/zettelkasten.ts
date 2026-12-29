@@ -70,7 +70,11 @@ import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 // suggestEdgesForRisk es PURO/determinístico (tabla regulatoria, no LLM).
 import { suggestEdgesForRisk } from '../../services/zettelkasten/riskOrchestrator.js';
 // §ZK-1 wire (2026-05-29) — advisory backlinks summary + hub-detection.
-import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import {
+  buildEdgeStore,
+  decodeEdgeCursor,
+  encodeEdgeCursor,
+} from '../../services/zettelkasten/edgeStoreFirestore.js';
 import { getRelatedNodes } from '../../services/zettelkasten/edges.js';
 import {
   summarizeBacklinks,
@@ -669,7 +673,7 @@ router.post(
 // the edges whose BOTH endpoints live in this project — already translated to
 // the ids the explorer holds. Same reconciliation as /structured-query.
 const EDGES_NODE_SCAN_LIMIT = 2000;
-const EDGES_SCAN_LIMIT = 5000;
+const EDGES_PROJECT_LIMIT = 2000;
 
 const edgesSchema = z.object({
   projectId: z.string().min(1).max(256),
@@ -756,30 +760,32 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
     }
 
     const store = buildEdgeStore(db);
-    // Project-scoped edges are queried directly so a large tenant-wide result
-    // cannot hide valid edges behind EDGES_SCAN_LIMIT. Keep the bounded tenant
-    // scan only for legacy edges that have no projectId.
-    const [projectEdges, tenantEdges] = await Promise.all([
-      typeof store.listByProject === 'function'
-        ? store.listByProject(tenantId, projectId)
-        : Promise.resolve([]),
-      store.listByTenant(tenantId, EDGES_SCAN_LIMIT + 1),
-    ]);
-    // PR 1D — el doc sonda del scan de tenant: si vino, el scan se corto.
-    const edgesTruncated = tenantEdges.length > EDGES_SCAN_LIMIT;
-    const edgesById = new Map(projectEdges.map((edge) => [edge.id, edge]));
-    // El elemento +1 es SOLO sonda: no puede filtrarse a la respuesta.
-    for (const edge of tenantEdges.slice(0, EDGES_SCAN_LIMIT)) {
-      // A legacy scan can contain the same document id as the direct
-      // project-scoped query (for example during a migration or in a fake
-      // adapter that returns a broader view). Never let the compatibility
-      // path overwrite the authoritative project-scoped record.
-      if (!edge.projectId && !edgesById.has(edge.id)) edgesById.set(edge.id, edge);
+    // ADR 0030 invariant 5: fail closed if the adapter cannot execute a
+    // project-scoped query; never fall back to tenant-wide `listByTenant`.
+    // Legacy edges without `projectId` are intentionally excluded until a
+    // verified migration backfills ownership (ADR 0030 invariant 4).
+    if (typeof store.listByProject !== 'function') {
+      logger.error?.('zettelkasten_edges_project_query_unavailable', {
+        callerUid,
+        projectId,
+        tenantId,
+      });
+      return res.status(500).json({ error: 'internal_error' });
     }
+    // F6-9 — bounded project-scoped read with limit + 1 truncation probe.
+    const projectEdges = await store.listByProject(
+      tenantId,
+      projectId,
+      EDGES_PROJECT_LIMIT + 1,
+    );
+    const projectEdgesTruncated = projectEdges.length > EDGES_PROJECT_LIMIT;
+    const projectEdgesPage = projectEdges.slice(0, EDGES_PROJECT_LIMIT);
+    const edgesTruncated = projectEdgesTruncated;
+    const edgesById = new Map(projectEdgesPage.map((edge) => [edge.id, edge]));
 
     const edges = Array.from(edgesById.values()).flatMap((e) => {
-      // Legacy edges may omit projectId, but a stamped edge must never cross
-      // the requested project even when node ids happen to collide.
+      // A stamped edge must never cross the requested project even when node
+      // ids happen to collide.
       if (e.projectId && e.projectId !== projectId) return [];
       const source = safeNodesByZkId.get(e.fromNodeId)?.id;
       const target = safeNodesByZkId.get(e.toNodeId)?.id;
@@ -791,12 +797,13 @@ router.post('/edges', verifyAuth, validate(edgesSchema), async (req, res) => {
     return res.json({
       nodes: Array.from(safeNodesByZkId.values()),
       edges,
-      // PR 1D — truncamiento honesto.
-      truncated: nodesTruncated || edgesTruncated,
+      // PR 1D / F6-9 — truncamiento honesto (project-scoped, ADR 0030).
+      truncated: nodesTruncated || edgesTruncated || projectEdgesTruncated,
       nodesTruncated,
       edgesTruncated,
+      projectEdgesTruncated,
       nodeScanLimit: EDGES_NODE_SCAN_LIMIT,
-      edgeScanLimit: EDGES_SCAN_LIMIT,
+      edgeScanLimit: EDGES_PROJECT_LIMIT,
     });
   } catch (err) {
     logger.error?.('zettelkasten_edges_failed', { err: String(err) });
@@ -880,20 +887,32 @@ router.post(
         });
         return res.status(500).json({ error: 'internal_error' });
       }
-      // PR 1D / F5-4 — truncamiento honesto + paginación con cursor:
-      // pedimos limit + 1 para saber si había más; si trunca, nextCursor es
-      // el createdAt del último edge devuelto (exclusivo en la siguiente página).
+      // PR 1D / F5-4 / F6-9 — truncamiento honesto + paginación con cursor
+      // compuesto `<createdAt>|<id>`: pedimos limit + 1 para detectar
+      // truncamiento y desempatar aristas con el mismo milisegundo.
+      let decodedCursor: { createdAt: string; id: string } | null = null;
+      if (cursor !== undefined) {
+        decodedCursor = decodeEdgeCursor(cursor);
+        if (!decodedCursor) {
+          return res.status(400).json({ error: 'invalid_cursor' });
+        }
+      }
       const effectiveLimit = limit ?? 2000;
-      const rawEdges = cursor
+      const rawEdges = decodedCursor
         ? await store.listByProject(tenantId, projectId, effectiveLimit + 1, {
-            afterCursor: cursor,
+            afterCursor: encodeEdgeCursor(decodedCursor),
           })
         : await store.listByProject(tenantId, projectId, effectiveLimit + 1);
       const truncated = rawEdges.length > effectiveLimit;
       const page = rawEdges.slice(0, effectiveLimit);
-      const nextCursor = truncated
-        ? (page[page.length - 1]?.createdAt ?? null)
-        : null;
+      const lastEdge = page[page.length - 1];
+      const nextCursor =
+        truncated &&
+        lastEdge &&
+        typeof lastEdge.createdAt === 'string' &&
+        typeof lastEdge.id === 'string'
+          ? encodeEdgeCursor({ createdAt: lastEdge.createdAt, id: lastEdge.id })
+          : null;
       logger.info?.('zettelkasten_get_edges_succeeded', {
         callerUid,
         projectId,

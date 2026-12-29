@@ -236,6 +236,9 @@ router.get('/:projectId/document-hygiene', verifyAuth, async (req, res) => {
       }
     };
 
+    const NODES_SCAN_LIMIT = 2000;
+    let nodesTruncated = false;
+
     const [docs, receipts, docNodes] = await Promise.all([
       safeRead(
         'documents',
@@ -257,9 +260,14 @@ router.get('/:projectId/document-hygiene', verifyAuth, async (req, res) => {
           // F5-1 — orden determinista por updatedAt DESC (usa el índice existente
           // `nodes` projectId ASC + updatedAt DESC en firestore.indexes.json:168-180).
           .orderBy('updatedAt', 'desc')
-          .limit(2000)
+          // F6-9 — sonda limit+1 para reportar truncamiento honesto antes del
+          // filtro client-side por type.
+          .limit(NODES_SCAN_LIMIT + 1)
           .get();
-        return snap.docs
+        const docs = snap.docs;
+        nodesTruncated = docs.length > NODES_SCAN_LIMIT;
+        const page = docs.slice(0, NODES_SCAN_LIMIT);
+        return page
           .map((d) => d.data() as Record<string, unknown>)
           .filter((n) => n.type === 'document' || n.type === 'Documento');
       }),
@@ -341,7 +349,7 @@ router.get('/:projectId/document-hygiene', verifyAuth, async (req, res) => {
       };
     });
 
-    return res.json({ documents });
+    return res.json({ documents, nodesTruncated, nodeScanLimit: NODES_SCAN_LIMIT });
   } catch (err) {
     logger.error?.('documentHygiene.error', err);
     captureRouteError(err, 'documentHygiene');

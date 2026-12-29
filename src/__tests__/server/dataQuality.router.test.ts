@@ -209,7 +209,11 @@ describe('GET /:projectId/document-hygiene', () => {
   it('200 honest empty when there are no documents', async () => {
     const res = await request(buildApp()).get(url).set(uid);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ documents: [] });
+    expect(res.body).toEqual({
+      documents: [],
+      nodesTruncated: false,
+      nodeScanLimit: 2000,
+    });
   });
 
   it('200 derives the real hygiene record from documents + receipts + nodes', async () => {
@@ -310,5 +314,29 @@ describe('GET /:projectId/document-hygiene', () => {
     expect(res.status).toBe(200);
     expect(res.body.documents).toHaveLength(1);
     expect(res.body.documents[0].isLinkedToOperations).toBe(true);
+    expect(res.body.nodesTruncated).toBe(true);
+    expect(res.body.nodeScanLimit).toBe(2000);
+  });
+
+  it('F6-9 — reports nodesTruncated=true and nodeScanLimit when project has >2000 nodes', async () => {
+    H.db!._seed('projects/p1/documents/doc_cap', {
+      name: 'Procedimiento bajo volumen alto',
+      category: 'procedimiento',
+      createdAt: '2026-12-01T00:00:00Z',
+    });
+    for (let i = 0; i < 2001; i += 1) {
+      H.db!._seed(`nodes/non_doc_${String(i).padStart(4, '0')}`, {
+        projectId: 'p1',
+        type: 'risk',
+        updatedAt: '2026-06-01T00:00:00Z',
+      });
+    }
+
+    const res = await request(buildApp()).get(url).set(uid);
+    expect(res.status).toBe(200);
+    expect(res.body.documents).toHaveLength(1);
+    expect(res.body.documents[0].isLinkedToOperations).toBe(false);
+    expect(res.body.nodesTruncated).toBe(true);
+    expect(res.body.nodeScanLimit).toBe(2000);
   });
 });
