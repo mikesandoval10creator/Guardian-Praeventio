@@ -19,3 +19,23 @@ export function resolveCanonicalKind(rawType: string): string {
     ? CANONICAL_KIND_ALIASES[rawType]
     : rawType;
 }
+
+/**
+ * PR F7-4 — resuelve el canonicalKind efectivo de un nodo para filtros UI.
+ * Conserva fallback a `flowStage` para documentos EPP históricos anteriores
+ * a PR 7-B (que se materializaron con `canonicalKind: 'safety-learning'` y la
+ * etapa real en `metadata.flowStage`).
+ */
+export function resolveEffectiveCanonicalKind(
+  canonicalKind: unknown,
+  flowStage?: unknown,
+): string | null {
+  const kind = typeof canonicalKind === 'string' ? canonicalKind.trim() : '';
+  const stage = typeof flowStage === 'string' ? flowStage.trim() : '';
+  if (kind === 'safety-learning' && stage.length > 0) {
+    return stage;
+  }
+  if (kind.length > 0) return kind;
+  if (stage.length > 0) return stage;
+  return null;
+}
