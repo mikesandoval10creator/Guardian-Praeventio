@@ -1,4 +1,4 @@
-import React, { useState, lazy, Suspense } from 'react';
+import React, { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { 
@@ -18,6 +18,7 @@ import {
   Target
 } from 'lucide-react';
 import { useRiskEngine } from '../hooks/useRiskEngine';
+import { useZkEdges } from '../hooks/useZkEdges';
 import { NodeType, RiskNode } from '../types';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -31,6 +32,28 @@ import { DataLoadErrorBanner } from '../components/shared/DataLoadErrorBanner';
 import { AuditExpressButton } from '../components/audit/AuditExpressButton';
 const AuditDetailModal = lazy(() => import('../components/audits/AuditDetailModal').then(m => ({ default: m.AuditDetailModal })));
 
+const AUDITS_CANONICAL_KINDS = new Set([
+  'auditoria-interna',
+  'audit-chain-verified',
+  'annual-sgi-review',
+]);
+
+function isAuditEntry(node: RiskNode): boolean {
+  if (node.type === NodeType.AUDIT) return true;
+  const kind = node.metadata?.canonicalKind ?? node.metadata?.sourceType;
+  return typeof kind === 'string' && AUDITS_CANONICAL_KINDS.has(kind);
+}
+
+function base64PdfToBlobUrl(base64: string): string {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  return URL.createObjectURL(blob);
+}
+
 export function Audits() {
   const { t } = useTranslation();
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -39,7 +62,22 @@ export function Audits() {
   const [view, setView] = useState<'history' | 'inspection' | 'iso'>('history');
   const { nodes, loading, error: nodesError } = useRiskEngine();
   const { selectedProject } = useProject();
+  const { edges } = useZkEdges(selectedProject?.id);
   const { user, userRole } = useFirebase();
+  const objectUrlRef = useRef<string | null>(null);
+
+  const revokeCurrentObjectUrl = () => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      revokeCurrentObjectUrl();
+    };
+  }, [selectedProject?.id]);
 
   async function requestExpressBundle(projectId: string) {
     if (!selectedProject || selectedProject.id !== projectId) {
@@ -52,34 +90,40 @@ export function Audits() {
         fullName: user?.displayName?.trim() || user?.email?.trim() || 'Usuario autenticado',
         role: userRole,
       },
-      data: buildExpressBundleData(nodes, projectId),
+      data: buildExpressBundleData(nodes, projectId, new Date(), edges),
     });
     const normalizedProjectName = selectedProject.name
       .trim()
       .replace(/[^\p{L}\p{N}]+/gu, '_')
       .replace(/^_+|_+$/g, '');
     const safeProjectName = (normalizedProjectName || 'Proyecto').slice(0, 80);
+    revokeCurrentObjectUrl();
+    const blobUrl = base64PdfToBlobUrl(response.manifest.indexPdfBase64);
+    objectUrlRef.current = blobUrl;
     return {
-      downloadUrl: `data:application/pdf;base64,${response.manifest.indexPdfBase64}`,
+      downloadUrl: blobUrl,
       fileName: `Auditoria_Express_${safeProjectName}_${response.manifest.generatedAt.slice(0, 10)}.pdf`,
     };
   }
 
-  const audits = nodes.filter(n => 
-    n.type === NodeType.AUDIT && 
-    (!selectedProject || n.projectId === selectedProject.id) &&
-    (n.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
-     (n.description || '').toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const audits = useMemo(() => {
+    const query = searchTerm.toLowerCase();
+    return nodes.filter((n) => (
+      isAuditEntry(n) &&
+      (!selectedProject || n.projectId === selectedProject.id) &&
+      (n.title.toLowerCase().includes(query) ||
+        (n.description || '').toLowerCase().includes(query))
+    ));
+  }, [nodes, selectedProject, searchTerm]);
 
-  const stats = {
+  const stats = useMemo(() => ({
     total: audits.length,
-    planned: audits.filter(a => a.metadata.status === 'Planificada').length,
-    completed: audits.filter(a => a.metadata.status === 'Completada' || a.metadata.status === 'Completado').length,
-    avgScore: audits.length > 0 
+    planned: audits.filter((a) => a.metadata.status === 'Planificada').length,
+    completed: audits.filter((a) => a.metadata.status === 'Completada' || a.metadata.status === 'Completado').length,
+    avgScore: audits.length > 0
       ? (audits.reduce((acc, a) => acc + (a.metadata.score || 0), 0) / audits.length).toFixed(1)
-      : 0
-  };
+      : 0,
+  }), [audits]);
 
   return (
     <div className="p-4 max-w-5xl mx-auto space-y-6">

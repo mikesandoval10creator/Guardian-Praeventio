@@ -57,12 +57,12 @@ export function AuditExpressButton({ projectId, onRequest, onReady }: AuditExpre
   }
 
   if (state.kind === 'ready') {
+    const isBlobUrl = state.url.startsWith('blob:');
     return (
       <a
         href={state.url}
         download={state.fileName}
-        target="_blank"
-        rel="noopener noreferrer"
+        {...(isBlobUrl ? {} : { target: '_blank', rel: 'noopener noreferrer' })}
         data-testid="audit-express-ready"
         className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-emerald-500 text-white text-sm font-bold hover:bg-emerald-600 transition-colors"
       >
