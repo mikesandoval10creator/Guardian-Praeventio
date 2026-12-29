@@ -137,12 +137,29 @@ export const OHS_NORMATIVA_ARTICLES_WITH_PARENT: ReadonlyArray<NormativaArticleW
     return [{ id: article.id, parentId, source: article.source }];
   });
 
+const ONTOLOGY_BRIDGE_ANCHORED_TRUNKS: ReadonlySet<string> = new Set([
+  'norma-DS-594',
+  'norma-DS-66',
+  'norma-DS-43',
+  'norma-Ley-16744',
+  'norma-ISO-45001',
+  'norma-OSHA-1910-146',
+  'norma-OSHA-1926-451',
+  'norma-NCh-Elec-4',
+]);
+
 export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ...TRUNKS.map<FamilyNodeSpec>((t) => ({
     id: t.id,
     description: t.title,
     producerHint: 'src/server/routes/normatives.ts',
-    consumerHints: ['src/pages/RiskNetwork.tsx', 'src/services/orchestratorService.ts'],
+    consumerHints: ONTOLOGY_BRIDGE_ANCHORED_TRUNKS.has(t.id)
+      ? [
+        'src/services/zettelkasten/canonical/ontologyBridge.ts',
+        'src/pages/RiskNetwork.tsx',
+        'src/services/orchestratorService.ts',
+      ]
+      : ['src/pages/RiskNetwork.tsx', 'src/services/orchestratorService.ts'],
     source: t.source,
   })),
   ...ARTICLES.map<FamilyNodeSpec>((a) => ({

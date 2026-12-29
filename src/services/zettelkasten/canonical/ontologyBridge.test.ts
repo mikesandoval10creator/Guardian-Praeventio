@@ -9,6 +9,7 @@ import {
   resolveNodeTypeFromKind,
   FALLBACK_ANCHOR,
 } from './ontologyBridge';
+import { OHS_NORMATIVA_TRUNKS } from '../families/ohsNormativaNodeRegistry';
 
 describe('resolveAnchorFromType (antes: pickAnchorFromType con ?? FALLBACK_ANCHOR)', () => {
   it('resuelve los tipos de incidente conocidos a su norma', () => {
@@ -46,6 +47,35 @@ describe('resolveAnchorFromType (antes: pickAnchorFromType con ?? FALLBACK_ANCHO
     // el punto: un desconocido NO recibe el fallback
     expect(resolveAnchorFromType('desconocido')).not.toBe(FALLBACK_ANCHOR);
   });
+
+  it('mapea los 19 tipos F8-3 (13 incidentes + 6 protocolos) a troncales reales de OHS_NORMATIVA_TRUNKS', () => {
+    const trunkIds = new Set(OHS_NORMATIVA_TRUNKS.map((t) => t.id));
+    const expected: Record<string, string> = {
+      'property-damage': 'norma-ISO-45001',
+      'asphyxiation-risk-event': 'norma-OSHA-1910-146',
+      'cut-laceration': 'norma-DS-594',
+      'burn-thermal': 'norma-DS-594',
+      'burn-chemical': 'norma-DS-43',
+      'burn-electrical': 'norma-NCh-Elec-4',
+      'odor-anomaly-report': 'norma-DS-594',
+      'vibration-overexposure-event': 'norma-DS-594',
+      'stop-work-issued': 'norma-ISO-45001',
+      'stop-work-lifted': 'norma-ISO-45001',
+      'sif-precursor': 'norma-ISO-45001',
+      'safety-alert-broadcast': 'norma-DS-594',
+      'falling-objects': 'norma-OSHA-1926-451',
+      'evacuation-triggered': 'norma-DS-594',
+      'evacuation-completed': 'norma-DS-594',
+      'shelter-in-place-triggered': 'norma-DS-594',
+      'lockdown-triggered': 'norma-DS-594',
+      'rescue-team-dispatched': 'norma-OSHA-1910-146',
+      'medevac-dispatched': 'norma-Ley-16744',
+    };
+    for (const [type, anchor] of Object.entries(expected)) {
+      expect(trunkIds.has(anchor), `${type} -> ${anchor}`).toBe(true);
+      expect(resolveAnchorFromType(type), type).toBe(anchor);
+    }
+  });
 });
 
 describe('resolveNodeTypeFromKind (antes: enumMatch ?? NodeType.RISK)', () => {
@@ -77,5 +107,14 @@ describe('resolveNodeTypeFromKind (antes: enumMatch ?? NodeType.RISK)', () => {
   it('no confunde claves de Object.prototype con un kind', () => {
     expect(resolveNodeTypeFromKind('toString')).toBeNull();
     expect(resolveNodeTypeFromKind('constructor')).toBeNull();
+  });
+
+  it('resuelve los 6 kinds estándar añadidos (emergency, audit, ergonomics, medicine, report, asset)', () => {
+    expect(resolveNodeTypeFromKind('emergency')).toBe(NodeType.EMERGENCY);
+    expect(resolveNodeTypeFromKind('audit')).toBe(NodeType.AUDIT);
+    expect(resolveNodeTypeFromKind('ergonomics')).toBe(NodeType.ERGONOMICS);
+    expect(resolveNodeTypeFromKind('medicine')).toBe(NodeType.MEDICINE);
+    expect(resolveNodeTypeFromKind('report')).toBe(NodeType.REPORT);
+    expect(resolveNodeTypeFromKind('asset')).toBe(NodeType.ASSET);
   });
 });
