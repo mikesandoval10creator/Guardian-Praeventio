@@ -12,9 +12,9 @@ import { VALID_ZK_NODE_TYPES } from '../../server/routes/zettelkastenNodeTypes.j
 import { isKnownRiskNodeType } from './canonical/materializer.js';
 
 describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
-  it('unions the 540 catalog IDs with the 20 legacy emitted IDs without overlap', () => {
-    expect(CATALOG_NODE_TYPE_COUNT).toBe(540);
-    expect(CATALOG_NODE_TYPE_IDS.size).toBe(540);
+  it('unions the 541 catalog IDs with the 20 legacy emitted IDs without overlap', () => {
+    expect(CATALOG_NODE_TYPE_COUNT).toBe(541);
+    expect(CATALOG_NODE_TYPE_IDS.size).toBe(541);
     expect(LEGACY_ACCEPTED_TYPE_IDS).toHaveLength(20);
 
     const overlap = LEGACY_ACCEPTED_TYPE_IDS.filter((id) => CATALOG_NODE_TYPE_IDS.has(id));
@@ -23,7 +23,7 @@ describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
     expect(ACCEPTED_NODE_TYPE_IDS.size).toBe(
       CATALOG_NODE_TYPE_IDS.size + LEGACY_ACCEPTED_TYPE_IDS.length,
     );
-    expect(ACCEPTED_NODE_TYPE_IDS.size).toBe(560);
+    expect(ACCEPTED_NODE_TYPE_IDS.size).toBe(561);
   });
 
   it('derives VALID_ZK_NODE_TYPES directly from ACCEPTED_NODE_TYPE_IDS', () => {
@@ -40,7 +40,7 @@ describe('Zettelkasten unified node-type allowlist (PR 1C-3)', () => {
     expect(VALID_ZK_NODE_TYPES.has('unknown-untrusted-type')).toBe(false);
   });
 
-  it('materializer isKnownRiskNodeType accepts the same 548 IDs (no drift)', () => {
+  it('materializer isKnownRiskNodeType accepts the same 561 IDs (no drift)', () => {
     for (const id of ACCEPTED_NODE_TYPE_IDS) {
       expect(isKnownRiskNodeType(id)).toBe(true);
     }

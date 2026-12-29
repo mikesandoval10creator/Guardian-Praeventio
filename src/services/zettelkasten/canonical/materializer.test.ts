@@ -479,10 +479,12 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
     ['epp-replacement-due', 'EPP'],
     ['man-down-confirmed', 'Emergencia'],
     ['permit-expired', 'Hallazgo'],
+    // Alta de nodo (540 → 541) — control de ingenieria de la jerarquia
+    ['engineering-control', 'Control'],
   ];
 
-  it('mapea exactamente los 31 tipos nuevos y conserva las 4 claves legacy', () => {
-    expect(EXPECTED_31).toHaveLength(31);
+  it('mapea exactamente los 32 tipos nuevos (31 + engineering-control) y conserva las 4 claves legacy', () => {
+    expect(EXPECTED_31).toHaveLength(32);
     for (const [id, expectedNodeType] of EXPECTED_31) {
       expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(expectedNodeType);
       const node = materializeNode({
@@ -503,9 +505,9 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
     expect(bernoulliTypeToCanonicalNodeType('lesson-published')).toBe('Lección Aprendida');
   });
 
-  it('ningún tipo no-Riesgo de los 31 cae al fallback Riesgo y claves desconocidas/prototype devuelven Riesgo', () => {
+  it('ningún tipo no-Riesgo de los 32 cae al fallback Riesgo y claves desconocidas/prototype devuelven Riesgo', () => {
     const nonRiskEntries = EXPECTED_31.filter(([, expected]) => expected !== 'Riesgo');
-    expect(nonRiskEntries).toHaveLength(24);
+    expect(nonRiskEntries).toHaveLength(25);
     for (const [id, expectedNodeType] of nonRiskEntries) {
       expect(bernoulliTypeToCanonicalNodeType(id), id).not.toBe('Riesgo');
       expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(expectedNodeType);

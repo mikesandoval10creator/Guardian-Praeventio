@@ -327,6 +327,10 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   // PR 7-F / Audit-P05 — `auditoria-interna` is referenced in `Audits.tsx`
   // (its declared producerHint), so keep an explicit entry for the F7-1+ guardrail.
   'auditoria-interna': 'Auditoría',
+  // Alta de nodo (540 → 541) — `engineering-control` es un Control de ingenieria
+  // de la jerarquia de controles, no un 'Riesgo'. Emitido por
+  // engineeringControlMitigatesProjector.ts; el guardrail exige entrada explicita.
+  'engineering-control': 'Control',
 };
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
