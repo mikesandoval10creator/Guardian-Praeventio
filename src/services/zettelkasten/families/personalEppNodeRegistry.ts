@@ -56,7 +56,7 @@ export const PERSONAL_EPP_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('manual-handling-load', 'Carga de manipulacion manual sobre limite.', 'Ley-20949'),
   ROW('epp-exposure-pairing', 'Pareo entre EPP asignado y exposicion del trabajador.', 'DS-594'),
   ROW('epp-fit-test', 'Resultado de fit-test cualitativo/cuantitativo.', 'NIOSH-42-CFR-84'),
-  ROW('epp-replacement-due', 'EPP cuya vida util ha vencido.', 'NIOSH-42-CFR-84'),
+  ROW('epp-replacement-due', 'EPP cuya vida util ha vencido.', 'NIOSH-42-CFR-84', 'src/server/jobs/checkExpiredPpe.ts'),
   ROW('epp-stockout-warning', 'Advertencia de quiebre de stock de EPP.', 'internal', 'src/services/inventoryBackend.ts'),
   ROW('epp-non-compliance-detected', 'No conformidad detectada en uso de EPP (vision).', 'DS-594', 'src/services/gemini/vision.ts'),
   ROW('worker-vacation-window', 'Ventana de vacaciones del trabajador.', 'internal'),
@@ -65,7 +65,7 @@ export const PERSONAL_EPP_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('subcontractor-credential', 'Credencial vigente de subcontratista.', 'DS-76'),
   ROW('visitor-induction', 'Induccion entregada a visitante en faena.', 'DS-40'),
   // PR 1C-2 — epp-inspection + las 7 etapas EPP (eppInventoryPurchaseFlow.ts, size 7)
-  ROW('epp-inspection', 'Inspeccion de EPP en dispositivo (VisionAnalyzer/BioAnalysis).', 'internal'),
+  ROW('epp-inspection', 'Inspeccion de EPP en dispositivo (VisionAnalyzer/BioAnalysis).', 'internal', 'src/services/ai/eppDetectorOnDevice.ts'),
   ROW('epp-inspection-event', 'Etapa 1: inspeccion EPP completa.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
   ROW('epp-item-failed', 'Etapa 2: item de EPP falla la inspeccion.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),
   ROW('inventory-adjusted', 'Etapa 3: stock ajustado tras la inspeccion.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts'),

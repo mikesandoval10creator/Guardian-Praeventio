@@ -94,8 +94,9 @@ const SAFETY_DOC_TYPE_BY_CANONICAL_ID: Record<string, SafetyCriticalDocType> = {
   'inspection-pre-task': 'inspection',
   'inspection-equipment': 'inspection',
   'inspection-area': 'inspection',
-  // incident_report (catalog + emitted CHAIN_TYPES)
+  // incident_report (catalog + emitted CHAIN_TYPES + legacy offline alias)
   'incident-investigation-opened': 'incident_report',
+  'investigation-opened': 'incident_report',
   'incident-investigation-closed': 'incident_report',
   'incident-reported': 'incident_report',
   'root-cause-identified': 'incident_report',

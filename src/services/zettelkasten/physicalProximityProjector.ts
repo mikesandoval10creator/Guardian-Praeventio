@@ -13,6 +13,10 @@
 // Determinístico, sin Firestore ni LLM. Mismo patrón DI que F2-1 / F2-2 / F2-4.
 
 import type { EdgeType } from './edges.js';
+import {
+  capEdgesPerEmission,
+  MAX_EDGES_PER_EMISSION,
+} from './writeGuards.js';
 import { haversineMeters, type LatLng } from '../../utils/haversine.js';
 import { logger } from '../../utils/logger.js';
 
@@ -29,6 +33,9 @@ export const PHYSICAL_PROXIMITY_RADIUS_M = 150;
  */
 export const MAX_GEO_NODES = 500;
 
+/** PR 7-A — Tope k-NN de vecinos más cercanos retenidos por nodo dentro del radio. */
+export const DEFAULT_MAX_NEIGHBORS_PER_NODE = 8;
+
 export interface PhysicalProximityNodeInput {
   id: string;
   metadata?: Readonly<Record<string, unknown>> | null;
@@ -39,8 +46,14 @@ export interface ProjectPhysicalProximityOptions {
   radiusMeters?: number;
   /** Tope de nodos geo válidos antes de activar la guarda de escala. Por defecto `MAX_GEO_NODES`. */
   maxGeoNodes?: number;
+  /** PR 7-A — Máximo de vecinos k-NN más cercanos por nodo. Por defecto `DEFAULT_MAX_NEIGHBORS_PER_NODE` (8). */
+  maxNeighborsPerNode?: number;
+  /** PR 7-A — Techo duro de aristas por proyección. Por defecto `MAX_EDGES_PER_EMISSION` (50). */
+  maxEdges?: number;
   /** Hook opcional para observar la activación de la guarda de escala sin acoplarse al logger. */
   onScaleLimitExceeded?: (validGeoNodeCount: number, maxGeoNodes: number) => void;
+  /** Hook opcional para observar cuando el tope `maxEdges` recorta aristas. */
+  onEdgesCapped?: (totalEdges: number, maxEdges: number) => void;
 }
 
 export interface PhysicalProximityEdgeSpec {
@@ -109,6 +122,13 @@ export function projectPhysicalProximityEdges(
   const maxGeoNodes = options.maxGeoNodes ?? MAX_GEO_NODES;
   if (!Number.isFinite(maxGeoNodes) || maxGeoNodes < 2) return [];
 
+  const maxNeighborsPerNode = options.maxNeighborsPerNode ?? DEFAULT_MAX_NEIGHBORS_PER_NODE;
+  if (!Number.isFinite(maxNeighborsPerNode) || maxNeighborsPerNode < 1) return [];
+  const k = Math.floor(maxNeighborsPerNode);
+
+  const maxEdges = options.maxEdges ?? MAX_EDGES_PER_EMISSION;
+  if (!Number.isFinite(maxEdges) || maxEdges < 1) return [];
+
   const deduped = new Map<string, IndexedGeoNode>();
   for (const node of nodes) {
     const nodeId = typeof node.id === 'string' ? node.id.trim() : '';
@@ -131,35 +151,62 @@ export function projectPhysicalProximityEdges(
 
   if (deduped.size < 2) return [];
 
-  // Ordenar por nodeId antes del doble bucle garantiza:
-  // 1) fromNodeId < toNodeId en cada par (sin self-loops ni duplicados b->a),
-  // 2) salida determinista ordenada por (fromNodeId, toNodeId).
+  // Ordenar por nodeId garantiza salida determinista; k-NN retiene solo los
+  // `k` vecinos más cercanos por nodo dentro del radio y luego se deduplican
+  // pares no dirigidos con `fromNodeId < toNodeId`.
   const sorted = [...deduped.values()].sort((a, b) => a.nodeId.localeCompare(b.nodeId));
-  const edges: PhysicalProximityEdgeSpec[] = [];
+  const selectedPairs = new Map<string, PhysicalProximityEdgeSpec>();
 
   for (let i = 0; i < sorted.length; i++) {
     const a = sorted[i];
     if (!a) continue;
-    for (let j = i + 1; j < sorted.length; j++) {
+    const candidates: Array<{ nodeId: string; distanceMeters: number }> = [];
+    for (let j = 0; j < sorted.length; j++) {
+      if (i === j) continue;
       const b = sorted[j];
       if (!b) continue;
 
       const distanceMeters = haversineMeters(a.geo, b.geo);
       if (!Number.isFinite(distanceMeters) || distanceMeters > radiusMeters) continue;
-
-      edges.push({
-        fromNodeId: a.nodeId,
-        toNodeId: b.nodeId,
-        type: 'physical_proximity',
-        metadata: {
-          distanceMeters: Math.round(distanceMeters * 100) / 100,
-          radiusMeters,
-        },
-      });
+      candidates.push({ nodeId: b.nodeId, distanceMeters });
+    }
+    candidates.sort(
+      (x, y) => x.distanceMeters - y.distanceMeters || x.nodeId.localeCompare(y.nodeId),
+    );
+    for (const neighbor of candidates.slice(0, k)) {
+      const [fromNodeId, toNodeId] =
+        a.nodeId.localeCompare(neighbor.nodeId) < 0
+          ? [a.nodeId, neighbor.nodeId]
+          : [neighbor.nodeId, a.nodeId];
+      const key = `${fromNodeId}|${toNodeId}`;
+      if (!selectedPairs.has(key)) {
+        selectedPairs.set(key, {
+          fromNodeId,
+          toNodeId,
+          type: 'physical_proximity',
+          metadata: {
+            distanceMeters: Math.round(neighbor.distanceMeters * 100) / 100,
+            radiusMeters,
+          },
+        });
+      }
     }
   }
 
-  return edges;
+  const orderedEdges = [...selectedPairs.values()].sort(
+    (x, y) =>
+      x.fromNodeId.localeCompare(y.fromNodeId) || x.toNodeId.localeCompare(y.toNodeId),
+  );
+  const cappedResult = capEdgesPerEmission(orderedEdges, maxEdges);
+  if (cappedResult.capped) {
+    logger.warn?.('physicalProximity.edgesCapped', {
+      totalEdges: orderedEdges.length,
+      maxEdges,
+      droppedCount: cappedResult.droppedCount,
+    });
+    options.onEdgesCapped?.(orderedEdges.length, maxEdges);
+  }
+  return cappedResult.edges;
 }
 
 /**

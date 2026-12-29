@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { logger } from '../utils/logger';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -42,6 +42,188 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useToast } from '../hooks/useToast';
 import { ToastContainer } from '../components/shared/ToastContainer';
 
+export const ATTENDANCE_ZK_SIGNAL_IDS = {
+  EPP_REPLACEMENT_DUE: 'epp-replacement-due',
+  EPP_INSPECTION: 'epp-inspection',
+  WORKER_MEDICAL_CLEARANCE: 'worker-medical-clearance',
+  MICROTRAINING_COMPLETED: 'microtraining-completed',
+} as const;
+
+export interface WorkerAccessEvaluation {
+  passed: boolean;
+  reasons: string[];
+  blockingNodeIds: string[];
+}
+
+const VALID_MEDICAL_STATUSES = new Set([
+  'aprobado',
+  'apto',
+  'approved',
+  'valid',
+  'vigente',
+]);
+
+const RESOLVED_EPP_DUE_STATUSES = new Set([
+  'resuelto',
+  'reemplazado',
+  'cerrado',
+  'resolved',
+  'replaced',
+  'closed',
+]);
+
+const MAX_BLOCKING_CAUSE_EDGES = 5;
+
+function canonicalKindOf(node: RiskNode): string | undefined {
+  const raw = node.metadata?.canonicalKind ?? node.metadata?.sourceType;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+function hasMissingEppClasses(value: unknown): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  return false;
+}
+
+function eppInspectionTimestamp(node: RiskNode): number {
+  const raw = node.metadata?.timestamp ?? node.updatedAt ?? node.createdAt;
+  if (typeof raw !== 'string') return 0;
+  const ms = new Date(raw).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+export function evaluateWorkerAccessFromNodes(
+  worker: Worker,
+  connectedNodes: readonly RiskNode[],
+  now = new Date(),
+): WorkerAccessEvaluation {
+  const reasons: string[] = [];
+  const blockingNodeIds: string[] = [];
+
+  if (!worker.nodeId) {
+    reasons.push('Trabajador no está vinculado a la red neuronal (Sin Node ID)');
+    return { passed: false, reasons, blockingNodeIds };
+  }
+
+  // 1. Medical clearance (`NodeType.MEDICINE` or canonical `worker-medical-clearance`)
+  const medicineNodes = connectedNodes.filter(
+    (n) =>
+      n.type === NodeType.MEDICINE ||
+      canonicalKindOf(n) === ATTENDANCE_ZK_SIGNAL_IDS.WORKER_MEDICAL_CLEARANCE,
+  );
+  if (medicineNodes.length === 0) {
+    reasons.push('No registra exámenes médicos ocupacionales');
+  } else {
+    const hasValidExam = medicineNodes.some((exam) => {
+      const status = String(exam.metadata?.status ?? '').toLowerCase().trim();
+      const isApproved = VALID_MEDICAL_STATUSES.has(status);
+      const expirationDate = exam.metadata?.expirationDate
+        ? new Date(exam.metadata.expirationDate)
+        : null;
+      const isNotExpired = expirationDate ? expirationDate > now : true;
+      return isApproved && isNotExpired;
+    });
+
+    if (!hasValidExam) {
+      reasons.push('Examen médico de aptitud vencido o reprobado');
+      medicineNodes.forEach((n) => blockingNodeIds.push(n.id));
+    }
+  }
+
+  // 2. EPP readiness (required EPP + active `epp-replacement-due` + latest `epp-inspection`)
+  if (worker.requiredEPP && worker.requiredEPP.length > 0) {
+    const assignedEPPNodes = connectedNodes.filter((n) => n.type === NodeType.EPP);
+    const assignedEPPCategories = assignedEPPNodes.map((n) => n.metadata?.category || '');
+
+    const missingEPP = worker.requiredEPP.filter(
+      (epp) => !assignedEPPCategories.includes(epp) && !worker.eppIds?.includes(epp),
+    );
+
+    if (missingEPP.length > 0) {
+      reasons.push(`Falta EPP obligatorio: ${missingEPP.join(', ')}`);
+    }
+  }
+
+  const activeEppDueNodes = connectedNodes.filter((n) => {
+    if (canonicalKindOf(n) !== ATTENDANCE_ZK_SIGNAL_IDS.EPP_REPLACEMENT_DUE) return false;
+    const status = String(n.metadata?.status ?? '').toLowerCase().trim();
+    return !RESOLVED_EPP_DUE_STATUSES.has(status);
+  });
+  if (activeEppDueNodes.length > 0) {
+    reasons.push('EPP vencido requiere reemplazo antes de ingresar');
+    activeEppDueNodes.forEach((n) => blockingNodeIds.push(n.id));
+  }
+
+  const eppInspections = connectedNodes
+    .filter((n) => {
+      const kind = canonicalKindOf(n);
+      return kind === ATTENDANCE_ZK_SIGNAL_IDS.EPP_INSPECTION || kind === 'epp_inspection';
+    })
+    .sort((a, b) => eppInspectionTimestamp(b) - eppInspectionTimestamp(a));
+  const latestEppInspection = eppInspections[0];
+  if (latestEppInspection && hasMissingEppClasses(latestEppInspection.metadata?.missingClasses)) {
+    reasons.push('Última inspección de EPP registró elementos faltantes');
+    blockingNodeIds.push(latestEppInspection.id);
+  }
+
+  // 3. Certifications / microtraining based on role
+  const roleLower = String(worker.role || '').toLowerCase();
+  if (
+    roleLower.includes('altura') ||
+    roleLower.includes('eléctrico') ||
+    roleLower.includes('soldador') ||
+    roleLower.includes('operador')
+  ) {
+    const trainingNodes = connectedNodes.filter(
+      (n) =>
+        n.type === NodeType.TRAINING ||
+        n.type === NodeType.DOCUMENT ||
+        canonicalKindOf(n) === ATTENDANCE_ZK_SIGNAL_IDS.MICROTRAINING_COMPLETED,
+    );
+    if (trainingNodes.length === 0) {
+      reasons.push('Falta certificación técnica o capacitación para el cargo');
+    }
+  }
+
+  // Gated behind DEV mode + VITE_DEMO_MODE flag so it never reaches production builds.
+  if (
+    import.meta.env.DEV &&
+    import.meta.env.VITE_DEMO_MODE === 'true' &&
+    String(worker.name || '').toLowerCase().includes('demo block')
+  ) {
+    reasons.push('Bloqueo de demostración activado (modo demo)');
+  }
+
+  return {
+    passed: reasons.length === 0,
+    reasons,
+    blockingNodeIds: [...new Set(blockingNodeIds)],
+  };
+}
+
+export function buildDailyAttendanceCsv(
+  attendanceNodes: readonly RiskNode[],
+  workers: readonly Worker[],
+  todayIsoDate: string,
+): string {
+  const todayNodes = attendanceNodes.filter((n) =>
+    String(n.metadata?.timestamp || '').startsWith(todayIsoDate),
+  );
+  const rows: string[][] = [['Trabajador', 'Rol', 'Evento', 'Hora']];
+  todayNodes.forEach((n) => {
+    const worker = workers.find((w) => w.id === n.metadata?.workerId);
+    rows.push([
+      worker?.name || n.title || 'Desconocido',
+      worker?.role || '',
+      String(n.metadata?.type || n.metadata?.eventType || ''),
+      new Date(String(n.metadata?.timestamp || '')).toLocaleTimeString('es-CL'),
+    ]);
+  });
+  return rows
+    .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+}
+
 export function Attendance() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
@@ -62,19 +244,8 @@ export function Attendance() {
 
   const handleDailyReport = () => {
     const today = new Date().toISOString().split('T')[0];
-    const todayNodes = attendanceNodes.filter(n => (n.metadata?.timestamp || '').startsWith(today));
-    const rows = [['Trabajador', 'Rol', 'Evento', 'Hora']];
-    todayNodes.forEach(n => {
-      const worker = workers?.find(w => w.id === n.metadata?.workerId);
-      rows.push([
-        worker?.name || n.title || 'Desconocido',
-        worker?.role || '',
-        n.metadata?.type || n.metadata?.eventType || '',
-        new Date(n.metadata?.timestamp || '').toLocaleTimeString('es-CL'),
-      ]);
-    });
-    const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob(['' + csv], { type: 'text/csv;charset=utf-8;' });
+    const csv = buildDailyAttendanceCsv(attendanceNodes, workers ?? [], today);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -115,81 +286,32 @@ export function Attendance() {
     }
   };
 
-  const filteredWorkers = workers.filter(w => {
-    const matchesSearch = (w.name || '').toLowerCase().includes(String(searchTerm || '').toLowerCase()) ||
-      (w.role || '').toLowerCase().includes(String(searchTerm || '').toLowerCase());
-    const matchesStatus = statusFilter === 'all' || w.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  const filteredWorkers = useMemo(() => {
+    const queryLower = String(searchTerm || '').toLowerCase();
+    return workers.filter((w) => {
+      const matchesSearch =
+        (w.name || '').toLowerCase().includes(queryLower) ||
+        (w.role || '').toLowerCase().includes(queryLower);
+      const matchesStatus = statusFilter === 'all' || w.status === statusFilter;
+      return matchesSearch && matchesStatus;
+    });
+  }, [workers, searchTerm, statusFilter]);
 
-  const evaluateWorkerAccess = (worker: Worker) => {
-    const reasons: string[] = [];
-    
-    if (!worker.nodeId) {
-      reasons.push('Trabajador no está vinculado a la red neuronal (Sin Node ID)');
-      return { passed: false, reasons };
-    }
-
-    const connectedNodes = getConnectedNodes(worker.nodeId);
-    
-    // 1. Check Medical Clearance (MEDICINE nodes)
-    const medicineNodes = connectedNodes.filter(n => n.type === NodeType.MEDICINE);
-    if (medicineNodes.length === 0) {
-      reasons.push('No registra exámenes médicos ocupacionales');
-    } else {
-      const hasValidExam = medicineNodes.some(exam => {
-        const isApproved = exam.metadata?.status === 'Aprobado' || exam.metadata?.status === 'Apto';
-        const expirationDate = exam.metadata?.expirationDate ? new Date(exam.metadata.expirationDate) : null;
-        const isNotExpired = expirationDate ? expirationDate > new Date() : true;
-        return isApproved && isNotExpired;
-      });
-      
-      if (!hasValidExam) {
-        reasons.push('Examen médico de aptitud vencido o reprobado');
-      }
-    }
-
-    // 2. Check EPPs (EPP nodes)
-    if (worker.requiredEPP && worker.requiredEPP.length > 0) {
-      const assignedEPPNodes = connectedNodes.filter(n => n.type === NodeType.EPP);
-      const assignedEPPCategories = assignedEPPNodes.map(n => n.metadata?.category || '');
-      
-      const missingEPP = worker.requiredEPP.filter(epp => 
-        !assignedEPPCategories.includes(epp) && !worker.eppIds?.includes(epp)
-      );
-      
-      if (missingEPP.length > 0) {
-        reasons.push(`Falta EPP obligatorio: ${missingEPP.join(', ')}`);
-      }
-    }
-
-    // 3. Check Certifications/Training based on role
-    const roleLower = String(worker.role || '').toLowerCase();
-    if (roleLower.includes('altura') || roleLower.includes('eléctrico') || roleLower.includes('soldador') || roleLower.includes('operador')) {
-      const trainingNodes = connectedNodes.filter(n => n.type === NodeType.TRAINING || n.type === NodeType.DOCUMENT);
-      if (trainingNodes.length === 0) {
-        reasons.push('Falta certificación técnica o capacitación para el cargo');
-      }
-    }
-
-    // For demonstration purposes: if the worker's name includes "Demo Block", force a block.
-    // Gated behind DEV mode + VITE_DEMO_MODE flag so it never reaches production builds.
-    if (import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE === 'true' && String(worker.name || '').toLowerCase().includes('demo block')) {
-      reasons.push('Bloqueo de demostración activado (modo demo)');
-    }
-
-    return {
-      passed: reasons.length === 0,
-      reasons
-    };
+  const evaluateWorkerAccess = (worker: Worker): WorkerAccessEvaluation => {
+    const connectedNodes = worker.nodeId ? getConnectedNodes(worker.nodeId) : [];
+    return evaluateWorkerAccessFromNodes(worker, connectedNodes);
   };
 
   const handleCheckIn = async (worker: Worker) => {
+    if (!user?.uid) {
+      showToast('Sesión no autenticada: inicia sesión para registrar asistencia.', 'warning');
+      return;
+    }
     if (!selectedProject || !worker.nodeId) return;
     setLoadingAction(worker.id);
     setActiveWorker(worker);
     setAccessState('scanning');
-    
+
     try {
       // Evaluate Access (Torniquete Virtual)
       const evaluation = evaluateWorkerAccess(worker);
@@ -198,7 +320,7 @@ export function Attendance() {
       if (!evaluation.passed) {
         setAccessState('missing_skill');
         // Log the denied access to the Neural Network
-        await addNode({
+        const denialNode = await addNode({
           type: NodeType.INCIDENT,
           title: `Acceso Denegado: ${worker.name}`,
           description: `Se denegó el acceso al trabajador por incumplimiento de requisitos: ${evaluation.reasons.join(', ')}`,
@@ -209,18 +331,24 @@ export function Attendance() {
             workerId: worker.id,
             type: 'Access-Denied',
             reasons: evaluation.reasons,
+            blockingNodeIds: evaluation.blockingNodeIds,
             timestamp: new Date().toISOString()
           }
         });
+        if (denialNode && evaluation.blockingNodeIds.length > 0) {
+          for (const blockingId of evaluation.blockingNodeIds.slice(0, MAX_BLOCKING_CAUSE_EDGES)) {
+            await addConnection(blockingId, denialNode.id, 'causes');
+          }
+        }
         setLoadingAction(null);
         return; // Stop check-in
       }
 
       setAccessState('granted');
       const now = new Date();
-      
+
       const { handleFirestoreError, OperationType } = await import('../services/firebase');
-      
+
       let docRef;
       try {
         // 1. Save to dedicated attendance collection
@@ -231,7 +359,7 @@ export function Attendance() {
           timestamp: now.toISOString(),
           location: 'Torniquete Principal',
           projectId: selectedProject.id,
-          recordedBy: user?.uid ?? '',
+          recordedBy: user.uid,
           createdAt: serverTimestamp()
         });
       } catch (error) {
@@ -258,7 +386,7 @@ export function Attendance() {
       });
 
       if (attendanceNode) {
-        await addConnection(worker.nodeId, attendanceNode.id);
+        await addConnection(worker.nodeId, attendanceNode.id, 'assigned_to');
       }
     } catch (error) {
       logger.error('Error in check-in', { error });
@@ -268,14 +396,18 @@ export function Attendance() {
   };
 
   const handleCheckOut = async (worker: Worker) => {
+    if (!user?.uid) {
+      showToast('Sesión no autenticada: inicia sesión para registrar asistencia.', 'warning');
+      return;
+    }
     if (!selectedProject || !worker.nodeId) return;
     setLoadingAction(worker.id);
-    
+
     try {
       const now = new Date();
-      
+
       const { handleFirestoreError, OperationType } = await import('../services/firebase');
-      
+
       let docRef;
       try {
         // 1. Save to dedicated attendance collection
@@ -286,7 +418,7 @@ export function Attendance() {
           timestamp: now.toISOString(),
           location: 'Torniquete Principal',
           projectId: selectedProject.id,
-          recordedBy: user?.uid ?? '',
+          recordedBy: user.uid,
           createdAt: serverTimestamp()
         });
       } catch (error) {
@@ -313,7 +445,7 @@ export function Attendance() {
       });
 
       if (attendanceNode) {
-        await addConnection(worker.nodeId, attendanceNode.id);
+        await addConnection(worker.nodeId, attendanceNode.id, 'assigned_to');
       }
     } catch (error) {
       logger.error('Error in check-out', { error });
@@ -326,10 +458,26 @@ export function Attendance() {
     const workerAttendance = attendanceNodes
       .filter(n => n.metadata?.workerId === workerId)
       .sort((a, b) => new Date(b.metadata?.timestamp).getTime() - new Date(a.metadata?.timestamp).getTime());
-    
+
     if (workerAttendance.length === 0) return 'Fuera';
     return workerAttendance[0].metadata?.type === 'Check-In' ? 'Dentro' : 'Fuera';
   };
+
+  const attendanceStats = useMemo(() => {
+    let presentToday = 0;
+    let absent = 0;
+    for (const w of workers) {
+      const workerAttendance = attendanceNodes
+        .filter((n) => n.metadata?.workerId === w.id)
+        .sort((a, b) => new Date(b.metadata?.timestamp).getTime() - new Date(a.metadata?.timestamp).getTime());
+      const st = workerAttendance.length > 0 && workerAttendance[0].metadata?.type === 'Check-In'
+        ? 'Dentro'
+        : 'Fuera';
+      if (st === 'Dentro') presentToday += 1;
+      else absent += 1;
+    }
+    return { presentToday, absent, totalStaff: workers.length };
+  }, [workers, attendanceNodes]);
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6 sm:space-y-8 w-full overflow-hidden box-border">
@@ -474,9 +622,9 @@ export function Attendance() {
       {/* Stats Summary */}
       <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4">
         {[
-          { label: t('attendance.stats.presentToday', 'Presentes Hoy'), value: workers.filter(w => getStatus(w.id) === 'Dentro').length, icon: UserCheck, color: 'text-emerald-500', bg: 'bg-emerald-500/10' },
-          { label: t('attendance.stats.absent', 'Ausentes'), value: workers.filter(w => getStatus(w.id) === 'Fuera').length, icon: UserX, color: 'text-rose-500', bg: 'bg-rose-500/10' },
-          { label: t('attendance.stats.totalStaff', 'Total Dotación'), value: workers.length, icon: UserCheck, color: 'text-blue-500', bg: 'bg-blue-500/10', className: 'col-span-2 md:col-span-1' },
+          { label: t('attendance.stats.presentToday', 'Presentes Hoy'), value: attendanceStats.presentToday, icon: UserCheck, color: 'text-emerald-500', bg: 'bg-emerald-500/10' },
+          { label: t('attendance.stats.absent', 'Ausentes'), value: attendanceStats.absent, icon: UserX, color: 'text-rose-500', bg: 'bg-rose-500/10' },
+          { label: t('attendance.stats.totalStaff', 'Total Dotación'), value: attendanceStats.totalStaff, icon: UserCheck, color: 'text-blue-500', bg: 'bg-blue-500/10', className: 'col-span-2 md:col-span-1' },
         ].map((stat, i) => (
           <div key={i} className={`bg-elevated rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-zinc-100 dark:border-white/5 shadow-sm flex items-center gap-3 sm:gap-4 ${stat.className || ''}`}>
             <div className={`w-10 h-10 sm:w-12 sm:h-12 ${stat.bg} rounded-xl flex items-center justify-center shrink-0`}>

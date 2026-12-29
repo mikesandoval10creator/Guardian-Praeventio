@@ -234,7 +234,7 @@ export async function inspectImage(
 
 /**
  * Convierte un `EppInspectionResult` en un `RiskNodePayload` listo para
- * persistir como ZK node tipo 'epp_inspection'.
+ * persistir como ZK node tipo 'epp-inspection' (alias legacy 'epp_inspection').
  *
  * El nodo se persiste via `writeNodes()` en el flujo normal — el caller
  * NO necesita conocer la mecánica interna del Zettelkasten. La privacy
@@ -285,7 +285,7 @@ export function buildEppInspectionNode(
   );
 
   return {
-    type: 'epp_inspection',
+    type: 'epp-inspection',
     title: `Inspección EPP ${result.missing.length > 0 ? '⚠️ faltantes' : 'OK'}`,
     description:
       `Inspección on-device del trabajador ${ctx.workerUid}` +

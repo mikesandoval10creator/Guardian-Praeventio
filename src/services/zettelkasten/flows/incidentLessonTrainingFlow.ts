@@ -251,7 +251,7 @@ export function createInvestigationOpenedNode(
       `Abierta a las ${input.openedAtIso}.`,
       `Alcance inicial: ${TRUNC(input.scopeNotes, 240)}`,
     ].join('\n'),
-    type: 'investigation-opened',
+    type: 'incident-investigation-opened',
     severity: 'medium',
     metadata: {
       incidentId: input.incidentId,
@@ -330,7 +330,7 @@ export function createLessonPublishedNode(
     ]
       .filter((l): l is string => Boolean(l))
       .join('\n'),
-    type: 'lesson-published',
+    type: 'lessons-learned-published',
     severity: 'info',
     metadata: {
       incidentId: input.incidentId,
@@ -852,9 +852,17 @@ export function computePdcaStatus(
   nodes: ChainNodeRef[],
 ): PdcaStatus {
   const hasReport = nodes.some((n) => n.type === 'incident-reported');
-  const hasOpening = nodes.some((n) => n.type === 'investigation-opened');
+  const hasOpening = nodes.some(
+    (n) =>
+      n.type === 'incident-investigation-opened' ||
+      n.type === 'investigation-opened',
+  );
   const hasRootCause = nodes.some((n) => n.type === 'root-cause-identified');
-  const hasLesson = nodes.some((n) => n.type === 'lesson-published');
+  const hasLesson = nodes.some(
+    (n) =>
+      n.type === 'lessons-learned-published' ||
+      n.type === 'lesson-published',
+  );
   const assignments = nodes.filter((n) => n.type === 'microtraining-assigned');
   const completions = nodes.filter((n) => n.type === 'microtraining-completed');
   const isClosed = nodes.some((n) => n.type === 'incident-investigation-closed');
