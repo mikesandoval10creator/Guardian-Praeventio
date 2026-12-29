@@ -77,6 +77,7 @@ describe('safetyDocTypeForNodeType', () => {
     expect(safetyDocTypeForNodeType('shelter-in-place-triggered')).toBe('emergency_alert');
     expect(safetyDocTypeForNodeType('lockdown-triggered')).toBe('emergency_alert');
     expect(safetyDocTypeForNodeType('rescue-team-dispatched')).toBe('emergency_alert');
+    expect(safetyDocTypeForNodeType('medevac-dispatched')).toBe('emergency_alert');
   });
 
   it('maps the emitted non-catalog kebab ids (CHAIN_TYPES)', () => {

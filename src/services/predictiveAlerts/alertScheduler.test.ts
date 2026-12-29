@@ -53,4 +53,18 @@ describe('alertScheduler', () => {
     expect(payload.data.xpRewardOnAck).toBe(30);
     expect(payload.title).toContain('Praeventio');
   });
+
+  it('uses domain-specific Spanish recommendation for canonical *-alert IDs', () => {
+    const alerts = evaluateProbes({
+      probes: [
+        { id: 'hydrant-alert', threshold: 30, currentValue: 10, forecast: (m) => 10 + 2 * m },
+        { id: 'damflow-alert', threshold: 30, currentValue: 10, forecast: (m) => 10 + 2 * m },
+      ],
+    });
+    expect(alerts).toHaveLength(2);
+    expect(alerts[0].body).toContain('Validar presión de red');
+    expect(alerts[0].body).not.toContain('Reevaluar la tarea.');
+    expect(alerts[1].body).toContain('Inspeccionar dique');
+    expect(alerts[1].body).not.toContain('Reevaluar la tarea.');
+  });
 });

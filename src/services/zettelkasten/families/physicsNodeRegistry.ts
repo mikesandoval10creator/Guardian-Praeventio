@@ -42,11 +42,20 @@ function buildPhysicsNodes(): FamilyNodeSpec[] {
   const out: FamilyNodeSpec[] = [];
   for (const c of BERNOULLI_CASES) {
     for (const suffix of ['q-dynamic', 'dp-static', 'q-flow', 'alert'] as const) {
+      const consumerHints = suffix === 'alert'
+        ? [
+          ...new Set([
+            'src/components/predictive/AlertSchedulerMount.tsx',
+            'src/services/predictiveAlerts/windowedTrigger.ts',
+            ...c.consumers,
+          ]),
+        ]
+        : c.consumers;
       out.push({
         id: `${c.prefix}-${suffix}`,
         description: `${c.label} — ${SUFFIX_DESCRIPTIONS[suffix]}`,
         producerHint: c.producer,
-        consumerHints: c.consumers,
+        consumerHints,
         source: c.source,
       });
     }

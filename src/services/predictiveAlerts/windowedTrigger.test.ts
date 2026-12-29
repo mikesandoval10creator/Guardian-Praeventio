@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, it, expect } from 'vitest';
-import { shouldFireWindowed } from './windowedTrigger';
+import { shouldFireWindowed, RECOMMENDED_ACTIONS_ES } from './windowedTrigger';
 
 describe('shouldFireWindowed', () => {
   const ctx = { currentValue: 10, threshold: 30, generatorId: 'scaffold-uplift' };
@@ -34,5 +34,29 @@ describe('shouldFireWindowed', () => {
   it('returns the recommendedAction provided', () => {
     const d = shouldFireWindowed(ctx, () => 50, { recommendedAction: 'Detener obra' });
     expect(d.recommendedAction).toBe('Detener obra');
+  });
+
+  it('RECOMMENDED_ACTIONS_ES has 1:1 dual-read parity for all 15 canonical *-alert IDs', () => {
+    const pairs: Array<[string, string]> = [
+      ['scaffold-uplift', 'uplift-alert'],
+      ['structural-wind', 'windload-alert'],
+      ['gas-leak-anomaly', 'gasleak-alert'],
+      ['gas-dispersion', 'plumeflow-alert'],
+      ['confined-space-vent', 'hvac-alert'],
+      ['hazmat-pipe', 'hazmatpipe-alert'],
+      ['hidrante-pressure', 'hydrant-alert'],
+      ['misting-suppression', 'misting-alert'],
+      ['mining-extraction', 'mineventuri-alert'],
+      ['respirator-fatigue', 'respirator-alert'],
+      ['pulmonary-altitude', 'altitude-resp-alert'],
+      ['micro-wind-energy', 'microwind-alert'],
+      ['slope-stability', 'soilflow-alert'],
+      ['slam-mesh', 'slamflow-alert'],
+      ['dike-hydrostatic', 'damflow-alert'],
+    ];
+    for (const [legacy, canonical] of pairs) {
+      expect(RECOMMENDED_ACTIONS_ES[canonical], canonical).toBeTruthy();
+      expect(RECOMMENDED_ACTIONS_ES[canonical], canonical).toBe(RECOMMENDED_ACTIONS_ES[legacy]);
+    }
   });
 });
