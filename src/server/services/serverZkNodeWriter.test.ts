@@ -140,4 +140,44 @@ describe('serverWriteNodes', () => {
       Object.keys(H.db!._dump()).filter((path) => path.startsWith('audit_logs/')),
     ).toHaveLength(1);
   });
+
+  it('blocks nodes exceeding MAX_CHAIN_DEPTH (4) while allowing depth 3 (PR 7-A)', async () => {
+    H.db!._seed('projects/p1', { tenantId: 't1' });
+    const tooDeep = {
+      ...NODE,
+      title: 'Cadena excesiva',
+      metadata: { ...NODE.metadata, causationDepth: 4 },
+    } as RiskNodePayload;
+    const atLimit = {
+      ...NODE,
+      title: 'Cadena en el límite',
+      metadata: { ...NODE.metadata, causationDepth: 3 },
+    } as RiskNodePayload;
+
+    const r = await serverWriteNodes([tooDeep, atLimit], { projectId: 'p1' }, { createdBy: 'u1' });
+    expect(r.ok).toBe(true);
+    expect(r.ids).toHaveLength(1);
+    const legacyRows = Object.keys(H.db!._dump()).filter((k) =>
+      k.startsWith('zettelkasten_nodes/'),
+    );
+    expect(legacyRows).toHaveLength(1);
+
+    const onceBlocked = await serverCreateNodeOnce(
+      tooDeep,
+      { projectId: 'p1' },
+      { createdBy: 'u1' },
+      'blocked-key',
+    );
+    expect(onceBlocked).toEqual({ ok: false, id: '', created: false });
+  });
+
+  it('deduplicates identical nodes within the same batch (PR 7-A)', async () => {
+    H.db!._seed('projects/p1', { tenantId: 't1' });
+    const r = await serverWriteNodes([NODE, NODE], { projectId: 'p1' }, { createdBy: 'u1' });
+    expect(r.ok).toBe(true);
+    expect(r.ids).toHaveLength(1);
+    expect(
+      Object.keys(H.db!._dump()).filter((path) => path.startsWith('audit_logs/')),
+    ).toHaveLength(1);
+  });
 });

@@ -25,6 +25,10 @@ import {
   materializeNode,
   canonicalNodePath,
 } from '../../services/zettelkasten/canonical/materializer.js';
+import {
+  checkChainDepthGuard,
+  MAX_CHAIN_DEPTH,
+} from '../../services/zettelkasten/writeGuards.js';
 import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 import type {
   WriteContext,
@@ -71,6 +75,17 @@ export async function serverCreateNodeOnce(
   actor: ZkWriteActor,
   stableKey: string,
 ): Promise<CreateNodeOnceResult> {
+  const depthCheck = checkChainDepthGuard(node.metadata);
+  if (!depthCheck.allowed) {
+    logger.warn?.('serverCreateNodeOnce.chain_depth_exceeded', {
+      projectId: ctx.projectId,
+      type: node.type,
+      depth: depthCheck.depth,
+      maxDepth: MAX_CHAIN_DEPTH,
+    });
+    return { ok: false, id: '', created: false };
+  }
+
   const db = getFirestore();
   const { projectId } = ctx;
   const id = createHash('sha256')
@@ -216,8 +231,24 @@ export async function serverWriteNodes(
   }
 
   const ids: string[] = [];
+  const seenIds = new Set<string>();
   for (const node of nodes) {
+    const depthCheck = checkChainDepthGuard(node.metadata);
+    if (!depthCheck.allowed) {
+      logger.warn?.('serverWriteNodes.chain_depth_exceeded', {
+        projectId,
+        type: node.type,
+        depth: depthCheck.depth,
+        maxDepth: MAX_CHAIN_DEPTH,
+      });
+      continue;
+    }
+
     const id = await nodeIdFor(node, projectId);
+    if (seenIds.has(id)) {
+      continue;
+    }
+    seenIds.add(id);
     ids.push(id);
 
     // 1. Legacy write — the source of truth (mirrors zettelkasten.ts:242-259).
