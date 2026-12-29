@@ -324,6 +324,10 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   'epp-replacement-due': 'EPP',
   'man-down-confirmed': 'Emergencia',
   'permit-expired': 'Hallazgo',
+  // Alta de nodo (540 → 541) — `engineering-control` es un Control de ingenieria
+  // de la jerarquia de controles, no un 'Riesgo'. Emitido por
+  // engineeringControlMitigatesProjector.ts; el guardrail exige entrada explicita.
+  'engineering-control': 'Control',
 };
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
