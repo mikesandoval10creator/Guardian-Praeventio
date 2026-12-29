@@ -22,7 +22,9 @@ import type { RiskNodePayload, RiskNodeSeverity, RiskNodeType } from '../types.j
 import { ACCEPTED_NODE_TYPE_IDS } from '../nodeTypes.js';
 // PR v5 — módulo hoja (0 imports) para compartir el mapa de alias con el cliente sin arrastrar los registries.
 import { resolveCanonicalKind } from '../canonicalKindAlias.js';
+import { resolveGraphLayer, type GraphLayer } from '../graphLayer.js';
 export { resolveCanonicalKind } from '../canonicalKindAlias.js';
+export type { GraphLayer } from '../graphLayer.js';
 
 // ────────────────────────────────────────────────────────────────────────
 // Public types
@@ -39,6 +41,8 @@ export interface CanonicalNode {
   connections: string[];
   projectId?: string;
   isPublic?: boolean;
+  /** F6-6a — Root two-lane classification ('structural' | 'event'). */
+  graphLayer: GraphLayer;
   createdAt: string;
   updatedAt: string;
   /** Severity propagada al doc para queries eficientes. */
@@ -376,23 +380,30 @@ export function materializeNode(input: MaterializeInput): CanonicalNode {
       ? incomingSourceType
       : undefined;
 
+  const canonicalType = bernoulliTypeToCanonicalNodeType(input.payload.type);
+  const canonicalKind = resolveCanonicalKind(input.payload.type);
   const metadata: Record<string, unknown> = {
     ...input.payload.metadata,
     references: input.payload.references,
     sourceType: input.payload.type, // ← NO TOCAR (round-trip dematerializeNode)
-    canonicalKind: resolveCanonicalKind(input.payload.type),
+    canonicalKind,
     ...(flowStage !== undefined ? { flowStage } : {}),
   };
 
   return {
     id: input.zkNodeId,
-    type: bernoulliTypeToCanonicalNodeType(input.payload.type),
+    type: canonicalType,
     title: input.payload.title,
     description: input.payload.description,
     tags: uniqueTags,
     metadata,
     connections: [...input.payload.connections],
     projectId: input.projectId,
+    graphLayer: resolveGraphLayer({
+      type: canonicalType,
+      canonicalKind,
+      sourceType: input.payload.type,
+    }),
     createdAt: input.createdAt ?? nowIso,
     updatedAt: input.updatedAt ?? nowIso,
     severity: input.payload.severity,

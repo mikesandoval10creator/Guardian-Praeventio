@@ -15,6 +15,7 @@ import {
 import { logger } from '../../utils/logger.js';
 import { NodeType } from '../../types/index.js';
 import { EDGE_TYPES, buildEdge, type EdgeType } from '../../services/zettelkasten/edges.js';
+import { resolveGraphLayer } from '../../services/zettelkasten/graphLayer.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
 
@@ -150,6 +151,15 @@ export function registerZettelkastenGraphMutationRoutes(router: Router): void {
             ...node,
             projectId,
             ...(projectTenantId !== undefined ? { tenantId: projectTenantId } : {}),
+            graphLayer: resolveGraphLayer({
+              type: node.type,
+              canonicalKind: typeof node.metadata?.canonicalKind === 'string'
+                ? node.metadata.canonicalKind
+                : undefined,
+              sourceType: typeof node.metadata?.sourceType === 'string'
+                ? node.metadata.sourceType
+                : undefined,
+            }),
             metadata: { ...node.metadata, authorId: uid },
             createdAt: now,
             updatedAt: now,
@@ -219,6 +229,7 @@ export function registerZettelkastenGraphMutationRoutes(router: Router): void {
             const upgraded = applyMigrations(data) as Record<string, unknown>;
             txn.update(refs[i], {
               schemaVersion: upgraded.schemaVersion,
+              graphLayer: upgraded.graphLayer,
               tags: upgraded.tags,
               connections: upgraded.connections,
               metadata: upgraded.metadata,

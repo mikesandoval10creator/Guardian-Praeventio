@@ -150,7 +150,8 @@ describe('controlNodeIdFor & buildControlNodeDoc', () => {
 
     expect(doc.id).toBe(id);
     expect(doc.type).toBe('Control');
-    expect(doc.schemaVersion).toBe(5);
+    expect(doc.graphLayer).toBe('structural');
+    expect(doc.schemaVersion).toBe(6);
     expect(doc.projectId).toBe('proj-1');
     expect(doc.tenantId).toBe('t-1');
     expect(doc.metadata.controlId).toBe('ctrl/01');

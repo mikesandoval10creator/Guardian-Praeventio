@@ -792,6 +792,16 @@
         { "fieldPath": "type", "order": "ASCENDING" },
         { "fieldPath": "updatedAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "_comment": "F6-6a — Two-lane graphLayer queries (structural anchors vs event stream): where('projectId','==',P) + where('graphLayer','==',L) + orderBy('updatedAt','desc'). Requires manual deploy: firebase deploy --only firestore:indexes (no CI step deploys indexes).",
+      "collectionGroup": "nodes",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "projectId", "order": "ASCENDING" },
+        { "fieldPath": "graphLayer", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [
