@@ -562,4 +562,27 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
     expect(climateNode.graphLayer).toBe('event');
     expect(climateNode.metadata.sourceType).toBe('heat-wave-window');
   });
+
+  it('F8-1: OHS normativa trunks and articles materialize as Normativa on structural lane', () => {
+    for (const id of ['norma-DS-594', 'norma-DS-594-Art-65']) {
+      const node = materializeNode({
+        zkNodeId: `zk-${id}`,
+        projectId: 'p1',
+        tenantId: 't1',
+        payload: {
+          title: `Titulo ${id}`,
+          description: `Descripcion ${id}`,
+          type: id as never,
+          severity: 'info',
+          metadata: { source: 'DS-594' },
+          connections: ['p1'],
+          references: ['DS-594'],
+        },
+        now: NOW,
+      });
+      expect(node.type).toBe('Normativa');
+      expect(node.graphLayer).toBe('structural');
+      expect(node.metadata.canonicalKind).toBe(id);
+    }
+  });
 });

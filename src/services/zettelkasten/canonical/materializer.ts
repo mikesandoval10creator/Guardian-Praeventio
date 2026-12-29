@@ -23,6 +23,7 @@ import { ACCEPTED_NODE_TYPE_IDS } from '../nodeTypes.js';
 // PR v5 — módulo hoja (0 imports) para compartir el mapa de alias con el cliente sin arrastrar los registries.
 import { resolveCanonicalKind } from '../canonicalKindAlias.js';
 import { resolveGraphLayer, type GraphLayer } from '../graphLayer.js';
+import { OHS_NORMATIVA_NODES } from '../families/ohsNormativaNodeRegistry.js';
 export { resolveCanonicalKind } from '../canonicalKindAlias.js';
 export type { GraphLayer } from '../graphLayer.js';
 
@@ -335,6 +336,9 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   // de la jerarquia de controles, no un 'Riesgo'. Emitido por
   // engineeringControlMitigatesProjector.ts; el guardrail exige entrada explicita.
   'engineering-control': 'Control',
+  // PR F8-1 (Ola 4) — Catálogo OHS & Normativa (80 tipos `norma-*`).
+  // Evita que las normas sembradas caigan al fallback 'Riesgo'.
+  ...Object.fromEntries(OHS_NORMATIVA_NODES.map((n) => [n.id, 'Normativa'])),
 };
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
