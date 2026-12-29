@@ -39,7 +39,23 @@ describe('<AuditExpressButton />', () => {
     fireEvent.click(screen.getByTestId('audit-express-button'));
     const ready = await screen.findByTestId('audit-express-ready');
     expect(ready.getAttribute('href')).toBe('https://storage.cloud/zip');
+    expect(ready.getAttribute('target')).toBe('_blank');
+    expect(ready.getAttribute('rel')).toBe('noopener noreferrer');
     expect(ready).toHaveTextContent(/Descargar Índice/);
+  });
+
+  it('estado ready con blob: URL omite target="_blank" para evitar bloqueo en WebView', async () => {
+    const onRequest = vi.fn().mockResolvedValue({
+      downloadUrl: 'blob:https://app.local/1234',
+      fileName: 'Auditoria_p1.pdf',
+    });
+    render(<AuditExpressButton projectId="p1" onRequest={onRequest} />);
+    fireEvent.click(screen.getByTestId('audit-express-button'));
+    const ready = await screen.findByTestId('audit-express-ready');
+    expect(ready.getAttribute('href')).toBe('blob:https://app.local/1234');
+    expect(ready.getAttribute('download')).toBe('Auditoria_p1.pdf');
+    expect(ready.getAttribute('target')).toBeNull();
+    expect(ready.getAttribute('rel')).toBeNull();
   });
 
   it('onReady callback se invoca con url y expiresAt', async () => {

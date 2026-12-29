@@ -1,6 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { NodeType, type RiskNode } from '../../types';
-import { buildExpressBundleData } from './expressBundlePayload';
+import type { ZkEdge } from '../zettelkasten/edges';
+import {
+  buildExpressBundleData,
+  extractRelationalAuditChains,
+} from './expressBundlePayload';
+
+function edge(overrides: Pick<ZkEdge, 'id' | 'fromNodeId' | 'toNodeId' | 'type' | 'inverseType'> & Partial<ZkEdge>): ZkEdge {
+  return {
+    createdAt: '2026-07-30T10:00:00.000Z',
+    createdBy: 'system',
+    tenantId: 't1',
+    projectId: 'p1',
+    ...overrides,
+  };
+}
 
 function node(overrides: Partial<RiskNode> & Pick<RiskNode, 'id' | 'type' | 'title'>): RiskNode {
   return {
@@ -146,6 +160,96 @@ describe('buildExpressBundleData', () => {
       }),
       expect.objectContaining({
         category: 'training', light: 'red', criticalItemIds: ['training-expired'],
+      }),
+    ]));
+  });
+
+  it('extracts mitigates + documented_by ZK chains and upgrades audits to green when fully documented', () => {
+    const nodes = [
+      node({
+        id: 'risk-iper-1', type: NodeType.FINDING, title: 'Hallazgo caída de altura', projectId: 'p1',
+        metadata: { canonicalKind: 'iper-finding', severity: 'high' },
+      }),
+      node({
+        id: 'ctrl-1', type: NodeType.CONTROL, title: 'Baranda perimetral', projectId: 'p1',
+        metadata: { canonicalKind: 'estandar-operacional' },
+      }),
+      node({
+        id: 'audit-chain-1', type: NodeType.REPORT, title: 'Verificación cadena hash', projectId: 'p1',
+        metadata: { canonicalKind: 'audit-chain-verified', status: 'Completada' },
+      }),
+      node({
+        id: 'photo-1', type: NodeType.DOCUMENT, title: 'Foto baranda', projectId: 'p1',
+        metadata: {
+          evidenceType: 'photo', storageUrl: 'https://storage/baranda.jpg',
+          takenAt: '2026-07-30T12:00:00.000Z',
+        },
+      }),
+    ];
+    const edges: ZkEdge[] = [
+      edge({ id: 'e1', fromNodeId: 'ctrl-1', toNodeId: 'risk-iper-1', type: 'mitigates', inverseType: 'mitigated_by' }),
+      edge({ id: 'e2', fromNodeId: 'ctrl-1', toNodeId: 'audit-chain-1', type: 'documented_by', inverseType: 'documents' }),
+      edge({ id: 'e3', fromNodeId: 'ctrl-1', toNodeId: 'photo-1', type: 'documented_by', inverseType: 'documents' }),
+      // Edge from another project must be ignored.
+      edge({ id: 'e-foreign', fromNodeId: 'ctrl-1', toNodeId: 'risk-iper-1', type: 'mitigates', inverseType: 'mitigated_by', projectId: 'p2' }),
+    ];
+
+    const chains = extractRelationalAuditChains(nodes, edges, 'p1');
+    expect(chains).toEqual([
+      {
+        riskId: 'risk-iper-1',
+        riskTitle: 'Hallazgo caída de altura',
+        controlId: 'ctrl-1',
+        controlTitle: 'Baranda perimetral',
+        controlKind: 'estandar-operacional',
+        evidenceIds: ['audit-chain-1', 'photo-1'],
+        evidenceTitles: ['Verificación cadena hash', 'Foto baranda'],
+      },
+    ]);
+
+    const data = buildExpressBundleData(nodes, 'p1', new Date('2026-07-30T14:00:00.000Z'), edges);
+    expect(data.iperMatrix).toEqual([
+      {
+        id: 'risk-iper-1',
+        risk: 'Hallazgo caída de altura',
+        severity: 'high',
+        mitigation: 'Control: Baranda perimetral (documentado por: Verificación cadena hash, Foto baranda)',
+      },
+    ]);
+    expect(data.complianceSnapshot.byCategory).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        category: 'audits',
+        light: 'green',
+        warningCount: 0,
+      }),
+    ]));
+  });
+
+  it('does not upgrade audits to green when mitigating control lacks documented_by evidence', () => {
+    const nodes = [
+      node({
+        id: 'risk-1', type: NodeType.RISK, title: 'Riesgo eléctrico', projectId: 'p1',
+        metadata: { canonicalKind: 'matriz-iper', severity: 'critical' },
+      }),
+      node({
+        id: 'ctrl-legacy', type: NodeType.CONTROL, title: 'Enclavamiento LOTO', projectId: 'p1',
+        metadata: { sourceType: 'engineering-control' },
+      }),
+      node({
+        id: 'audit-1', type: NodeType.AUDIT, title: 'Auditoría interna', projectId: 'p1',
+        metadata: { canonicalKind: 'auditoria-interna', status: 'Completada' },
+      }),
+    ];
+    const edges: ZkEdge[] = [
+      edge({ id: 'e1', fromNodeId: 'ctrl-legacy', toNodeId: 'risk-1', type: 'mitigates', inverseType: 'mitigated_by' }),
+    ];
+
+    const data = buildExpressBundleData(nodes, 'p1', new Date('2026-07-30T14:00:00.000Z'), edges);
+    expect(data.iperMatrix[0]?.mitigation).toBe('Control: Enclavamiento LOTO');
+    expect(data.complianceSnapshot.byCategory).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        category: 'audits',
+        light: 'yellow',
       }),
     ]));
   });
