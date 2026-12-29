@@ -61,9 +61,10 @@ export function generateMiningExtractionNode(
       `Sensor ${sensors.sensorId}: ${sensors.measuredPpm} ppm (OEL ${sensors.oelPpm} ppm).`,
       'Ref.: DS 594 Art. 32, DS 132 Art. 75.',
     ].join('\n'),
-    type: 'mining-extraction',
+    type: 'mineventuri-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'mining-extraction',
       flowM3S,
       ach,
       ventilationOk,

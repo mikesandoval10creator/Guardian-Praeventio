@@ -57,9 +57,10 @@ export function generateHazmatPipeNode(
       cavitates ? 'CAVITACIÓN: detener bomba y revisar NPSH.' : 'Presión negativa: ingreso de aire posible.',
       'Ref.: DS 43/2015, NFPA 30.',
     ].join('\n'),
-    type: 'hazmat-pipe',
+    type: 'hazmatpipe-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'hazmat-pipe',
       downstreamPa,
       dynamicTermPa: dynamicTerm,
       hydrostaticPa: hydrostatic,

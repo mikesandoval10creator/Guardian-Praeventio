@@ -10,7 +10,8 @@ describe('generateRespiratorFatigueNode (NIOSH 42 CFR Part 84)', () => {
     );
     // Δp = 800 * 0.002 * 1.2 = 1.92 Pa > 1.0
     expect(node).not.toBeNull();
-    expect(node?.type).toBe('respirator-fatigue');
+    expect(node?.type).toBe('respirator-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('respirator-fatigue');
   });
 
   it('returns null at resting flow well within NIOSH limit', () => {

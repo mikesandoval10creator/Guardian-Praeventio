@@ -9,7 +9,8 @@ describe('generateStructuralWindNode (NCh 432 Of.71)', () => {
       { maxForceN: 5_000 },
     );
     expect(node).not.toBeNull();
-    expect(node?.type).toBe('structural-wind');
+    expect(node?.type).toBe('windload-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('structural-wind');
   });
 
   it('returns null when 30 km/h is well below NCh 432 limit', () => {

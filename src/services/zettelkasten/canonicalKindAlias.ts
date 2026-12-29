@@ -12,6 +12,22 @@
 export const CANONICAL_KIND_ALIASES: Readonly<Record<string, string>> = {
   'investigation-opened': 'incident-investigation-opened',
   'lesson-published': 'lessons-learned-published',
+  // PR F8-2 (Ola 4) — 15 legacy Bernoulli generator IDs -> canonical `*-alert` IDs.
+  'hidrante-pressure': 'hydrant-alert',
+  'misting-suppression': 'misting-alert',
+  'scaffold-uplift': 'uplift-alert',
+  'confined-space-vent': 'hvac-alert',
+  'gas-leak-anomaly': 'gasleak-alert',
+  'mining-extraction': 'mineventuri-alert',
+  'hazmat-pipe': 'hazmatpipe-alert',
+  'structural-wind': 'windload-alert',
+  'respirator-fatigue': 'respirator-alert',
+  'pulmonary-altitude': 'altitude-resp-alert',
+  'micro-wind-energy': 'microwind-alert',
+  'slope-stability': 'soilflow-alert',
+  'slam-mesh': 'slamflow-alert',
+  'dike-hydrostatic': 'damflow-alert',
+  'gas-dispersion': 'plumeflow-alert',
 };
 
 export function resolveCanonicalKind(rawType: string): string {

@@ -12,12 +12,12 @@ export { generateMiningExtractionNode } from './miningVenturi';
 export { generateHazmatPipeNode } from './hazmatPipePressure';
 export { generateStructuralWindNode } from './structuralWindLoad';
 export { generateRespiratorFatigueNode } from './respiratorFatigue';
-export { generatePulmonaryNode } from './pulmonaryAltitude';
+export { generatePulmonaryNode, generateAltitudeHypoxiaNode } from './pulmonaryAltitude';
 export { generateMicroWindNode } from './microWindEnergy';
-export { generateSlopeStabilityNode } from './slopeStabilityAfterRain';
+export { generateSlopeStabilityNode, generateSlopeInstabilityNode } from './slopeStabilityAfterRain';
 export { generateSlamMeshNode } from './slamPhotogrammetryNode';
-export { generateDikeNode } from './dikeHydrostaticMonitor';
-export { generateGasDispersionNode } from './gasDispersionCloud';
+export { generateDikeNode, generateDikeGeotechNodes } from './dikeHydrostaticMonitor';
+export { generateGasDispersionNode, generateGasDispersionPlumeNodes } from './gasDispersionCloud';
 
 import { generateHidrantePressureNode } from './hidranteFireNetwork';
 import { generateMistingNode } from './mistingDustSuppression';

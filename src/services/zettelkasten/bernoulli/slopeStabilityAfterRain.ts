@@ -59,9 +59,10 @@ export function generateSlopeStabilityNode(
       `Presión hidrostática (z=${submergedDepth.toFixed(1)} m): ${(hydrostaticPa / 1000).toFixed(1)} kPa.`,
       'Ref.: DS 132 Art. 32, Eurocódigo 7.',
     ].join('\n'),
-    type: 'slope-stability',
+    type: 'soilflow-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'slope-stability',
       saturatedReposeRad,
       slopeOverRepose,
       hydrostaticPa,
@@ -70,5 +71,23 @@ export function generateSlopeStabilityNode(
     },
     connections: [material.id, slope.id],
     references: ['DS 132 Art. 32', 'Eurocódigo 7'],
+  };
+}
+
+/**
+ * PR F8-2 (Ola 4) — Emite el nodo geotécnico canónico `slope-instability`
+ * cuando `generateSlopeStabilityNode` detecta inestabilidad post-lluvia.
+ */
+export function generateSlopeInstabilityNode(
+  material: SlopeMaterial,
+  slope: SlopeGeometry,
+  hydrostatic: HydrostaticContext,
+): RiskNodePayload | null {
+  const base = generateSlopeStabilityNode(material, slope, hydrostatic);
+  if (!base) return null;
+  return {
+    ...base,
+    type: 'slope-instability',
+    title: 'Inestabilidad de talud detectada post-lluvia',
   };
 }

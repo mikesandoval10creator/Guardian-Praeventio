@@ -9,7 +9,8 @@ describe('generateHidrantePressureNode (NCh 1646 / NFPA 14)', () => {
       { ambientPressurePa: 101_325 },
     );
     expect(node).not.toBeNull();
-    expect(node?.type).toBe('hidrante-pressure');
+    expect(node?.type).toBe('hydrant-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('hidrante-pressure');
     expect(['high', 'critical']).toContain(node?.severity);
   });
 

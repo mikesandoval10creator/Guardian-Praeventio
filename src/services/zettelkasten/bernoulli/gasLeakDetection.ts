@@ -68,9 +68,10 @@ export function generateGasLeakNode(
       `Exceso: ${(anomalyRatio * 100).toFixed(0)}% — activar appMode='emergency' antes de alcanzar LEL ${gasType.lelVolPercent}% vol.`,
       'Ref.: DS 66/2007, NCh Elec.4/2003, ANSI/API 1109.',
     ].join('\n'),
-    type: 'gas-leak-anomaly',
+    type: 'gasleak-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'gas-leak-anomaly',
       eAJKg: eA,
       eBJKg: eB,
       deltaEObservedJKg: deltaEObserved,

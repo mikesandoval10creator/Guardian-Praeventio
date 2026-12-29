@@ -59,9 +59,10 @@ export function generateDikeNode(
       `Peor caso: ${worst.id} → esperado ${(worst.expectedPa / 1000).toFixed(1)} kPa, medido ${(worst.measuredPa / 1000).toFixed(1)} kPa (caída ${(worst.deviation * 100).toFixed(0)}%).`,
       'Ref.: DS 248/2007, Resolución 1500 SERNAGEOMIN.',
     ].join('\n'),
-    type: 'dike-hydrostatic',
+    type: 'damflow-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'dike-hydrostatic',
       anomalyCount: anomalies.length,
       worstSensorId: worst.id,
       worstDeviation: worst.deviation,
@@ -71,4 +72,32 @@ export function generateDikeNode(
     connections: [dike.id, ...anomalies.map((a) => a.id)],
     references: ['DS 248/2007', 'Resolución 1500 SERNAGEOMIN'],
   };
+}
+
+/**
+ * PR F8-2 (Ola 4) — Emite los nodos geotécnicos canónicos de dique/relave
+ * (`piezometer-anomaly` y, cuando `worstDeviation > 0.3`, `seepage-zone`).
+ */
+export function generateDikeGeotechNodes(
+  dike: Dike,
+  sensors: PiezometerReading[],
+): RiskNodePayload[] {
+  const base = generateDikeNode(dike, sensors);
+  if (!base) return [];
+  const nodes: RiskNodePayload[] = [
+    {
+      ...base,
+      type: 'piezometer-anomaly',
+      title: 'Anomalía de piezómetro en dique/tranque',
+    },
+  ];
+  const worstDeviation = Number(base.metadata.worstDeviation ?? 0);
+  if (worstDeviation > 0.3) {
+    nodes.push({
+      ...base,
+      type: 'seepage-zone',
+      title: 'Zona de filtración probable en obra hidráulica',
+    });
+  }
+  return nodes;
 }

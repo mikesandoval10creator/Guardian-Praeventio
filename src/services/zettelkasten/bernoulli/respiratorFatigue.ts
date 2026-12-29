@@ -50,9 +50,12 @@ export function generateRespiratorFatigueNode(
       `Ratio: ${ratio.toFixed(2)} — relevar antes del fin de turno.`,
       'Ref.: NIOSH 42 CFR Part 84, DS 594 Art. 53.',
     ].join('\n'),
-    type: 'respirator-fatigue',
+    type: 'respirator-alert',
     severity,
-    metadata: { dropPa, adjustedDrop, ratio, temperatureC: ambient.temperatureC },
+    metadata: {
+      legacyGeneratorType: 'respirator-fatigue',
+      dropPa, adjustedDrop, ratio, temperatureC: ambient.temperatureC,
+    },
     connections: [worker.id, mask.id],
     references: ['NIOSH 42 CFR Part 84', 'DS 594 Art. 53'],
   };
