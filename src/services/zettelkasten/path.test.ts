@@ -4,6 +4,8 @@ import {
   findShortestPath,
   findPathToAny,
   reachableWithin,
+  extractNeighborhood,
+  extractZkNeighborhood,
 } from "./path.js";
 import type { ZkEdge } from "./edges.js";
 
@@ -151,5 +153,115 @@ describe("reachableWithin", () => {
   it("termina antes si el frontier se agota", () => {
     const edges = [e("A", "B")];
     expect(reachableWithin([A, B], edges, "A", 10)).toEqual(new Set(["A", "B"]));
+  });
+});
+
+describe("extractNeighborhood", () => {
+  it("retorna vacio si centerId no pertenece a nodeIds", () => {
+    const res = extractNeighborhood(["A", "B"], [{ source: "A", target: "B" }], "ghost");
+    expect(res.nodeIds.size).toBe(0);
+    expect(res.depths.size).toBe(0);
+    expect(res.truncated).toBe(false);
+  });
+
+  it("respeta maxDepth 0, 1, 2 y 3 y maneja ciclos sin bucles infinitos", () => {
+    const links = [
+      { source: "A", target: "B" },
+      { source: "B", target: "C" },
+      { source: "C", target: "D" },
+      { source: "D", target: "A" }, // ciclo hacia atrás
+      { source: "B", target: "B" }, // self-loop ignorado
+    ];
+    const r0 = extractNeighborhood(["A", "B", "C", "D"], links, "A", { maxDepth: 0 });
+    expect(r0.nodeIds).toEqual(new Set(["A"]));
+    expect(r0.depths.get("A")).toBe(0);
+
+    const r1 = extractNeighborhood(["A", "B", "C", "D"], links, "A", {
+      maxDepth: 1,
+      direction: "outgoing",
+    });
+    expect(r1.nodeIds).toEqual(new Set(["A", "B"]));
+    expect(r1.depths.get("B")).toBe(1);
+
+    const r2 = extractNeighborhood(["A", "B", "C", "D"], links, "A", {
+      maxDepth: 2,
+      direction: "outgoing",
+    });
+    expect(r2.nodeIds).toEqual(new Set(["A", "B", "C"]));
+    expect(r2.depths.get("C")).toBe(2);
+
+    const r3 = extractNeighborhood(["A", "B", "C", "D"], links, "A", {
+      maxDepth: 3,
+      direction: "outgoing",
+    });
+    expect(r3.nodeIds).toEqual(new Set(["A", "B", "C", "D"]));
+    expect(r3.depths.get("D")).toBe(3);
+    expect(r3.truncated).toBe(false);
+  });
+
+  it("soporta direction both, outgoing e incoming", () => {
+    const links = [
+      { source: "A", target: "B" },
+      { source: "B", target: "C" },
+    ];
+    expect(
+      extractNeighborhood(["A", "B", "C"], links, "B", { maxDepth: 1, direction: "outgoing" })
+        .nodeIds,
+    ).toEqual(new Set(["B", "C"]));
+    expect(
+      extractNeighborhood(["A", "B", "C"], links, "B", { maxDepth: 1, direction: "incoming" })
+        .nodeIds,
+    ).toEqual(new Set(["B", "A"]));
+    expect(
+      extractNeighborhood(["A", "B", "C"], links, "B", { maxDepth: 1, direction: "both" }).nodeIds,
+    ).toEqual(new Set(["A", "B", "C"]));
+  });
+
+  it("ignora enlaces colgantes hacia nodos ausentes", () => {
+    const links = [
+      { source: "A", target: "ghost" },
+      { source: "ghost", target: "B" },
+      { source: "A", target: "C" },
+    ];
+    const res = extractNeighborhood(["A", "B", "C"], links, "A", { maxDepth: 3 });
+    expect(res.nodeIds).toEqual(new Set(["A", "C"]));
+    expect(res.truncated).toBe(false);
+  });
+
+  it("acota en maxNodes y marca truncated honestamente", () => {
+    const links = [
+      { source: "A", target: "B" },
+      { source: "A", target: "C" },
+      { source: "A", target: "D" },
+    ];
+    const capped = extractNeighborhood(["A", "B", "C", "D"], links, "A", {
+      maxDepth: 2,
+      maxNodes: 3,
+    });
+    expect(capped.nodeIds.size).toBe(3);
+    expect(capped.truncated).toBe(true);
+
+    const exact = extractNeighborhood(["A", "B", "C", "D"], links, "A", {
+      maxDepth: 2,
+      maxNodes: 4,
+    });
+    expect(exact.nodeIds.size).toBe(4);
+    expect(exact.truncated).toBe(false);
+  });
+});
+
+describe("extractZkNeighborhood", () => {
+  it("excluye aristas expiradas (effectiveWeight === 0)", () => {
+    const now = Date.now();
+    const edges = [e("A", "B"), expiredEdge("B", "C", now), e("A", "D")];
+    const res = extractZkNeighborhood([A, B, C, D], edges, "A", {
+      maxDepth: 3,
+      direction: "outgoing",
+      now,
+    });
+    expect(res.nodeIds).toEqual(new Set(["A", "B", "D"]));
+    expect(res.depths.get("B")).toBe(1);
+    expect(res.depths.get("D")).toBe(1);
+    expect(res.truncated).toBe(false);
   });
 });

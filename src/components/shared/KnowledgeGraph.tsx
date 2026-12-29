@@ -7,6 +7,11 @@ import { useProject } from '../../contexts/ProjectContext';
 import { useFirebase } from '../../contexts/FirebaseContext';
 import { NodeType, RiskNode } from '../../types';
 import { effectiveWeight, type EdgeType, type ZkEdge } from '../../services/zettelkasten/edges';
+import {
+  extractNeighborhood,
+  DEFAULT_NEIGHBORHOOD_MAX_DEPTH,
+  DEFAULT_NEIGHBORHOOD_MAX_NODES,
+} from '../../services/zettelkasten/path';
 import { resolveEffectiveCanonicalKind } from '../../services/zettelkasten/canonicalKindAlias';
 import {
   buildContextualActions,
@@ -273,6 +278,7 @@ export function KnowledgeGraph({
   const [is3D, setIs3D] = useState(false);
   const [isZenMode, setIsZenMode] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [focusDepth, setFocusDepth] = useState<1 | 2 | 3>(DEFAULT_NEIGHBORHOOD_MAX_DEPTH as 1 | 2 | 3);
   const [showQR, setShowQR] = useState(false);
   const [filter, setFilter] = useState<NodeType | 'all' | 'orphan'>('all');
   const [canonicalKindFilter, setCanonicalKindFilter] = useState<string>('all');
@@ -373,33 +379,26 @@ export function KnowledgeGraph({
     return [...kinds].sort();
   }, [baseGraph.nodes]);
 
+  const focusCenterId = focusMode && selectedNode ? selectedNode.id : null;
+  const neighborhoodSlice = useMemo(() => {
+    if (!focusCenterId) return null;
+    const nodeIds = baseGraph.nodes.map((n) => n.id);
+    const links = baseGraph.links.map((l) => ({
+      source: linkEndpointId(l.source as string | RFGNode),
+      target: linkEndpointId(l.target as string | RFGNode),
+    }));
+    return extractNeighborhood(nodeIds, links, focusCenterId, {
+      maxDepth: focusDepth,
+      maxNodes: DEFAULT_NEIGHBORHOOD_MAX_NODES,
+      direction: 'both',
+    });
+  }, [baseGraph, focusCenterId, focusDepth]);
+
   const graphData = useMemo(() => {
     let filteredNodes = baseGraph.nodes;
 
-    if (focusMode && selectedNode) {
-      // Find neighbors up to depth 2
-      const neighbors = new Set<string>([selectedNode.id]);
-      const depth1 = new Set<string>();
-      
-      baseGraph.links.forEach(l => {
-        const sourceId = linkEndpointId(l.source as string | RFGNode);
-        const targetId = linkEndpointId(l.target as string | RFGNode);
-
-        if (sourceId === selectedNode.id) depth1.add(targetId);
-        if (targetId === selectedNode.id) depth1.add(sourceId);
-      });
-
-      depth1.forEach(id => neighbors.add(id));
-
-      baseGraph.links.forEach(l => {
-        const sourceId = linkEndpointId(l.source as string | RFGNode);
-        const targetId = linkEndpointId(l.target as string | RFGNode);
-
-        if (depth1.has(sourceId)) neighbors.add(targetId);
-        if (depth1.has(targetId)) neighbors.add(sourceId);
-      });
-
-      filteredNodes = filteredNodes.filter(n => neighbors.has(n.id));
+    if (neighborhoodSlice) {
+      filteredNodes = filteredNodes.filter((n) => neighborhoodSlice.nodeIds.has(n.id));
     } else if (filter === 'orphan') {
       const connectedNodeIds = new Set<string>();
       baseGraph.links.forEach(l => {
@@ -437,7 +436,7 @@ export function KnowledgeGraph({
     );
 
     return { nodes: filteredNodes, links: filteredLinks };
-  }, [baseGraph, filter, canonicalKindFilter, debouncedSearchQuery, focusMode, selectedNode]);
+  }, [baseGraph, filter, canonicalKindFilter, debouncedSearchQuery, neighborhoodSlice]);
 
   // Stop simulation after 3 seconds to save battery
   useEffect(() => {
@@ -876,6 +875,46 @@ export function KnowledgeGraph({
               </select>
             )}
           </div>
+          {neighborhoodSlice && (
+            <div
+              data-testid="kg-neighborhood-bar"
+              className="bg-white/90 dark:bg-zinc-900/90 backdrop-blur-md border border-emerald-500/30 p-1.5 sm:p-2 rounded-xl sm:rounded-2xl flex items-center gap-1.5 min-w-max"
+            >
+              <span className="px-2 text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                Vecindario: {neighborhoodSlice.nodeIds.size} nodos
+              </span>
+              {neighborhoodSlice.truncated && (
+                <span
+                  data-testid="kg-neighborhood-truncated"
+                  className="px-1.5 py-0.5 rounded-md text-[8px] sm:text-[9px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                >
+                  Acotado
+                </span>
+              )}
+              {([1, 2, 3] as const).map((depth) => (
+                <button
+                  key={depth}
+                  type="button"
+                  data-testid={`kg-focus-depth-${depth}`}
+                  onClick={() => setFocusDepth(depth)}
+                  className={`px-2 py-1 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider transition-all ${
+                    focusDepth === depth
+                      ? 'bg-emerald-500 text-white'
+                      : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/5'
+                  }`}
+                >
+                  {depth === 1 ? '1 salto' : `${depth} saltos`}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setFocusMode(false)}
+                className="px-2 py-1 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/10 transition-all"
+              >
+                Toda la red
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2 pointer-events-auto w-full sm:w-auto">

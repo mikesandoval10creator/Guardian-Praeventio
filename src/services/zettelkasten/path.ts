@@ -40,11 +40,12 @@ export function neighbors<T extends PathNode>(
   now: number = Date.now(),
 ): Set<string> {
   const out = new Set<string>();
+  const nodeIds = new Set(nodes.map((n) => n.id));
   // Only edges originating from nodeId and pointing to nodes that exist
   // in `nodes` (skip stale edges pointing at deleted nodes), and only
   // edges that are effective (weight > 0) at `now`.
   for (const e of edges) {
-    if (e.fromNodeId === nodeId && effectiveWeight(e, now) > 0 && nodes.some((n) => n.id === e.toNodeId)) {
+    if (e.fromNodeId === nodeId && effectiveWeight(e, now) > 0 && nodeIds.has(e.toNodeId)) {
       out.add(e.toNodeId);
     }
   }
@@ -144,4 +145,114 @@ export function reachableWithin<T extends PathNode>(
     frontier = next;
   }
   return reached;
+}
+
+export interface NeighborhoodLink {
+  source: string;
+  target: string;
+}
+
+export interface NeighborhoodResult {
+  nodeIds: Set<string>;
+  depths: Map<string, number>;
+  truncated: boolean;
+}
+
+export interface NeighborhoodOptions {
+  maxDepth?: number;
+  maxNodes?: number;
+  direction?: "both" | "outgoing" | "incoming";
+}
+
+export const DEFAULT_NEIGHBORHOOD_MAX_DEPTH = 2;
+export const DEFAULT_NEIGHBORHOOD_MAX_NODES = 250;
+
+/**
+ * Bounded O(V + E) BFS neighborhood extraction around `centerId`.
+ * Ignores dangling edges (endpoints outside `nodeIds`) and self-loops.
+ * Reports `truncated: true` when an unvisited neighbor within `maxDepth`
+ * could not be included because `maxNodes` was reached.
+ */
+export function extractNeighborhood(
+  nodeIds: Iterable<string>,
+  links: ReadonlyArray<NeighborhoodLink>,
+  centerId: string,
+  options?: NeighborhoodOptions,
+): NeighborhoodResult {
+  const validIds = nodeIds instanceof Set ? nodeIds : new Set(nodeIds);
+  if (!validIds.has(centerId)) {
+    return { nodeIds: new Set(), depths: new Map(), truncated: false };
+  }
+
+  const maxDepth = Math.max(0, Math.floor(options?.maxDepth ?? DEFAULT_NEIGHBORHOOD_MAX_DEPTH));
+  const maxNodes = Math.max(1, Math.floor(options?.maxNodes ?? DEFAULT_NEIGHBORHOOD_MAX_NODES));
+  const direction = options?.direction ?? "both";
+
+  const adj = new Map<string, string[]>();
+  const pushAdj = (from: string, to: string) => {
+    const list = adj.get(from);
+    if (list) list.push(to);
+    else adj.set(from, [to]);
+  };
+
+  for (const link of links) {
+    const { source, target } = link;
+    if (source === target || !validIds.has(source) || !validIds.has(target)) continue;
+    if (direction === "outgoing" || direction === "both") {
+      pushAdj(source, target);
+    }
+    if (direction === "incoming" || direction === "both") {
+      pushAdj(target, source);
+    }
+  }
+
+  const visited = new Set<string>([centerId]);
+  const depths = new Map<string, number>([[centerId, 0]]);
+  const queue: Array<[string, number]> = [[centerId, 0]];
+  let head = 0;
+  let truncated = false;
+
+  while (head < queue.length && !truncated) {
+    const [current, depth] = queue[head++];
+    if (depth >= maxDepth) continue;
+    const nextList = adj.get(current);
+    if (!nextList) continue;
+    for (const next of nextList) {
+      if (visited.has(next)) continue;
+      if (visited.size >= maxNodes) {
+        truncated = true;
+        break;
+      }
+      visited.add(next);
+      depths.set(next, depth + 1);
+      queue.push([next, depth + 1]);
+    }
+  }
+
+  return { nodeIds: visited, depths, truncated };
+}
+
+/**
+ * Convenience wrapper over `extractNeighborhood` for `ZkEdge[]` collections.
+ * Filters out expired / inactive edges (`effectiveWeight(edge, now) <= 0`).
+ */
+export function extractZkNeighborhood<T extends PathNode>(
+  nodes: ReadonlyArray<T>,
+  edges: ReadonlyArray<ZkEdge>,
+  centerId: string,
+  options?: NeighborhoodOptions & { now?: number },
+): NeighborhoodResult {
+  const now = options?.now ?? Date.now();
+  const activeLinks: NeighborhoodLink[] = [];
+  for (const e of edges) {
+    if (effectiveWeight(e, now) > 0) {
+      activeLinks.push({ source: e.fromNodeId, target: e.toNodeId });
+    }
+  }
+  return extractNeighborhood(
+    nodes.map((n) => n.id),
+    activeLinks,
+    centerId,
+    options,
+  );
 }

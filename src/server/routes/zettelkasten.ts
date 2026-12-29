@@ -75,7 +75,12 @@ import {
   decodeEdgeCursor,
   encodeEdgeCursor,
 } from '../../services/zettelkasten/edgeStoreFirestore.js';
-import { getRelatedNodes } from '../../services/zettelkasten/edges.js';
+import { getRelatedNodes, effectiveWeight } from '../../services/zettelkasten/edges.js';
+import {
+  extractNeighborhood,
+  DEFAULT_NEIGHBORHOOD_MAX_DEPTH,
+  DEFAULT_NEIGHBORHOOD_MAX_NODES,
+} from '../../services/zettelkasten/path.js';
 import {
   summarizeBacklinks,
   topReferencingNodes,
@@ -941,5 +946,193 @@ router.post(
     }
   },
 );
+
+// ── POST /neighborhood ──────────────────────────────────────────────────
+//
+// PR 7-G (Ola 3) — Lectura acotada por vecindario BFS alrededor de un nodo
+// foco, en lugar de devolver los 2000 nodos del proyecto. Reutiliza los
+// mismos límites de scan y las mismas garantías ADR 0030 / privacidad PII
+// que POST /edges.
+const neighborhoodSchema = z.object({
+  projectId: z.string().min(1).max(256),
+  centerNodeId: z.string().min(1).max(256),
+  maxDepth: z.number().int().min(1).max(4).optional().default(DEFAULT_NEIGHBORHOOD_MAX_DEPTH),
+  maxNodes: z.number().int().min(1).max(500).optional().default(DEFAULT_NEIGHBORHOOD_MAX_NODES),
+  direction: z.enum(['both', 'outgoing', 'incoming']).optional().default('both'),
+});
+
+router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (req, res) => {
+  const callerUid = req.user?.uid;
+  if (!callerUid) return res.status(401).json({ error: 'unauthorized' });
+
+  const { projectId, centerNodeId, maxDepth, maxNodes, direction } =
+    req.validated as z.infer<typeof neighborhoodSchema>;
+  const db = getFirestore();
+
+  try {
+    await assertProjectMember(callerUid, projectId, db);
+  } catch (err) {
+    if (err instanceof ProjectMembershipError) {
+      return res.status(err.httpStatus).json({ error: 'forbidden' });
+    }
+    throw err;
+  }
+
+  let tenantId: string | null = null;
+  try {
+    const snap = await db.collection('projects').doc(projectId).get();
+    const data = snap.exists
+      ? (snap.data() as { tenantId?: string } | undefined)
+      : undefined;
+    if (typeof data?.tenantId === 'string' && data.tenantId.length > 0) {
+      tenantId = data.tenantId;
+    }
+  } catch (err) {
+    logger.warn('zettelkasten_neighborhood_tenant_resolve_failed', { err: String(err) });
+  }
+  if (!tenantId) return res.status(404).json({ error: 'tenant_not_found' });
+
+  try {
+    const nodesSnap = await db
+      .collection('nodes')
+      .where('projectId', '==', projectId)
+      .orderBy('updatedAt', 'desc')
+      .limit(EDGES_NODE_SCAN_LIMIT + 1)
+      .get();
+    const nodesTruncated = nodesSnap.docs.length > EDGES_NODE_SCAN_LIMIT;
+
+    interface SafeNeighborhoodNode {
+      id: string;
+      title: string;
+      description: string;
+    }
+    const safeNodesByZkId = new Map<string, SafeNeighborhoodNode>();
+    const safeNodesByDocId = new Map<string, SafeNeighborhoodNode>();
+    const rawConnectionsByZkId = new Map<string, string[]>();
+
+    for (const doc of nodesSnap.docs.slice(0, EDGES_NODE_SCAN_LIMIT)) {
+      const data = doc.data() as Record<string, unknown> | undefined;
+      const metadata = data?.metadata;
+      if (metadata && typeof metadata === 'object' && !Array.isArray(metadata) && 'workerRut' in metadata) {
+        continue;
+      }
+      const zkId =
+        typeof data?.id === 'string' && data.id.length > 0 ? data.id : doc.id;
+      const title = typeof data?.title === 'string' ? data.title : '';
+      const description = typeof data?.description === 'string' ? data.description : '';
+      const safeNode: SafeNeighborhoodNode = { id: doc.id, title, description };
+      safeNodesByZkId.set(zkId, safeNode);
+      safeNodesByDocId.set(doc.id, safeNode);
+      rawConnectionsByZkId.set(
+        zkId,
+        Array.isArray(data?.connections)
+          ? data.connections.filter((connection): connection is string => typeof connection === 'string')
+          : [],
+      );
+    }
+
+    const store = buildEdgeStore(db);
+    // ADR 0030 invariant 5: fail closed without project-scoped query.
+    if (typeof store.listByProject !== 'function') {
+      logger.error?.('zettelkasten_neighborhood_project_query_unavailable', {
+        callerUid,
+        projectId,
+        tenantId,
+      });
+      return res.status(500).json({ error: 'internal_error' });
+    }
+    const projectEdges = await store.listByProject(
+      tenantId,
+      projectId,
+      EDGES_PROJECT_LIMIT + 1,
+    );
+    const edgesTruncated = projectEdges.length > EDGES_PROJECT_LIMIT;
+    const projectEdgesPage = projectEdges.slice(0, EDGES_PROJECT_LIMIT);
+
+    const centerNode =
+      safeNodesByDocId.get(centerNodeId) ?? safeNodesByZkId.get(centerNodeId) ?? null;
+    if (!centerNode) {
+      return res.json({
+        centerNodeId,
+        found: false,
+        maxDepth,
+        maxNodes,
+        direction,
+        nodes: [],
+        edges: [],
+        truncated: nodesTruncated || edgesTruncated,
+        neighborhoodTruncated: false,
+        nodesTruncated,
+        edgesTruncated,
+        nodeScanLimit: EDGES_NODE_SCAN_LIMIT,
+        edgeScanLimit: EDGES_PROJECT_LIMIT,
+      });
+    }
+
+    const now = Date.now();
+    const typedEdges: Array<{ source: string; target: string; type: string }> = [];
+    const typedPairs = new Set<string>();
+    const combinedLinks: Array<{ source: string; target: string }> = [];
+    const edgesById = new Map(projectEdgesPage.map((edge) => [edge.id, edge]));
+
+    for (const e of edgesById.values()) {
+      if (e.projectId && e.projectId !== projectId) continue;
+      if (effectiveWeight(e, now) <= 0) continue;
+      const source = safeNodesByZkId.get(e.fromNodeId)?.id;
+      const target = safeNodesByZkId.get(e.toNodeId)?.id;
+      if (!source || !target || source === target) continue;
+      typedEdges.push({ source, target, type: e.type });
+      combinedLinks.push({ source, target });
+      typedPairs.add(`${source}|${target}`);
+      typedPairs.add(`${target}|${source}`);
+    }
+
+    for (const [zkId, safeNode] of safeNodesByZkId) {
+      for (const connZkId of rawConnectionsByZkId.get(zkId) ?? []) {
+        const target = safeNodesByZkId.get(connZkId)?.id;
+        if (!target || target === safeNode.id) continue;
+        if (typedPairs.has(`${safeNode.id}|${target}`)) continue;
+        combinedLinks.push({ source: safeNode.id, target });
+      }
+    }
+
+    const neighborhood = extractNeighborhood(
+      safeNodesByDocId.keys(),
+      combinedLinks,
+      centerNode.id,
+      { maxDepth, maxNodes, direction },
+    );
+
+    const nodes = Array.from(neighborhood.nodeIds)
+      .flatMap((id) => {
+        const n = safeNodesByDocId.get(id);
+        return n ? [{ ...n, depth: neighborhood.depths.get(id) ?? 0 }] : [];
+      })
+      .sort((a, b) => a.depth - b.depth);
+
+    const edges = typedEdges.filter(
+      (e) => neighborhood.nodeIds.has(e.source) && neighborhood.nodeIds.has(e.target),
+    );
+
+    return res.json({
+      centerNodeId: centerNode.id,
+      found: true,
+      maxDepth,
+      maxNodes,
+      direction,
+      nodes,
+      edges,
+      truncated: nodesTruncated || edgesTruncated || neighborhood.truncated,
+      neighborhoodTruncated: neighborhood.truncated,
+      nodesTruncated,
+      edgesTruncated,
+      nodeScanLimit: EDGES_NODE_SCAN_LIMIT,
+      edgeScanLimit: EDGES_PROJECT_LIMIT,
+    });
+  } catch (err) {
+    logger.error?.('zettelkasten_neighborhood_failed', { err: String(err) });
+    return res.status(500).json({ error: 'internal_error' });
+  }
+});
 
 export default router;
