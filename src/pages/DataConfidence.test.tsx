@@ -390,7 +390,9 @@ describe('<DataConfidence /> page wrapper (Sprint K §104)', () => {
     render(<DataConfidence />);
     fireEvent.click(screen.getByTestId('data-confidence-dismiss-workers.score'));
     await waitFor(() => {
-      expect(screen.getByTestId('data-confidence-dismiss-error')).toHaveTextContent('forbidden');
+      expect(screen.getByTestId('data-confidence-dismiss-error')).toHaveTextContent(
+        'No se pudo descartar el hallazgo: No tienes permiso para realizar esta acción.',
+      );
     });
   });
 

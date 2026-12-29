@@ -54,6 +54,7 @@ import {
   type DataConfidenceTrendPoint,
 } from '../hooks/useDataConfidence';
 import { logger } from '../utils/logger';
+import { humanErrorMessage } from '../lib/humanError';
 
 // ────────────────────────────────────────────────────────────────────────
 // Static visual helpers
@@ -347,11 +348,11 @@ export function DataConfidence() {
 
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [locallyDismissed, setLocallyDismissed] = useState<Set<string>>(new Set());
-  const [dismissError, setDismissError] = useState<string | null>(null);
+  const [dismissNotice, setDismissNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setLocallyDismissed(new Set());
-    setDismissError(null);
+    setDismissNotice(null);
   }, [projectId]);
 
   const snapshot = snapshotResp.data;
@@ -372,7 +373,7 @@ export function DataConfidence() {
   const handleDismiss = async (issueId: string) => {
     if (!projectId) return;
     setDismissingId(issueId);
-    setDismissError(null);
+    setDismissNotice(null);
     try {
       await dismissDataIssue(projectId, issueId);
       setLocallyDismissed((prev) => new Set(prev).add(issueId));
@@ -381,9 +382,7 @@ export function DataConfidence() {
       snapshotResp.refetch?.();
     } catch (err) {
       logger.error('dataConfidence.dismiss.failed', err);
-      setDismissError(
-        err instanceof Error ? err.message : 'No se pudo descartar el hallazgo.',
-      );
+      setDismissNotice(humanErrorMessage(err));
     } finally {
       setDismissingId(null);
     }
@@ -534,13 +533,13 @@ export function DataConfidence() {
               <AlertTriangle className="w-3 h-3 text-amber-500" aria-hidden="true" />
               {t('dataConfidence.issues.title', 'Top hallazgos')}
             </h2>
-            {dismissError && (
+            {dismissNotice && (
               <div
                 className="mb-3 rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-xs text-rose-600 dark:text-rose-400"
                 data-testid="data-confidence-dismiss-error"
                 role="alert"
               >
-                No se pudo descartar el hallazgo: {dismissError}
+                No se pudo descartar el hallazgo: {dismissNotice}
               </div>
             )}
             {issuesShown.length === 0 ? (
