@@ -149,12 +149,43 @@ export type EmergencyProtocolZkNodeType =
   | 'rescue-team-dispatched'
   | 'medevac-dispatched';
 
+/**
+ * PR F8-4 (Ola 4) — 15 canonical work-permit & worker-authorization IDs whose
+ * `producerHint` is `src/services/workPermits/permitLifecycleAdvisor.ts`.
+ */
+export type WorkPermitZkNodeType =
+  | 'permit-issued'
+  | 'permit-revoked'
+  | 'worker-hot-work-permit'
+  | 'worker-hv-electrical-permit'
+  | 'permit-trabajo-altura'
+  | 'permit-trabajo-caliente'
+  | 'permit-espacio-confinado'
+  | 'permit-electrico-bt'
+  | 'permit-electrico-mt-at'
+  | 'permit-izaje-critico'
+  | 'permit-excavacion'
+  | 'permit-buceo'
+  | 'permit-radiografia'
+  | 'permit-trabajo-nocturno'
+  | 'permit-aislamiento-loto';
+
+/**
+ * PR F8-4 (Ola 4) — 2 canonical stoppage IDs emitted by
+ * `src/server/routes/stoppage.ts`.
+ */
+export type StoppageZkNodeType =
+  | 'orden-paralizacion'
+  | 'levantamiento-paralizacion';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
   | CanonicalClimateGeotechNodeType
   | IncidentReportZkNodeType
   | EmergencyProtocolZkNodeType
+  | WorkPermitZkNodeType
+  | StoppageZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

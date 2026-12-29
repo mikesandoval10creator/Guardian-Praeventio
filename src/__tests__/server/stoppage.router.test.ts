@@ -176,6 +176,23 @@ describe('POST /:projectId/stoppage/declare', () => {
     expect(rows[0].userId).toBe(MEMBER_UID);
     expect(rows[0].projectId).toBe(PROJECT);
     expect((rows[0].details as Record<string, unknown>).declaredByRole).toBe('supervisor');
+
+    // PR F8-4 (Ola 4) — persists orden-paralizacion in zettelkasten_nodes (no PII).
+    const zkNodes = Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    const ordenNode = zkNodes.find((n) => n.type === 'orden-paralizacion');
+    expect(ordenNode).toBeTruthy();
+    expect(ordenNode!.severity).toBe('critical');
+    // Payload fields (excl. server-stamped audit `createdBy`) must not carry PII/actor UIDs.
+    expect(
+      JSON.stringify({
+        title: ordenNode!.title,
+        description: ordenNode!.description,
+        metadata: ordenNode!.metadata,
+        connections: ordenNode!.connections,
+      }),
+    ).not.toContain(MEMBER_UID);
   });
 
   it('400 from engine — reason too short triggers StoppageValidationError → 400', async () => {

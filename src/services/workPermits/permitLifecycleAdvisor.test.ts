@@ -11,6 +11,10 @@ import {
   isChecklistReady,
   REQUIRED_APPROVALS_BY_KIND,
   GRACE_PERIOD_HOURS,
+  PERMIT_ZK_CATALOG,
+  buildWorkPermitLifecycleZkPayloads,
+  buildLotoZkPayloads,
+  type ExtendedPermitKind,
   type PermitLifecycleStage,
 } from './permitLifecycleAdvisor.js';
 import type { WorkPermit, WorkPermitKind } from './workPermitEngine.js';
@@ -225,5 +229,139 @@ describe('permitLifecycleAdvisor — checklist completion helpers', () => {
       items: [{ id: 'x', label: 'algo distinto', checked: true }],
     };
     expect(isChecklistReady('altura', fakeChecklist)).toBe(false);
+  });
+});
+
+describe('permitLifecycleAdvisor — Zettelkasten payload builders (PR F8-4)', () => {
+  const ALL_EXTENDED_KINDS: ExtendedPermitKind[] = [
+    'altura',
+    'caliente',
+    'confinado',
+    'electrico_bt',
+    'electrico_mt_at',
+    'izaje_critico',
+    'excavacion',
+    'buceo',
+    'radiografia',
+    'trabajo_nocturno',
+    'loto',
+  ];
+
+  it('covers all 15 canonical permit/worker-auth IDs without leaking PII', () => {
+    const emittedTypes = new Set<string>();
+    const permit = mkPermit({
+      id: 'wp-pii-test',
+      workerUid: 'secret-worker-uid-123',
+      approverUid: 'secret-approver-uid-456',
+      zoneId: 'zone-A',
+      taskDescription: 'Trabajo crítico en sector A',
+    });
+
+    for (const extendedKind of ALL_EXTENDED_KINDS) {
+      const issued = buildWorkPermitLifecycleZkPayloads({
+        permit,
+        event: 'issued',
+        extendedKind,
+      });
+      expect(issued.length).toBeGreaterThanOrEqual(2);
+      expect(issued[0].type).toBe(PERMIT_ZK_CATALOG[extendedKind].nodeType);
+      expect(issued.some((p) => p.type === 'permit-issued')).toBe(true);
+      for (const p of issued) {
+        emittedTypes.add(p.type);
+        const serialized = JSON.stringify(p);
+        expect(serialized).not.toContain('secret-worker-uid-123');
+        expect(serialized).not.toContain('secret-approver-uid-456');
+        expect(p.connections).toEqual(['wp-pii-test', 'zone-A']);
+      }
+    }
+
+    const revoked = buildWorkPermitLifecycleZkPayloads({
+      permit,
+      event: 'revoked',
+      reason: 'Condiciones climáticas adversas en faena',
+    });
+    expect(revoked).toHaveLength(1);
+    expect(revoked[0].type).toBe('permit-revoked');
+    expect(revoked[0].severity).toBe('high');
+    expect(JSON.stringify(revoked[0])).not.toContain('secret-worker-uid-123');
+    expect(JSON.stringify(revoked[0])).not.toContain('secret-approver-uid-456');
+    emittedTypes.add(revoked[0].type);
+
+    const expectedAll15 = [
+      'permit-issued',
+      'permit-revoked',
+      'worker-hot-work-permit',
+      'worker-hv-electrical-permit',
+      'permit-trabajo-altura',
+      'permit-trabajo-caliente',
+      'permit-espacio-confinado',
+      'permit-electrico-bt',
+      'permit-electrico-mt-at',
+      'permit-izaje-critico',
+      'permit-excavacion',
+      'permit-buceo',
+      'permit-radiografia',
+      'permit-trabajo-nocturno',
+      'permit-aislamiento-loto',
+    ];
+    for (const id of expectedAll15) {
+      expect(emittedTypes.has(id), id).toBe(true);
+    }
+  });
+
+  it('emits worker-hot-work-permit for caliente and worker-hv-electrical-permit for electrico_mt_at', () => {
+    const hot = buildWorkPermitLifecycleZkPayloads({
+      permit: mkPermit({ kind: 'caliente' }),
+      event: 'issued',
+    });
+    expect(hot.map((p) => p.type)).toEqual([
+      'permit-trabajo-caliente',
+      'permit-issued',
+      'worker-hot-work-permit',
+    ]);
+
+    const hv = buildWorkPermitLifecycleZkPayloads({
+      permit: mkPermit(),
+      event: 'issued',
+      extendedKind: 'electrico_mt_at',
+    });
+    expect(hv.map((p) => p.type)).toEqual([
+      'permit-electrico-mt-at',
+      'permit-issued',
+      'worker-hv-electrical-permit',
+    ]);
+  });
+
+  it('buildLotoZkPayloads emits electric auth only on created when electric energy is present', () => {
+    const withElectric = buildLotoZkPayloads({
+      applicationId: 'loto-1',
+      equipmentId: 'tablero-MT-2',
+      energiesIdentified: ['electric', 'mechanical'],
+      event: 'created',
+      workDescription: 'Mantenimiento preventivo',
+    });
+    expect(withElectric.map((p) => p.type)).toEqual([
+      'permit-aislamiento-loto',
+      'worker-hv-electrical-permit',
+    ]);
+    expect(withElectric[0].severity).toBe('high');
+    expect(withElectric[0].connections).toEqual(['loto-1', 'tablero-MT-2']);
+
+    const withoutElectric = buildLotoZkPayloads({
+      applicationId: 'loto-2',
+      equipmentId: 'valvula-hidraulica',
+      energiesIdentified: ['pressure'],
+      event: 'created',
+    });
+    expect(withoutElectric.map((p) => p.type)).toEqual(['permit-aislamiento-loto']);
+
+    const released = buildLotoZkPayloads({
+      applicationId: 'loto-1',
+      equipmentId: 'tablero-MT-2',
+      energiesIdentified: ['electric'],
+      event: 'released',
+    });
+    expect(released.map((p) => p.type)).toEqual(['permit-aislamiento-loto']);
+    expect(released[0].severity).toBe('low');
   });
 });

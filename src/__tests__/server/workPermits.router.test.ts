@@ -913,3 +913,75 @@ describe('rule #3 (audit_logs) compliance', () => {
     expect((a!.details as Record<string, unknown>).permitId).toBe('wp-test-1');
   });
 });
+
+// =============================================================================
+// PR F8-4 (Ola 4) — Zettelkasten emission on /sign and /close (cancel)
+// =============================================================================
+
+describe('PR F8-4 — Zettelkasten emission on sign & revoke', () => {
+  function zkNodes(): Record<string, unknown>[] {
+    return Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+  }
+
+  it('POST /sign persists permit-trabajo-caliente, permit-issued, and worker-hot-work-permit without PII', async () => {
+    seedPermit(H.db!, 'wp-zk-hot', {
+      kind: 'caliente',
+      workerUid: 'secret-worker-99',
+      approverUid: 'secret-approver-88',
+      zoneId: 'zone-soldadura',
+      preconditions: {
+        workerHasTraining: false,
+        workerHasEpp: false,
+        workerMedicallyFit: false,
+        checklist: {
+          items: [
+            { id: 'c0', label: 'Aislar área de combustibles cercanos', checked: false },
+            { id: 'c1', label: 'Extintor portátil verificado', checked: false },
+            { id: 'c2', label: 'Vigía contra incendio asignado', checked: false },
+            { id: 'c3', label: 'Verificar permisos de soldadura', checked: false },
+          ],
+        },
+      },
+    });
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/work-permits/wp-zk-hot/sign')
+      .set('x-test-uid', 'sup-1')
+      .set('x-test-role', 'supervisor')
+      .send({
+        workerHasTraining: true,
+        workerHasEpp: true,
+        workerMedicallyFit: true,
+        checkedLabels: [
+          'Aislar área de combustibles cercanos',
+          'Extintor portátil verificado',
+          'Vigía contra incendio asignado',
+          'Verificar permisos de soldadura',
+        ],
+      });
+    expect(res.status).toBe(200);
+    const nodes = zkNodes();
+    const types = nodes.map((n) => n.type);
+    expect(types).toContain('permit-trabajo-caliente');
+    expect(types).toContain('permit-issued');
+    expect(types).toContain('worker-hot-work-permit');
+    expect(JSON.stringify(nodes)).not.toContain('secret-worker-99');
+    expect(JSON.stringify(nodes)).not.toContain('secret-approver-88');
+  });
+
+  it('POST /close with outcome=cancel persists permit-revoked', async () => {
+    seedActivePermit(H.db!, 'wp-zk-cancel', { kind: 'altura' });
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/work-permits/wp-zk-cancel/close')
+      .set('x-test-uid', 'sup-1')
+      .set('x-test-role', 'supervisor')
+      .send({
+        reason: 'Viento sobre límite operacional en plataforma.',
+        outcome: 'cancel',
+      });
+    expect(res.status).toBe(200);
+    const nodes = zkNodes();
+    expect(nodes.some((n) => n.type === 'permit-revoked')).toBe(true);
+  });
+});

@@ -93,6 +93,8 @@ import {
   type WindMergeResult,
 } from '../../services/workPermits/weatherGate.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import { buildWorkPermitLifecycleZkPayloads } from '../../services/workPermits/permitLifecycleAdvisor.js';
 
 
 const router = Router();
@@ -985,6 +987,24 @@ router.post(
         projectId,
         status: next.status,
       }, { projectId });
+      // PR F8-4 (Ola 4) — best-effort ZK node emission on permit issuance (no PII).
+      try {
+        const zkPayloads = buildWorkPermitLifecycleZkPayloads({
+          permit: next,
+          event: 'issued',
+        });
+        await serverWriteNodes(
+          zkPayloads,
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('workPermits.sign.zk_emit_failed', {
+          projectId,
+          permitId: next.id,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
+      }
       if (gasOverride) {
         // Dedicated audit row: signed-while-blocked via supervisor override,
         // with the telemetry snapshot that was overridden (arista C3).
@@ -1078,6 +1098,27 @@ router.post(
         outcome,
         status: next.status,
       }, { projectId });
+      // PR F8-4 (Ola 4) — best-effort ZK node emission on permit revocation (no PII).
+      if (outcome === 'cancel') {
+        try {
+          const zkPayloads = buildWorkPermitLifecycleZkPayloads({
+            permit: next,
+            event: 'revoked',
+            reason: body.reason,
+          });
+          await serverWriteNodes(
+            zkPayloads,
+            { projectId },
+            { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+          );
+        } catch (zkErr) {
+          logger.warn?.('workPermits.close.zk_emit_failed', {
+            projectId,
+            permitId: next.id,
+            err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+          });
+        }
+      }
       return res.json({ permit: next });
     } catch (err) {
       if (err instanceof WorkPermitValidationError) {
