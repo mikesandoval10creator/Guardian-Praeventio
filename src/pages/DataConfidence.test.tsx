@@ -60,6 +60,7 @@ type RecosResp = {
 let mockSelectedProject: { id: string; name: string } | null = null;
 let mockIsOnline = true;
 let mockIsAdmin = false;
+let mockUserRole: string | undefined;
 let mockSnapshot: SnapshotResp;
 let mockRecos: RecosResp;
 
@@ -70,7 +71,7 @@ vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
 vi.mock('../contexts/FirebaseContext', () => ({
-  useFirebase: () => ({ isAdmin: mockIsAdmin }),
+  useFirebase: () => ({ isAdmin: mockIsAdmin, userRole: mockUserRole }),
 }));
 vi.mock('../hooks/useOnlineStatus', () => ({
   useOnlineStatus: () => mockIsOnline,
@@ -152,6 +153,7 @@ beforeEach(() => {
   mockSelectedProject = null;
   mockIsOnline = true;
   mockIsAdmin = false;
+  mockUserRole = undefined;
   refetchMock.mockReset();
   dismissMock.mockReset();
   dismissMock.mockResolvedValue(undefined);
@@ -310,5 +312,143 @@ describe('<DataConfidence /> page wrapper (Sprint K §104)', () => {
         screen.queryByTestId('data-confidence-issue-workers.missing_role'),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it('resetea locallyDismissed al cambiar de proyecto (Audit-P16)', async () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockIsAdmin = true;
+    mockSnapshot = {
+      data: makeSnapshot({
+        topIssues: [
+          {
+            id: 'workers.score',
+            domain: 'workers',
+            collection: 'workers',
+            severity: 'high',
+            count: 5,
+            description: 'Workers incompletos',
+            dismissed: false,
+          },
+        ],
+      }),
+      loading: false,
+      error: null,
+      refetch: refetchMock,
+    };
+
+    const { rerender } = render(<DataConfidence />);
+    fireEvent.click(screen.getByTestId('data-confidence-dismiss-workers.score'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('data-confidence-issue-workers.score')).not.toBeInTheDocument();
+    });
+
+    mockSelectedProject = { id: 'p-2', name: 'Faena Sur' };
+    rerender(<DataConfidence />);
+    await waitFor(() => {
+      expect(screen.getByTestId('data-confidence-issue-workers.score')).toBeInTheDocument();
+    });
+  });
+
+  it('muestra error real en recommendations y no el empty-state verde (Audit-P16)', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockSnapshot = { data: makeSnapshot(), loading: false, error: null, refetch: refetchMock };
+    mockRecos = {
+      data: null,
+      loading: false,
+      error: new Error('Recos 500'),
+      refetch: refetchMock,
+    };
+
+    render(<DataConfidence />);
+    expect(screen.getByTestId('data-confidence-recos-error')).toHaveTextContent('Recos 500');
+    expect(screen.queryByTestId('data-confidence-recos-empty')).not.toBeInTheDocument();
+  });
+
+  it('muestra error visible si dismissDataIssue falla (Audit-P16)', async () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockIsAdmin = true;
+    dismissMock.mockRejectedValueOnce(new Error('forbidden'));
+    mockSnapshot = {
+      data: makeSnapshot({
+        topIssues: [
+          {
+            id: 'workers.score',
+            domain: 'workers',
+            collection: 'workers',
+            severity: 'high',
+            count: 5,
+            description: 'Workers incompletos',
+            dismissed: false,
+          },
+        ],
+      }),
+      loading: false,
+      error: null,
+      refetch: refetchMock,
+    };
+
+    render(<DataConfidence />);
+    fireEvent.click(screen.getByTestId('data-confidence-dismiss-workers.score'));
+    await waitFor(() => {
+      expect(screen.getByTestId('data-confidence-dismiss-error')).toHaveTextContent(
+        'No se pudo descartar el hallazgo: No tienes permiso para realizar esta acción.',
+      );
+    });
+  });
+
+  it('muestra botón Dismiss para prevention_lead aunque isAdmin sea false y renderiza Salud del Grafo ZK', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockIsAdmin = false;
+    mockUserRole = 'prevention_lead';
+    mockSnapshot = {
+      data: makeSnapshot({
+        report: {
+          generatedAt: '2026-05-17T12:00:00.000Z',
+          overallScore: 78,
+          overallLevel: 'medium',
+          dimensions: [
+            {
+              name: 'zk_graph_health',
+              score: 65,
+              level: 'medium',
+              detail: 'Grafo ZK: 13/20 nodos conectados, 18 aristas, 10 con canonicalKind.',
+              weight: 0.15,
+            },
+          ],
+          redFlags: [],
+          recommendations: [],
+        },
+        domains: [
+          ...makeSnapshot().domains,
+          {
+            name: 'zk_graph',
+            score: 65,
+            observed: 13,
+            expected: 20,
+            staleDays: 1,
+            detail: '13 de 20 nodos conectados (18 aristas)',
+          },
+        ],
+        topIssues: [
+          {
+            id: 'zk_graph.score',
+            domain: 'zk_graph',
+            collection: 'zk_graph',
+            severity: 'medium',
+            count: 7,
+            description: 'Nodos huérfanos en grafo ZK',
+            dismissed: false,
+          },
+        ],
+      }),
+      loading: false,
+      error: null,
+      refetch: refetchMock,
+    };
+
+    render(<DataConfidence />);
+    expect(screen.getByTestId('data-confidence-zk-health')).toHaveTextContent('13/20');
+    expect(screen.getByTestId('data-confidence-domain-zk_graph')).toBeInTheDocument();
+    expect(screen.getByTestId('data-confidence-dismiss-zk_graph.score')).toBeInTheDocument();
   });
 });
