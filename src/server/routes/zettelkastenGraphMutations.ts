@@ -14,7 +14,15 @@ import {
 } from '../../services/migration/registry.js';
 import { logger } from '../../utils/logger.js';
 import { NodeType } from '../../types/index.js';
-import { EDGE_TYPES, buildEdge, type EdgeType } from '../../services/zettelkasten/edges.js';
+import { EDGE_TYPES, buildEdge, createEdge, type EdgeType } from '../../services/zettelkasten/edges.js';
+import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import {
+  extractValidGeo,
+  projectPhysicalProximityEdges,
+  emitPhysicalProximityEdges,
+  MAX_GEO_NODES,
+  type PhysicalProximityNodeInput,
+} from '../../services/zettelkasten/physicalProximityProjector.js';
 import { resolveGraphLayer } from '../../services/zettelkasten/graphLayer.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
@@ -93,6 +101,62 @@ function membershipFailure(err: unknown, res: Response): boolean {
     return true;
   }
   return false;
+}
+
+async function reconcilePhysicalProximityEdgesForNode(
+  db: ReturnType<typeof getFirestore>,
+  params: {
+    projectId: string;
+    tenantId: string;
+    nodeId: string;
+    metadata: Record<string, unknown>;
+    createdBy: string;
+  },
+): Promise<void> {
+  if (!extractValidGeo(params.metadata)) return;
+
+  const snap = await db
+    .collection('nodes')
+    .where('projectId', '==', params.projectId)
+    .limit(MAX_GEO_NODES)
+    .get();
+
+  const candidates: PhysicalProximityNodeInput[] = snap.docs.map((doc) => ({
+    id: doc.id,
+    metadata: (doc.data()?.metadata ?? null) as Record<string, unknown> | null,
+  }));
+  if (!candidates.some((c) => c.id === params.nodeId)) {
+    candidates.push({ id: params.nodeId, metadata: params.metadata });
+  }
+
+  const projected = projectPhysicalProximityEdges(candidates);
+  const incident = projected.filter(
+    (e) => e.fromNodeId === params.nodeId || e.toNodeId === params.nodeId,
+  );
+  if (incident.length === 0) return;
+
+  const edgeStore = buildEdgeStore(db);
+  await emitPhysicalProximityEdges(
+    incident,
+    {
+      tenantId: params.tenantId,
+      projectId: params.projectId,
+      createdBy: params.createdBy,
+    },
+    {
+      createEdge: async (input) => {
+        await createEdge(edgeStore, input);
+      },
+      onError: (edge, err) => {
+        logger.warn('zettelkasten_graph_proximity_edge_failed', {
+          projectId: params.projectId,
+          fromNodeId: edge.fromNodeId,
+          toNodeId: edge.toNodeId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      },
+    },
+  );
 }
 
 export function registerZettelkastenGraphMutationRoutes(router: Router): void {
@@ -174,6 +238,23 @@ export function registerZettelkastenGraphMutationRoutes(router: Router): void {
             { nodeId, type: node.type },
             projectId,
           );
+          if (projectTenantId !== undefined && extractValidGeo(node.metadata) !== null) {
+            try {
+              await reconcilePhysicalProximityEdgesForNode(db, {
+                projectId,
+                tenantId: projectTenantId,
+                nodeId,
+                metadata: node.metadata,
+                createdBy: uid,
+              });
+            } catch (proxErr) {
+              logger.warn('zettelkasten_graph_proximity_reconcile_failed', {
+                projectId,
+                nodeId,
+                err: proxErr instanceof Error ? proxErr.message : String(proxErr),
+              });
+            }
+          }
         }
         return res.status(created ? 201 : 200).json({ id: nodeId, created });
       } catch (err) {

@@ -340,3 +340,118 @@ describe('POST /graph/connections (real zettelkasten router)', () => {
     expect(H.db!._dump()['nodes/p2-node'].connections).toEqual([]);
   });
 });
+
+describe('physical_proximity edge projection on POST /graph/nodes', () => {
+  function edgeEntries() {
+    return Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('tenants/t1/zettelkasten_edges/'))
+      .map(([, v]) => v as Record<string, unknown>);
+  }
+
+  it('persists a canonical physical_proximity edge when a new geo node is within 150 m of an existing project node', async () => {
+    H.db!._seed('nodes/extintor-a', {
+      ...nodeInput,
+      type: 'Control',
+      projectId: 'p1',
+      metadata: { authorId: 'u1', geo: { lat: -33.45, lng: -70.66 } },
+    });
+
+    // ~55 m north of extintor-a (within PHYSICAL_PROXIMITY_RADIUS_M = 150 m)
+    const res = await request(buildApp())
+      .post(NODE_URL)
+      .set('x-test-uid', 'u1')
+      .send({
+        projectId: 'p1',
+        nodeId: 'riesgo-b',
+        node: {
+          ...nodeInput,
+          metadata: { geo: { lat: -33.4495, lng: -70.66 } },
+        },
+      });
+
+    expect(res.status).toBe(201);
+    const expectedEdgeId = computeEdgeId('extintor-a', 'riesgo-b', 'physical_proximity');
+    const stored = H.db!._dump()[`tenants/t1/zettelkasten_edges/${expectedEdgeId}`];
+    expect(stored).toMatchObject({
+      id: expectedEdgeId,
+      fromNodeId: 'extintor-a',
+      toNodeId: 'riesgo-b',
+      type: 'physical_proximity',
+      inverseType: 'physical_proximity_of',
+      tenantId: 't1',
+      projectId: 'p1',
+      createdBy: 'u1',
+    });
+  });
+
+  it('ignores nodes beyond 150 m and nodes in another project', async () => {
+    H.db!._seed('nodes/far-node', {
+      ...nodeInput,
+      projectId: 'p1',
+      metadata: { authorId: 'u1', geo: { lat: -33.455, lng: -70.66 } }, // ~556 m south
+    });
+    H.db!._seed('nodes/other-project-near', {
+      ...nodeInput,
+      projectId: 'p2',
+      metadata: { authorId: 'u2', geo: { lat: -33.45, lng: -70.66 } }, // same spot, different project
+    });
+
+    const res = await request(buildApp())
+      .post(NODE_URL)
+      .set('x-test-uid', 'u1')
+      .send({
+        projectId: 'p1',
+        nodeId: 'target-node',
+        node: {
+          ...nodeInput,
+          metadata: { geo: { lat: -33.45, lng: -70.66 } },
+        },
+      });
+
+    expect(res.status).toBe(201);
+    expect(edgeEntries()).toEqual([]);
+  });
+
+  it('emits no proximity edges for invalid/absent geo or idempotent replay', async () => {
+    H.db!._seed('nodes/anchor-geo', {
+      ...nodeInput,
+      projectId: 'p1',
+      metadata: { authorId: 'u1', geo: { lat: -33.45, lng: -70.66 } },
+    });
+
+    const noGeo = await request(buildApp())
+      .post(NODE_URL)
+      .set('x-test-uid', 'u1')
+      .send({
+        projectId: 'p1',
+        nodeId: 'no-geo-node',
+        node: { ...nodeInput, metadata: {} },
+      });
+    expect(noGeo.status).toBe(201);
+
+    const badGeo = await request(buildApp())
+      .post(NODE_URL)
+      .set('x-test-uid', 'u1')
+      .send({
+        projectId: 'p1',
+        nodeId: 'bad-geo-node',
+        node: { ...nodeInput, metadata: { geo: { lat: 999, lng: 0 } } },
+      });
+    expect(badGeo.status).toBe(201);
+    expect(edgeEntries()).toEqual([]);
+
+    const validBody = {
+      projectId: 'p1',
+      nodeId: 'valid-geo-node',
+      node: { ...nodeInput, metadata: { geo: { lat: -33.4496, lng: -70.66 } } },
+    };
+    const first = await request(buildApp()).post(NODE_URL).set('x-test-uid', 'u1').send(validBody);
+    expect(first.status).toBe(201);
+    expect(edgeEntries()).toHaveLength(1);
+
+    const replay = await request(buildApp()).post(NODE_URL).set('x-test-uid', 'u1').send(validBody);
+    expect(replay.status).toBe(200);
+    expect(replay.body.created).toBe(false);
+    expect(edgeEntries()).toHaveLength(1);
+  });
+});
