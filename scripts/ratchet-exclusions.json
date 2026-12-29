@@ -2,16 +2,6 @@
   "_doc": "Exclusiones del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cada entrada declara por QUE un archivo no debe contarse como hueco. GUARDA BIDIRECCIONAL: si un archivo marcado privacy_adr0012 / karin_anonymity / pre_auth / billing importa useRiskEngine, writeNode o serverWriteNodes, el ratchet FALLA EN ROJO (no lo ignora).",
   "exclusions": [
     {
-      "path": "src/services/zettelkasten/nodeTypes.ts",
-      "reason": "wired_next",
-      "note": "PR 1C-1: modulo derivado (CATALOG_NODE_TYPE_IDS/COUNT) deliberadamente sin consumidores hasta 1C-2, que unifica VALID_ZK_NODE_TYPES y SUPPORTED_RISK_NODE_TYPES contra el."
-    },
-    {
-      "path": "src/services/zettelkasten/instanceOfProjector.ts",
-      "reason": "wired_next",
-      "note": "PR F2-2: proyector puro del emisor `instance_of` (artículo -> norma troncal), con su test. El emisor existe pero ningun consumidor lo importa todavia: falta el sembrador que materialice el catalogo (OHS_NORMATIVA_NODES) como nodos reales y llame a emitInstanceOfEdges. Mismo patron que los otros wired_next (1C-1 nodeTypes, 1A-2 ontologyBridge)."
-    },
-    {
       "path": "src/services/zettelkasten/precedesProjector.ts",
       "reason": "wired_next",
       "note": "PR F2-4: proyector puro del emisor temporal `precedes` (cadena de incidente por timestamp real), con su test. Nace sin consumidor productivo hasta conectar el proyector temporal al pipeline de incidentFlow/consolidacion. Mismo patron que F2-2 instanceOfProjector."
@@ -20,16 +10,6 @@
       "path": "src/services/zettelkasten/physicalProximityProjector.ts",
       "reason": "wired_next",
       "note": "PR F2-3: proyector puro del emisor espacial `physical_proximity` (nodos con metadata.geo + haversineMeters), con su test. Nace sin consumidor productivo hasta conectar un batch/seeder que persista nodos geo y llame a emitPhysicalProximityEdges. Mismo patron que F2-2/F2-4."
-    },
-    {
-      "path": "src/services/zettelkasten/centrality.ts",
-      "reason": "orphan_zk_pending",
-      "note": "Grado/centralidad del grafo, 0 consumidores. Deuda congelada (no crece). Se conecta en ola 3 (coachRag) o se borra."
-    },
-    {
-      "path": "src/services/zettelkasten/fsrs.ts",
-      "reason": "orphan_zk_pending",
-      "note": "Repeticion espaciada FSRS, 0 consumidores (reviewFsrs). Deuda congelada; se conecta con el proyecto de estudio."
     },
     {
       "path": "src/services/zettelkasten/edges.ts",
