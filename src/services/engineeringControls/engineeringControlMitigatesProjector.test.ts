@@ -10,6 +10,7 @@ import {
   type CreateMitigatesEdgeFn,
   type MitigatesControlInput,
 } from './engineeringControlMitigatesProjector.js';
+import { CATALOG_NODE_TYPE_IDS } from '../zettelkasten/nodeTypes.js';
 
 describe('projectMitigatesEdges (PR F2-1)', () => {
   const riskMap = new Map<string, string>([
@@ -153,6 +154,9 @@ describe('controlNodeIdFor & buildControlNodeDoc', () => {
     expect(doc.schemaVersion).toBe(5);
     expect(doc.projectId).toBe('proj-1');
     expect(doc.tenantId).toBe('t-1');
+    expect(doc.metadata.sourceType).toBe('engineering-control');
+    expect(doc.metadata.canonicalKind).toBe('estandar-operacional');
+    expect(CATALOG_NODE_TYPE_IDS.has(doc.metadata.canonicalKind)).toBe(true);
     expect(doc.metadata.controlId).toBe('ctrl/01');
     expect(doc.metadata.riskCategory).toBe('caida_altura');
   });

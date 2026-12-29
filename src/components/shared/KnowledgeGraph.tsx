@@ -7,6 +7,7 @@ import { useProject } from '../../contexts/ProjectContext';
 import { useFirebase } from '../../contexts/FirebaseContext';
 import { NodeType, RiskNode } from '../../types';
 import { effectiveWeight, type EdgeType, type ZkEdge } from '../../services/zettelkasten/edges';
+import { resolveEffectiveCanonicalKind } from '../../services/zettelkasten/canonicalKindAlias';
 import {
   buildContextualActions,
   type ActionCategory,
@@ -274,6 +275,7 @@ export function KnowledgeGraph({
   const [focusMode, setFocusMode] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const [filter, setFilter] = useState<NodeType | 'all' | 'orphan'>('all');
+  const [canonicalKindFilter, setCanonicalKindFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [propagatingNode, setPropagatingNode] = useState<string | null>(null);
@@ -359,6 +361,18 @@ export function KnowledgeGraph({
     return { nodes: data.nodes, links };
   }, [getGraphData, zkEdges]);
 
+  const availableCanonicalKinds = useMemo(() => {
+    const kinds = new Set<string>();
+    for (const n of baseGraph.nodes) {
+      const effective = resolveEffectiveCanonicalKind(
+        n.metadata?.canonicalKind,
+        n.metadata?.flowStage,
+      );
+      if (effective) kinds.add(effective);
+    }
+    return [...kinds].sort();
+  }, [baseGraph.nodes]);
+
   const graphData = useMemo(() => {
     let filteredNodes = baseGraph.nodes;
 
@@ -397,6 +411,16 @@ export function KnowledgeGraph({
       filteredNodes = filteredNodes.filter(n => n.type === filter);
     }
 
+    if (canonicalKindFilter !== 'all') {
+      filteredNodes = filteredNodes.filter(
+        (n) =>
+          resolveEffectiveCanonicalKind(
+            n.metadata?.canonicalKind,
+            n.metadata?.flowStage,
+          ) === canonicalKindFilter,
+      );
+    }
+
     if (debouncedSearchQuery) {
       const lowQuery = String(debouncedSearchQuery || '').toLowerCase();
       filteredNodes = filteredNodes.filter(n => 
@@ -413,7 +437,7 @@ export function KnowledgeGraph({
     );
 
     return { nodes: filteredNodes, links: filteredLinks };
-  }, [baseGraph, filter, debouncedSearchQuery, focusMode, selectedNode]);
+  }, [baseGraph, filter, canonicalKindFilter, debouncedSearchQuery, focusMode, selectedNode]);
 
   // Stop simulation after 3 seconds to save battery
   useEffect(() => {
@@ -837,6 +861,20 @@ export function KnowledgeGraph({
                 {t === 'all' ? 'Todos' : t === 'orphan' ? 'Huérfanos' : t}
               </button>
             ))}
+            {availableCanonicalKinds.length > 0 && (
+              <select
+                aria-label="Filtrar por tipo canónico"
+                data-testid="kg-canonical-kind-filter"
+                value={canonicalKindFilter}
+                onChange={(e) => setCanonicalKindFilter(e.target.value)}
+                className="px-2 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl text-[9px] sm:text-[10px] font-bold bg-white/90 dark:bg-zinc-800 border border-zinc-200 dark:border-white/10 text-zinc-700 dark:text-zinc-200 focus:outline-none focus:border-emerald-500/50"
+              >
+                <option value="all">Todos los tipos ZK</option>
+                {availableCanonicalKinds.map((kind) => (
+                  <option key={kind} value={kind}>{kind}</option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
@@ -1115,6 +1153,17 @@ export function KnowledgeGraph({
                   <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 mb-1 block">
                     {selectedNode.type}
                   </span>
+                  {(() => {
+                    const effectiveKind = resolveEffectiveCanonicalKind(
+                      selectedNode.metadata?.canonicalKind,
+                      selectedNode.metadata?.flowStage,
+                    );
+                    return effectiveKind ? (
+                      <span className="inline-block mb-1.5 px-2 py-0.5 rounded-full text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                        ZK: {effectiveKind}
+                      </span>
+                    ) : null;
+                  })()}
                   <h3 className="text-lg sm:text-xl font-black uppercase tracking-tight text-zinc-900 dark:text-white leading-tight">
                     {selectedNode.title}
                   </h3>

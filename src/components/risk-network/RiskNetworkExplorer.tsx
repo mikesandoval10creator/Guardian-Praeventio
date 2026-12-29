@@ -19,6 +19,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useProject } from '../../contexts/ProjectContext';
 import { apiAuthHeaders } from '../../lib/apiAuth';
+import { resolveEffectiveCanonicalKind } from '../../services/zettelkasten/canonicalKindAlias';
 
 // Alpha41 ZK-5 — the TYPED edges the Zettelkasten flows persist
 // (causes / mitigates / requires …) were invisible here: the graph only drew
@@ -50,6 +51,7 @@ export function RiskNetworkExplorer() {
   const [selectedNode, setSelectedNode] = useState<RiskNode | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [filterType, setFilterType] = useState<NodeType | 'All'>('All');
+  const [canonicalKindFilter, setCanonicalKindFilter] = useState<string>('All');
   const fgRef = useRef<any>(null);
 
   // Debounce search term to prevent excessive graph re-renders
@@ -89,12 +91,30 @@ export function RiskNetworkExplorer() {
     };
   }, [selectedProject?.id]);
 
+  const availableCanonicalKinds = useMemo(() => {
+    const kinds = new Set<string>();
+    for (const n of nodes) {
+      const effective = resolveEffectiveCanonicalKind(
+        n.metadata?.canonicalKind,
+        n.metadata?.flowStage,
+      );
+      if (effective) kinds.add(effective);
+    }
+    return [...kinds].sort();
+  }, [nodes]);
+
   const graphData = useMemo(() => {
     const filteredNodes = nodes.filter(n => {
       const matchesSearch = n.title.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
                           (n.description || '').toLowerCase().includes(debouncedSearchTerm.toLowerCase());
       const matchesType = filterType === 'All' || n.type === filterType;
-      return matchesSearch && matchesType;
+      const matchesCanonicalKind =
+        canonicalKindFilter === 'All' ||
+        resolveEffectiveCanonicalKind(
+          n.metadata?.canonicalKind,
+          n.metadata?.flowStage,
+        ) === canonicalKindFilter;
+      return matchesSearch && matchesType && matchesCanonicalKind;
     });
 
     const links: { source: string; target: string; type?: string }[] = [];
@@ -131,7 +151,7 @@ export function RiskNetworkExplorer() {
       })),
       links
     };
-  }, [nodes, debouncedSearchTerm, filterType, typedEdges]);
+  }, [nodes, debouncedSearchTerm, filterType, canonicalKindFilter, typedEdges]);
 
   // Stop simulation after 3 seconds to save battery
   useEffect(() => {
@@ -189,6 +209,20 @@ export function RiskNetworkExplorer() {
               <option key={type} value={type}>{type}</option>
             ))}
           </select>
+          {availableCanonicalKinds.length > 0 && (
+            <select
+              aria-label="Filtrar por tipo canónico"
+              data-testid="rne-canonical-kind-filter"
+              value={canonicalKindFilter}
+              onChange={(e) => setCanonicalKindFilter(e.target.value)}
+              className="bg-white dark:bg-white/5 border border-zinc-200 dark:border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 outline-none"
+            >
+              <option value="All">Todos los tipos ZK</option>
+              {availableCanonicalKinds.map((kind) => (
+                <option key={kind} value={kind}>{kind}</option>
+              ))}
+            </select>
+          )}
           <button
             onClick={() => setIsFullscreen(!isFullscreen)}
             className="p-2 bg-white dark:bg-white/5 border border-zinc-200 dark:border-white/10 rounded-xl text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
@@ -288,8 +322,21 @@ export function RiskNetworkExplorer() {
               className="absolute top-0 right-0 h-full w-full sm:w-80 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl border-l border-zinc-200 dark:border-white/10 p-6 overflow-y-auto shadow-2xl z-50"
             >
               <div className="flex items-center justify-between mb-6">
-                <div className={`px-3 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest`} style={{ backgroundColor: `${getNodeColor(selectedNode.type)}20`, color: getNodeColor(selectedNode.type) }}>
-                  {selectedNode.type}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className={`px-3 py-1 rounded-lg text-[8px] font-black uppercase tracking-widest`} style={{ backgroundColor: `${getNodeColor(selectedNode.type)}20`, color: getNodeColor(selectedNode.type) }}>
+                    {selectedNode.type}
+                  </div>
+                  {(() => {
+                    const effectiveKind = resolveEffectiveCanonicalKind(
+                      selectedNode.metadata?.canonicalKind,
+                      selectedNode.metadata?.flowStage,
+                    );
+                    return effectiveKind ? (
+                      <span className="px-2 py-0.5 rounded-lg text-[9px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                        ZK: {effectiveKind}
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
                 <button onClick={() => setSelectedNode(null)} className="text-zinc-500 hover:text-zinc-900 dark:hover:text-white">
                   <X className="w-5 h-5" />

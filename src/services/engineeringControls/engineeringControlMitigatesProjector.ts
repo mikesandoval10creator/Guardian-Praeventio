@@ -61,7 +61,7 @@ export interface CanonicalControlNodeDoc {
   updatedAt: string;
   metadata: {
     sourceType: 'engineering-control';
-    canonicalKind: 'engineering-control';
+    canonicalKind: 'estandar-operacional';
     controlId: string;
     level: string;
     riskCategory: string;
@@ -102,7 +102,7 @@ export function buildControlNodeDoc(input: ControlNodeBuildInput): CanonicalCont
     updatedAt: input.updatedAt,
     metadata: {
       sourceType: 'engineering-control',
-      canonicalKind: 'engineering-control',
+      canonicalKind: 'estandar-operacional',
       controlId: input.controlId,
       level: input.level,
       riskCategory: input.riskCategory,
