@@ -30,6 +30,8 @@ import {
   subscribeEmergencyDelivery,
   type EmergencyDeliveryAttempt,
 } from '../services/emergency/emergencyDeliveryOutbox';
+import { writeNodesDebounced } from '../services/zettelkasten/persistence/writeNode';
+import type { EmergencyProtocolZkNodeType, RiskNodePayload } from '../services/zettelkasten/types';
 
 
 interface EmergencyEvent {
@@ -113,6 +115,9 @@ export function EmergenciaAvanzada() {
   const [markWorkerError, setMarkWorkerError] = useState<string | null>(null);
   const [sosAlerts, setSosAlerts] = useState<SosAlert[]>([]);
   const [activationDelivery, setActivationDelivery] = useState<EmergencyDeliveryAttempt | null>(null);
+  const [selectedProtocol, setSelectedProtocol] = useState<
+    'evacuation-triggered' | 'shelter-in-place-triggered' | 'lockdown-triggered'
+  >('evacuation-triggered');
   const activationUnsubscribeRef = useRef<(() => void) | null>(null);
   const activeProjectIdRef = useRef<string | undefined>(projectForData?.id);
 
@@ -296,11 +301,42 @@ export function EmergenciaAvanzada() {
     focusedAlertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [focusedAlertId, sosAlerts]);
 
+  const emitEmergencyZkNode = (
+    type: EmergencyProtocolZkNodeType,
+    projectId: string,
+    title: string,
+    description: string,
+    metadata: Record<string, string | number | boolean | null> = {},
+  ) => {
+    if (!projectId || !user?.uid) return;
+    try {
+      const payload: RiskNodePayload = {
+        title,
+        description,
+        type,
+        severity: type === 'evacuation-completed' ? 'info' : 'critical',
+        metadata,
+        connections: [projectId],
+        references: ['DS 594', 'Ley 16.744'],
+      };
+      writeNodesDebounced([payload], { projectId });
+    } catch (err) {
+      logger.warn('EmergenciaAvanzada: ZK emit failed (best-effort)', { type, err });
+    }
+  };
+
   const triggerEmergency = () => {
     if (!projectForData || !user) return;
     const quake = pendingQuake;
     const type = quake ? `Sismo M${quake.magnitude.toFixed(1)}` : 'Emergencia General';
     const pid = projectForData.id;
+    emitEmergencyZkNode(
+      selectedProtocol,
+      pid,
+      `Protocolo ${selectedProtocol}: ${type}`,
+      `Activación de protocolo de emergencia en faena (${selectedProtocol}).`,
+      { ...(quake ? { magnitude: quake.magnitude } : {}) },
+    );
     const localPending: EmergencyDeliveryAttempt = {
       clientEventId: 'activation-local',
       operation: 'activation',
@@ -347,6 +383,13 @@ export function EmergenciaAvanzada() {
     if (!projectForData || !activeEmergency) return;
     const eventId = activeEmergency.id;
     const pid = projectForData.id;
+    emitEmergencyZkNode(
+      'evacuation-completed',
+      pid,
+      'Evacuación / emergencia resuelta',
+      'Cierre de protocolo de emergencia con conteo final de personal.',
+      { eventId, safeCount, dangerCount, unknownCount },
+    );
     const localPending: EmergencyDeliveryAttempt = {
       clientEventId: `resolution-local-${eventId}`,
       operation: 'resolution',
@@ -879,9 +922,65 @@ export function EmergenciaAvanzada() {
 
           {activeTab === "resources" && (
             <div className="flex-1 flex flex-col gap-4 min-h-0">
-              <h3 className="text-sm font-bold text-primary-token uppercase tracking-wider shrink-0">
-                Estado de Personal
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <h3 className="text-sm font-bold text-primary-token uppercase tracking-wider">
+                  Estado de Personal
+                </h3>
+                {canManageWorkerSafety && projectForData && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Protocolo de emergencia"
+                      data-testid="emergency-protocol-select"
+                      value={selectedProtocol}
+                      onChange={(e) =>
+                        setSelectedProtocol(
+                          e.target.value as
+                            | 'evacuation-triggered'
+                            | 'shelter-in-place-triggered'
+                            | 'lockdown-triggered',
+                        )
+                      }
+                      className="px-2 py-1 text-[10px] font-bold rounded-lg border border-default-token bg-surface text-primary-token"
+                    >
+                      <option value="evacuation-triggered">Evacuación</option>
+                      <option value="shelter-in-place-triggered">Refugio en lugar</option>
+                      <option value="lockdown-triggered">Bloqueo</option>
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="btn-dispatch-rescue"
+                      onClick={() =>
+                        emitEmergencyZkNode(
+                          'rescue-team-dispatched',
+                          projectForData.id,
+                          'Equipo de rescate despachado',
+                          'Despacho manual de equipo de rescate desde brigadas.',
+                          { eventId: activeEmergency?.id ?? null },
+                        )
+                      }
+                      className="px-2.5 py-1 text-[10px] font-black uppercase rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 border border-amber-500/30 transition-colors"
+                    >
+                      Despachar Rescate
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="btn-dispatch-medevac"
+                      onClick={() =>
+                        emitEmergencyZkNode(
+                          'medevac-dispatched',
+                          projectForData.id,
+                          'Evacuación médica despachada',
+                          'Despacho manual de evacuación médica (MEDEVAC).',
+                          { eventId: activeEmergency?.id ?? null },
+                        )
+                      }
+                      className="px-2.5 py-1 text-[10px] font-black uppercase rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-600 dark:text-red-400 border border-red-500/30 transition-colors"
+                    >
+                      Despachar Medevac
+                    </button>
+                  </div>
+                )}
+              </div>
               {safetyError && (
                 <div
                   role="alert"

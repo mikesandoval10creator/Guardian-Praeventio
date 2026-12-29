@@ -45,6 +45,12 @@ import {
 } from '../../services/incidents/incidentRagService.js';
 import { awardXp } from '../../services/gamification/positiveXp.js';
 import { generateIncidentEmbedding } from '../../services/ragService.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type {
+  IncidentReportZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from '../../services/zettelkasten/types.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
@@ -63,6 +69,89 @@ export const incidentsLimiter = rateLimit({
   message: { error: 'Demasiados reportes de incidentes. Intenta de nuevo en 15 minutos.' },
 });
 
+export const INCIDENT_ZK_EVENT_TYPES = [
+  'near-miss',
+  'first-aid-event',
+  'lost-time-injury',
+  'restricted-work-injury',
+  'medical-treatment-injury',
+  'fatality',
+  'property-damage',
+  'environmental-spill',
+  'fire-event',
+  'explosion-event',
+  'electric-arc-event',
+  'fall-from-height',
+  'struck-by',
+  'caught-in-between',
+  'overexertion-event',
+  'exposure-acute',
+  'exposure-chronic-flag',
+  'asphyxiation-risk-event',
+  'crush-event',
+  'cut-laceration',
+  'burn-thermal',
+  'burn-chemical',
+  'burn-electrical',
+  'gas-release-event',
+  'odor-anomaly-report',
+  'noise-overexposure-event',
+  'vibration-overexposure-event',
+  'stop-work-issued',
+  'stop-work-lifted',
+  'sif-precursor',
+  'safety-alert-broadcast',
+  'falling-objects',
+] as const satisfies ReadonlyArray<IncidentReportZkNodeType>;
+
+/**
+ * PR F8-3 (Ola 4) — Pure deterministic classifier mapping a reported incident
+ * onto one of the 32 canonical `EVENTS_INCIDENTS_NODES` IDs for `incidents.ts`.
+ */
+export function classifyIncidentZkType(input: {
+  incidentType: 'near_miss' | 'incident' | 'post_mortem';
+  severity: 'low' | 'med' | 'high' | 'critical';
+  description: string;
+  zkEventType?: IncidentReportZkNodeType;
+}): IncidentReportZkNodeType {
+  if (input.zkEventType) return input.zkEventType;
+  const text = input.description.toLowerCase();
+  if (/explosi[oó]n/.test(text)) return 'explosion-event';
+  if (/incendio|\bfuego\b/.test(text)) return 'fire-event';
+  if (/arco el[eé]ctrico/.test(text)) return 'electric-arc-event';
+  if (/fuga de gas|liberaci[oó]n de gas/.test(text)) return 'gas-release-event';
+  if (/derrame/.test(text)) return 'environmental-spill';
+  if (/ca[ií]da de objetos|objeto que cay[oó]|falling object/.test(text)) return 'falling-objects';
+  if (/ca[ií]da (?:de|desde) altura/.test(text)) return 'fall-from-height';
+  if (/atrapamiento|atrapado/.test(text)) return 'caught-in-between';
+  if (/golpe(?:ado)? por/.test(text)) return 'struck-by';
+  if (/aplastamiento/.test(text)) return 'crush-event';
+  if (/corte|laceraci[oó]n/.test(text)) return 'cut-laceration';
+  if (/quemadura qu[ií]mica/.test(text)) return 'burn-chemical';
+  if (/quemadura el[eé]ctrica/.test(text)) return 'burn-electrical';
+  if (/quemadura/.test(text)) return 'burn-thermal';
+  if (/asfixia|espacio confinado/.test(text)) return 'asphyxiation-risk-event';
+  if (/sobreesfuerzo/.test(text)) return 'overexertion-event';
+  if (/ruido|prexor/.test(text)) return 'noise-overexposure-event';
+  if (/vibraci[oó]n/.test(text)) return 'vibration-overexposure-event';
+  if (/\bolor\b/.test(text)) return 'odor-anomaly-report';
+  if (/exposici[oó]n cr[oó]nica/.test(text)) return 'exposure-chronic-flag';
+  if (/exposici[oó]n aguda/.test(text)) return 'exposure-acute';
+  if (/fatal|mortal|falleci/.test(text)) return 'fatality';
+  if (/tiempo perdido|\blti\b/.test(text)) return 'lost-time-injury';
+  if (/trabajo restringido/.test(text)) return 'restricted-work-injury';
+  if (/tratamiento m[eé]dico/.test(text)) return 'medical-treatment-injury';
+  if (/primeros auxilios/.test(text)) return 'first-aid-event';
+  if (/da[nñ]o material|propiedad/.test(text)) return 'property-damage';
+  if (/stop[- ]work.*levantad|levant.*detenci[oó]n/.test(text)) return 'stop-work-lifted';
+  if (/stop[- ]work|detenci[oó]n de trabajo/.test(text)) return 'stop-work-issued';
+  if (/alerta masiva|safety alert/.test(text)) return 'safety-alert-broadcast';
+  if (/\bsif\b|precursor/.test(text)) return 'sif-precursor';
+  if (input.incidentType === 'near_miss') return 'near-miss';
+  if (input.severity === 'critical') return 'sif-precursor';
+  return 'first-aid-event';
+}
+
 const reportIncidentSchema = z.object({
   projectId: z.string().min(1).max(128),
   incidentType: z.enum(['near_miss', 'incident', 'post_mortem']),
@@ -73,6 +162,8 @@ const reportIncidentSchema = z.object({
   ts: z.string().datetime().optional(),
   // Opcional — caller offline-first puede pasar un id deterministico.
   id: z.string().min(1).max(128).optional(),
+  // Opcional (PR F8-3) — clasificación canónica explícita del nodo ZK.
+  zkEventType: z.enum(INCIDENT_ZK_EVENT_TYPES).optional(),
 });
 
 /** Resuelve tenantId desde el project doc. Null si no existe o falta el campo. */
@@ -138,6 +229,45 @@ router.post(
           reason: result.reason,
         });
         return res.status(400).json({ error: result.reason });
+      }
+
+      // PR F8-3 (Ola 4) — Best-effort canonical ZK node emission (no PII).
+      // Must never fail or delay the core safety incident report path.
+      const zkType = classifyIncidentZkType({
+        incidentType: payload.incidentType,
+        severity: payload.severity,
+        description: payload.description,
+        zkEventType: payload.zkEventType,
+      });
+      const zkSeverity: RiskNodeSeverity =
+        payload.severity === 'med' ? 'medium' : payload.severity;
+      const zkPayload: RiskNodePayload = {
+        title: `Evento ${zkType} (${payload.incidentType})`,
+        description: payload.description.slice(0, 512),
+        type: zkType,
+        severity: zkSeverity,
+        metadata: {
+          incidentId: result.incidentId,
+          incidentType: payload.incidentType,
+          severity: zkSeverity,
+          hasLocation: Boolean(payload.location),
+        },
+        connections: [payload.projectId],
+        references: ['Ley 16.744'],
+      };
+      try {
+        await serverWriteNodes(
+          [zkPayload],
+          { projectId: payload.projectId },
+          { createdBy: callerUid, createdByEmail: callerEmail },
+        );
+      } catch (zkErr: unknown) {
+        logger.warn('incident_zk_emit_failed', {
+          uid: callerUid,
+          incidentId: result.incidentId,
+          zkType,
+          message: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
       }
 
       // Audit log (Sprint 13 pattern — module='incidents').

@@ -89,6 +89,12 @@ const emergencyDeliveryState = vi.hoisted(() => ({
   unsubscribe: vi.fn(),
   subscribe: vi.fn(),
 }));
+const zkWrites = vi.hoisted(() => ({
+  writeNodesDebounced: vi.fn(),
+}));
+vi.mock('../services/zettelkasten/persistence/writeNode', () => ({
+  writeNodesDebounced: (...args: unknown[]) => zkWrites.writeNodesDebounced(...args),
+}));
 vi.mock('../services/emergency/emergencyDeliveryOutbox', () => ({
   submitEmergencyDelivery: (...args: unknown[]) =>
     (emergencyDeliveryState.submit as (...items: unknown[]) => unknown)(...args),
@@ -467,5 +473,63 @@ describe('<EmergenciaAvanzada /> — Audit-P21 roll-call, write errors, and proj
 
     expect(screen.queryByTestId('emergency-delivery-status')).not.toBeInTheDocument();
     expect(emergencyDeliveryState.unsubscribe).toHaveBeenCalled();
+  });
+
+  it('F8-3: emits protocol ZK nodes on trigger, resolve, rescue, and medevac actions', async () => {
+    zkWrites.writeNodesDebounced.mockReset();
+    collectionData.set('projects/p1/emergency_events', [{
+      id: 'event-zk-1',
+      type: 'Sismo',
+      status: 'active',
+      startedBy: 'supervisor-1',
+      startedAt: '2026-12-29T00:00:00.000Z',
+      active: true,
+    }]);
+
+    render(<EmergenciaAvanzada />);
+    await act(async () => {
+      screen.getByRole('button', { name: /brigadas y recursos/i }).click();
+    });
+
+    fireEvent.click(screen.getByTestId('btn-dispatch-rescue'));
+    fireEvent.click(screen.getByTestId('btn-dispatch-medevac'));
+
+    const emittedTypes = () =>
+      zkWrites.writeNodesDebounced.mock.calls.flatMap((c) =>
+        Array.isArray(c[0]) ? c[0].map((n: { type?: string }) => n?.type) : [],
+      );
+    expect(emittedTypes()).toContain('rescue-team-dispatched');
+    expect(emittedTypes()).toContain('medevac-dispatched');
+
+    // Switch protocol selector to lockdown, resolve active emergency
+    fireEvent.change(screen.getByTestId('emergency-protocol-select'), {
+      target: { value: 'lockdown-triggered' },
+    });
+    await act(async () => {
+      screen.getByRole('button', { name: /Resolver Emergencia/i }).click();
+    });
+    await act(async () => {
+      screen.getByTestId('confirm-emergency').click();
+      await Promise.resolve();
+    });
+    expect(emittedTypes()).toContain('evacuation-completed');
+  });
+
+  it('F8-3: emits evacuation-triggered when activating a new emergency', async () => {
+    zkWrites.writeNodesDebounced.mockReset();
+    render(<EmergenciaAvanzada />);
+
+    await act(async () => {
+      screen.getByRole('button', { name: /Activar Emergencia/i }).click();
+    });
+    await act(async () => {
+      screen.getByTestId('confirm-emergency').click();
+      await Promise.resolve();
+    });
+
+    const emittedTypes = zkWrites.writeNodesDebounced.mock.calls.flatMap((c) =>
+      Array.isArray(c[0]) ? c[0].map((n: { type?: string }) => n?.type) : [],
+    );
+    expect(emittedTypes).toContain('evacuation-triggered');
   });
 });

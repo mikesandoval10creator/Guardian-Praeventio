@@ -617,4 +617,51 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
     }
   });
+
+  it('F8-3: all 32 incident and 6 emergency protocol types have explicit mappings (no fallback)', () => {
+    const expected: Record<string, string> = {
+      'evacuation-triggered': 'Emergencia',
+      'evacuation-completed': 'Emergencia',
+      'shelter-in-place-triggered': 'Emergencia',
+      'lockdown-triggered': 'Emergencia',
+      'rescue-team-dispatched': 'Emergencia',
+      'medevac-dispatched': 'Emergencia',
+      'fire-event': 'Emergencia',
+      'explosion-event': 'Emergencia',
+      'gas-release-event': 'Emergencia',
+      'safety-alert-broadcast': 'Emergencia',
+      'stop-work-issued': 'Control',
+      'stop-work-lifted': 'Control',
+      'odor-anomaly-report': 'Hallazgo',
+      'exposure-chronic-flag': 'Hallazgo',
+      'sif-precursor': 'Hallazgo',
+      'near-miss': 'Incidente',
+      'first-aid-event': 'Incidente',
+      'lost-time-injury': 'Incidente',
+      'restricted-work-injury': 'Incidente',
+      'medical-treatment-injury': 'Incidente',
+      'fatality': 'Incidente',
+      'property-damage': 'Incidente',
+      'environmental-spill': 'Incidente',
+      'electric-arc-event': 'Incidente',
+      'fall-from-height': 'Incidente',
+      'struck-by': 'Incidente',
+      'caught-in-between': 'Incidente',
+      'overexertion-event': 'Incidente',
+      'exposure-acute': 'Incidente',
+      'asphyxiation-risk-event': 'Incidente',
+      'crush-event': 'Incidente',
+      'cut-laceration': 'Incidente',
+      'burn-thermal': 'Incidente',
+      'burn-chemical': 'Incidente',
+      'burn-electrical': 'Incidente',
+      'noise-overexposure-event': 'Incidente',
+      'vibration-overexposure-event': 'Incidente',
+      'falling-objects': 'Incidente',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+    }
+  });
 });

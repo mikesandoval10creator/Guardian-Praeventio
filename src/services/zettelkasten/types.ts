@@ -99,10 +99,62 @@ export type EppFlowNodeType =
   | 'purchase-order-signed'
   | 'purchase-order-pdf-generated';
 
+/**
+ * PR F8-3 (Ola 4) — 32 canonical event IDs from `EVENTS_INCIDENTS_NODES`
+ * whose `producerHint` is `src/server/routes/incidents.ts`.
+ */
+export type IncidentReportZkNodeType =
+  | 'near-miss'
+  | 'first-aid-event'
+  | 'lost-time-injury'
+  | 'restricted-work-injury'
+  | 'medical-treatment-injury'
+  | 'fatality'
+  | 'property-damage'
+  | 'environmental-spill'
+  | 'fire-event'
+  | 'explosion-event'
+  | 'electric-arc-event'
+  | 'fall-from-height'
+  | 'struck-by'
+  | 'caught-in-between'
+  | 'overexertion-event'
+  | 'exposure-acute'
+  | 'exposure-chronic-flag'
+  | 'asphyxiation-risk-event'
+  | 'crush-event'
+  | 'cut-laceration'
+  | 'burn-thermal'
+  | 'burn-chemical'
+  | 'burn-electrical'
+  | 'gas-release-event'
+  | 'odor-anomaly-report'
+  | 'noise-overexposure-event'
+  | 'vibration-overexposure-event'
+  | 'stop-work-issued'
+  | 'stop-work-lifted'
+  | 'sif-precursor'
+  | 'safety-alert-broadcast'
+  | 'falling-objects';
+
+/**
+ * PR F8-3 (Ola 4) — 6 canonical emergency protocol IDs from
+ * `EVENTS_INCIDENTS_NODES` whose `producerHint` is `src/pages/EmergenciaAvanzada.tsx`.
+ */
+export type EmergencyProtocolZkNodeType =
+  | 'evacuation-triggered'
+  | 'evacuation-completed'
+  | 'shelter-in-place-triggered'
+  | 'lockdown-triggered'
+  | 'rescue-team-dispatched'
+  | 'medevac-dispatched';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
   | CanonicalClimateGeotechNodeType
+  | IncidentReportZkNodeType
+  | EmergencyProtocolZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
