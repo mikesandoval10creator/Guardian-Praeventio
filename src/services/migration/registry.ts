@@ -32,6 +32,7 @@
 //   live subscription for an entire project.
 
 import { resolveCanonicalKind } from '../zettelkasten/canonicalKindAlias.js';
+import { isValidGraphLayer, resolveGraphLayer } from '../zettelkasten/graphLayer.js';
 
 export interface Migration {
   /** Monotonic, dense version this migration upgrades TO. */
@@ -123,13 +124,32 @@ export const RISK_NODE_MIGRATIONS: Migration[] = [
       return { ...n, schemaVersion: 4, metadata: meta };
     },
   },
+  {
+    version: 6,
+    description: 'Add root graphLayer ("structural" | "event") for two-lane anchor queries (F6-6a)',
+    up: (n) => {
+      const meta = n.metadata ?? {};
+      const graphLayer = isValidGraphLayer(n.graphLayer)
+        ? n.graphLayer
+        : resolveGraphLayer({
+          type: n.type,
+          canonicalKind: typeof meta.canonicalKind === 'string' ? meta.canonicalKind : undefined,
+          sourceType: typeof meta.sourceType === 'string' ? meta.sourceType : undefined,
+        });
+      return { ...n, schemaVersion: 6, graphLayer };
+    },
+    down: (n) => {
+      const { graphLayer: _gl, ...rest } = n;
+      return { ...rest, schemaVersion: 5 };
+    },
+  },
 ];
 
 /**
  * Latest schema version the app knows how to read. Bump in lockstep when
  * appending to RISK_NODE_MIGRATIONS.
  */
-export const CURRENT_RISK_NODE_VERSION = 5;
+export const CURRENT_RISK_NODE_VERSION = 6;
 
 export function getCurrentVersion(): number {
   return CURRENT_RISK_NODE_VERSION;

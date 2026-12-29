@@ -60,6 +60,8 @@ export interface RiskNode {
   connections: string[]; // IDs of connected nodes
   projectId?: string;
   isPublic?: boolean;
+  /** F6-6a — Two-lane classification stamped by writers/backfill v6. */
+  graphLayer?: 'structural' | 'event';
   createdAt: string;
   updatedAt: string;
   embedding?: number[];

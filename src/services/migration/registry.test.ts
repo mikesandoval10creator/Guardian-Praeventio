@@ -110,4 +110,27 @@ describe('migration registry', () => {
     expect(twice.metadata.canonicalKind).toBe(once.metadata.canonicalKind);
     expect(once.metadata.canonicalKind).toBe('incident-investigation-opened');
   });
+
+  it('v6 stamps root graphLayer ("structural" for UI anchors, "event" for event/climate streams)', () => {
+    const riskAnchor = applyMigrations({ id: 'r1', type: 'Riesgo', schemaVersion: 5, metadata: { canonicalKind: 'Riesgo' } }, 5, 6);
+    expect(riskAnchor.schemaVersion).toBe(6);
+    expect(riskAnchor.graphLayer).toBe('structural');
+
+    const climateEvent = applyMigrations({ id: 'c1', type: 'Riesgo', schemaVersion: 5, metadata: { canonicalKind: 'climate-risk' } }, 5, 6);
+    expect(climateEvent.schemaVersion).toBe(6);
+    expect(climateEvent.graphLayer).toBe('event');
+
+    const incidentEvent = applyMigrations({ id: 'i1', type: 'Incidente', schemaVersion: 5, metadata: { sourceType: 'incident-reported' } }, 5, 6);
+    expect(incidentEvent.graphLayer).toBe('event');
+  });
+
+  it('v6 preserves valid explicit graphLayer, is idempotent, and down() returns to v5', () => {
+    const explicit = applyMigrations({ id: 'n1', type: 'Riesgo', schemaVersion: 5, graphLayer: 'event', metadata: {} }, 5, 6);
+    expect(explicit.graphLayer).toBe('event');
+    expect(applyMigrations(explicit, 6, 6)).toEqual(explicit);
+
+    const reverted = applyMigrations(explicit, 6, 5);
+    expect(reverted.schemaVersion).toBe(5);
+    expect(reverted.graphLayer).toBeUndefined();
+  });
 });

@@ -251,6 +251,7 @@ describe('dematerializeNode (inversa)', () => {
       tags: [],
       metadata: {}, // sin sourceType
       connections: [],
+      graphLayer: 'event',
       createdAt: '',
       updatedAt: '',
       materializedAt: '',
@@ -539,5 +540,26 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
 
     expect(emitted.length).toBeGreaterThanOrEqual(34);
     expect(missing).toEqual([]);
+  });
+
+  it('F6-6a: materializeNode stamps root graphLayer without breaking sourceType', () => {
+    const climateNode = materializeNode({
+      zkNodeId: 'zk-climate-1',
+      projectId: 'p1',
+      tenantId: 't1',
+      payload: {
+        title: 'Ola de calor',
+        description: 'Temp >= 35C',
+        type: 'heat-wave-window',
+        severity: 'high',
+        metadata: { tempC: 37 },
+        connections: ['p1'],
+        references: ['DS-594'],
+      },
+      now: NOW,
+    });
+    expect(climateNode.type).toBe('Riesgo');
+    expect(climateNode.graphLayer).toBe('event');
+    expect(climateNode.metadata.sourceType).toBe('heat-wave-window');
   });
 });

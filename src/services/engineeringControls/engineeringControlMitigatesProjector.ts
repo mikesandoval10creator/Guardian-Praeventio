@@ -56,7 +56,8 @@ export interface CanonicalControlNodeDoc {
   connections: string[];
   projectId: string;
   tenantId: string;
-  schemaVersion: 5;
+  graphLayer: 'structural';
+  schemaVersion: 6;
   createdAt: string;
   updatedAt: string;
   metadata: {
@@ -97,7 +98,8 @@ export function buildControlNodeDoc(input: ControlNodeBuildInput): CanonicalCont
     connections: [],
     projectId: input.projectId,
     tenantId: input.tenantId,
-    schemaVersion: 5,
+    graphLayer: 'structural',
+    schemaVersion: 6,
     createdAt: input.createdAt,
     updatedAt: input.updatedAt,
     metadata: {
