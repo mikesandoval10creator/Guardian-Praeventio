@@ -53,6 +53,27 @@ const INCIDENT_TYPE_TO_NORM: Record<string, string> = {
   'audit-finding': 'norma-ISO-45001',
   'audit-non-conformity': 'norma-ISO-45001',
   'iper-finding': 'norma-ISO-45001',
+  // PR F8-3 anchor parity — 13 incident + 6 emergency protocol types emitted in
+  // incidents.ts and EmergenciaAvanzada.tsx.
+  'property-damage': 'norma-ISO-45001',
+  'asphyxiation-risk-event': 'norma-OSHA-1910-146',
+  'cut-laceration': 'norma-DS-594',
+  'burn-thermal': 'norma-DS-594',
+  'burn-chemical': 'norma-DS-43',
+  'burn-electrical': 'norma-NCh-Elec-4',
+  'odor-anomaly-report': 'norma-DS-594',
+  'vibration-overexposure-event': 'norma-DS-594',
+  'stop-work-issued': 'norma-ISO-45001',
+  'stop-work-lifted': 'norma-ISO-45001',
+  'sif-precursor': 'norma-ISO-45001',
+  'safety-alert-broadcast': 'norma-DS-594',
+  'falling-objects': 'norma-OSHA-1926-451',
+  'evacuation-triggered': 'norma-DS-594',
+  'evacuation-completed': 'norma-DS-594',
+  'shelter-in-place-triggered': 'norma-DS-594',
+  'lockdown-triggered': 'norma-DS-594',
+  'rescue-team-dispatched': 'norma-OSHA-1910-146',
+  'medevac-dispatched': 'norma-Ley-16744',
 };
 
 /** `nodeKind` (snake/kebab minúscula) → NodeType del enum es-CL. */
@@ -72,6 +93,12 @@ const NODE_KIND_TO_TYPE: Record<string, NodeType> = {
   training: NodeType.TRAINING,
   lesson_learned: NodeType.LESSON_LEARNED,
   best_practice: NodeType.BEST_PRACTICE,
+  emergency: NodeType.EMERGENCY,
+  audit: NodeType.AUDIT,
+  ergonomics: NodeType.ERGONOMICS,
+  medicine: NodeType.MEDICINE,
+  report: NodeType.REPORT,
+  asset: NodeType.ASSET,
 };
 
 /**
