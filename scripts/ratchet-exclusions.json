@@ -32,11 +32,6 @@
       "note": "Repeticion espaciada FSRS, 0 consumidores (reviewFsrs). Deuda congelada; se conecta con el proyecto de estudio."
     },
     {
-      "path": "src/services/zettelkasten/path.ts",
-      "reason": "orphan_zk_pending",
-      "note": "Shortest-path del grafo (findShortestPath, reachableWithin, neighbors). 0 imports reales: `neighbors` del KnowledgeGraph es una variable local, no este export."
-    },
-    {
       "path": "src/services/zettelkasten/edges.ts",
       "reason": "public_api",
       "note": "API publica del kernel ZK: EDGE_TYPES, EDGE_INVERSES, createEdge, buildEdge. No es un hueco, es el contrato."

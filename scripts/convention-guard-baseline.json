@@ -31,6 +31,7 @@
     "wisdomCapsule GET /wisdom-capsule/today": "derived projection: cacheRef.set persists a deterministic capsule cache derived from existing findings",
     "workerReadiness GET /:projectId/worker-readiness/:workerUid": "false positive: all/processIdToType and requirement Sets are in-memory read-model aggregations",
     "zettelkasten POST /edges": "false positive: docIdByZkId.set builds an in-memory id lookup before returning the graph response",
+    "zettelkasten POST /neighborhood": "false positive: safeNodesByZkId.set/safeNodesByDocId.set/typedPairs.add/rawConnectionsByZkId.set build in-memory BFS lookup structures for a read-only neighborhood response",
     "zettelkastenGraphMutations POST /graph/connections": "correlated transaction result: txn.update only makes changed=true, and changed=true receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)",
     "zettelkastenGraphMutations POST /graph/migrations": "correlated transaction result: txn.update populates migrated, and non-empty migrated receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)",
     "zettelkastenGraphMutations POST /graph/nodes": "correlated transaction result: txn.create returns created=true, and created=true receives awaited auditGraphMutation (a verified local auditServerEvent wrapper)",

@@ -8,7 +8,7 @@ ficticia → no cablear contra ella. Generado de `server.ts` (mounts `app.use`) 
 `src/server/routes/*`. Para el detalle curado de auth/audit/idempotency de las rutas
 clave ver `docs/api-routes.md`.
 
-**210 routers montados · 768 rutas detectadas.**
+**210 routers montados · 769 rutas detectadas.**
 
 ### `src/server/routes/audit.ts` → `/api`
 - `POST /api/audit-log`
@@ -1192,6 +1192,7 @@ clave ver `docs/api-routes.md`.
 - `POST /api/zettelkasten/structured-query`
 - `POST /api/zettelkasten/edges`
 - `POST /api/zettelkasten/get-edges`
+- `POST /api/zettelkasten/neighborhood`
 
 ### `src/server/routes/restrictedZones.ts` → `/api/zones`
 - `POST /api/zones/define`

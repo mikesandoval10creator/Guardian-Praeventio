@@ -257,4 +257,40 @@ describe('KnowledgeGraph — typed edges & contextual actions', () => {
       });
     });
   });
+
+  it('slices graph via BFS neighborhood with selectable hop depth (1/2/3) and restores full graph', async () => {
+    mocks.nodes = [
+      makeNode({ id: 'n0', type: NodeType.RISK, title: 'Nodo 0', connections: ['n1'] }),
+      makeNode({ id: 'n1', type: NodeType.CONTROL, title: 'Nodo 1', connections: ['n0', 'n2'] }),
+      makeNode({ id: 'n2', type: NodeType.TRAINING, title: 'Nodo 2', connections: ['n1', 'n3'] }),
+      makeNode({ id: 'n3', type: NodeType.WORKER, title: 'Nodo 3', connections: ['n2'] }),
+    ];
+    mocks.links = [
+      { source: 'n0', target: 'n1' },
+      { source: 'n1', target: 'n2' },
+      { source: 'n2', target: 'n3' },
+    ];
+    mocks.zkEdges = [];
+
+    render(<KnowledgeGraph controlledSelectedId="n0" />);
+    const focusBtn = await screen.findByRole('button', { name: /Enfocar Vecindario/i });
+    fireEvent.click(focusBtn);
+
+    const bar = await screen.findByTestId('kg-neighborhood-bar');
+    // Default depth = 2 -> n0, n1, n2
+    expect(bar).toHaveTextContent('Vecindario: 3 nodos');
+    expect(mocks.capturedProps?.graphData.nodes.map((n) => n.id)).toEqual(['n0', 'n1', 'n2']);
+
+    fireEvent.click(screen.getByTestId('kg-focus-depth-1'));
+    expect(screen.getByTestId('kg-neighborhood-bar')).toHaveTextContent('Vecindario: 2 nodos');
+    expect(mocks.capturedProps?.graphData.nodes.map((n) => n.id)).toEqual(['n0', 'n1']);
+
+    fireEvent.click(screen.getByTestId('kg-focus-depth-3'));
+    expect(screen.getByTestId('kg-neighborhood-bar')).toHaveTextContent('Vecindario: 4 nodos');
+    expect(mocks.capturedProps?.graphData.nodes.map((n) => n.id)).toEqual(['n0', 'n1', 'n2', 'n3']);
+
+    fireEvent.click(within(screen.getByTestId('kg-neighborhood-bar')).getByRole('button', { name: 'Toda la red' }));
+    expect(screen.queryByTestId('kg-neighborhood-bar')).toBeNull();
+    expect(mocks.capturedProps?.graphData.nodes.map((n) => n.id)).toEqual(['n0', 'n1', 'n2', 'n3']);
+  });
 });
