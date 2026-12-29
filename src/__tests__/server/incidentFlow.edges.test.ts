@@ -99,4 +99,64 @@ describe('incident-flow keeps the ZK graph connected (real edge persistence)', (
     );
     expect(edgeDocs.length).toBeGreaterThan(0);
   });
+
+  it('conclude-investigation projects precedes edge skipping pairs already covered by causes', async () => {
+    H.db!._seed('zettelkasten_nodes/n-rep', {
+      projectId: 'p1',
+      type: 'incident-reported',
+      metadata: { incidentId: 'inc1', occurredAtIso: '2026-05-01T10:00:00.000Z' },
+    });
+    H.db!._seed('zettelkasten_nodes/n-open', {
+      projectId: 'p1',
+      type: 'incident-investigation-opened',
+      metadata: { incidentId: 'inc1', openedAtIso: '2026-05-02T09:00:00.000Z' },
+    });
+    H.db!._seed('zettelkasten_nodes/n-conc', {
+      projectId: 'p1',
+      type: 'root-cause-identified',
+      metadata: { incidentId: 'inc1', concludedAtIso: '2026-05-03T12:00:00.000Z' },
+    });
+    H.db!._seed('tenants/t1/zettelkasten_edges/e-causal', {
+      id: 'e-causal',
+      fromNodeId: 'n-rep',
+      toNodeId: 'n-open',
+      type: 'causes',
+      inverseType: 'caused_by',
+      createdAt: '2026-05-02T09:00:00.000Z',
+      createdBy: 'u1',
+      tenantId: 't1',
+      projectId: 'p1',
+      weight: 1,
+      decayFn: 'none',
+    });
+
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/incident-flow/inc1/conclude-investigation')
+      .set(uid)
+      .send({
+        concludedAtIso: '2026-05-03T12:00:00.000Z',
+        rootCauseSummary: 'Falta de señalización antideslizante en acceso norte.',
+        preventiveActions: ['Instalar cinta antideslizante'],
+        opening: {
+          investigatorUid: 'inv1',
+          openedAtIso: '2026-05-02T09:00:00.000Z',
+          scopeNotes: 'Inspección de plataforma y revisión de orden y aseo.',
+        },
+      });
+
+    expect(res.status).toBe(201);
+    const precedesEdges = [...H.db!._store.entries()]
+      .filter(([k]) => k.startsWith('tenants/t1/zettelkasten_edges/'))
+      .map(([, v]) => v as Record<string, unknown>)
+      .filter((e) => e.type === 'precedes');
+
+    expect(precedesEdges).toHaveLength(1);
+    expect(precedesEdges[0]).toMatchObject({
+      fromNodeId: 'n-open',
+      toNodeId: 'n-conc',
+      type: 'precedes',
+      tenantId: 't1',
+      projectId: 'p1',
+    });
+  });
 });
