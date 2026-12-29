@@ -70,9 +70,10 @@ export function generateMistingNode(
       `Tamaño gota estimado: ${(dropletSizeM * 1e6).toFixed(1)} µm (límite captura PM2.5: ${(MAX_EFFECTIVE_DROPLET_M * 1e6).toFixed(0)} µm).`,
       'Ref.: DS 132/2004 (minería), DS 594 Art. 65 (sílice respirable), ISO 14644.',
     ].join('\n'),
-    type: 'misting-suppression',
+    type: 'misting-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'misting-suppression',
       requiredAirFlowM3S: requiredAirFlow,
       availableAirFlowM3S: airSupply.availableFlowM3S,
       dropletSizeM,

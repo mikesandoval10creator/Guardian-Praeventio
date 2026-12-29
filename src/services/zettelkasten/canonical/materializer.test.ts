@@ -585,4 +585,36 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(node.metadata.canonicalKind).toBe(id);
     }
   });
+
+  it('F8-2: all 15 canonical *-alert and 8 climate/geotech types have explicit mappings (no fallback)', () => {
+    const expected: Record<string, string> = {
+      'hydrant-alert': 'Riesgo',
+      'misting-alert': 'Control',
+      'uplift-alert': 'Riesgo',
+      'hvac-alert': 'Control',
+      'gasleak-alert': 'Riesgo',
+      'mineventuri-alert': 'Riesgo',
+      'hazmatpipe-alert': 'Riesgo',
+      'windload-alert': 'Riesgo',
+      'respirator-alert': 'Hallazgo',
+      'altitude-resp-alert': 'Hallazgo',
+      'microwind-alert': 'Activo',
+      'soilflow-alert': 'Riesgo',
+      'slamflow-alert': 'Riesgo',
+      'damflow-alert': 'Riesgo',
+      'plumeflow-alert': 'Riesgo',
+      'altitude-hypoxia-risk': 'Riesgo',
+      'gas-dispersion-plume': 'Riesgo',
+      'plume-zone-red': 'Emergencia',
+      'plume-zone-orange': 'Emergencia',
+      'plume-zone-yellow': 'Riesgo',
+      'piezometer-anomaly': 'Hallazgo',
+      'seepage-zone': 'Riesgo',
+      'slope-instability': 'Riesgo',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+    }
+  });
 });

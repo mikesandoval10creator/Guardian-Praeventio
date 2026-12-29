@@ -71,9 +71,10 @@ export function generateConfinedSpaceVentNode(
       `ACH=${ach.toFixed(1)} (mín ${MIN_ACH}).`,
       'Ref.: DS 594 Art. 35 / 61, DS 132 Art. 74, OSHA 29 CFR 1910.146.',
     ].join('\n'),
-    type: 'confined-space-vent',
+    type: 'hvac-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'confined-space-vent',
       computedDeltaPa: computedDelta,
       measuredDeltaPa: contaminant.measuredDeltaPPa,
       deviation,

@@ -40,14 +40,18 @@ import { SlopeStabilityPanel } from "../components/engineering/SlopeStabilityPan
 import {
   generateConfinedSpaceVentNode,
   generateGasDispersionNode,
+  generateGasDispersionPlumeNodes,
   generateGasLeakNode,
   generateMistingNode,
   generateRespiratorFatigueNode,
   generatePulmonaryNode,
+  generateAltitudeHypoxiaNode,
   generateDikeNode,
+  generateDikeGeotechNodes,
   generateHidrantePressureNode,
   generateScaffoldUpliftNode,
   generateSlopeStabilityNode,
+  generateSlopeInstabilityNode,
   generateMicroWindNode,
 } from "../services/zettelkasten/bernoulli";
 import { writeNodesDebounced } from "../services/zettelkasten/persistence/writeNode";
@@ -183,8 +187,8 @@ const NumInput: React.FC<{
   </label>
 );
 
-// Hook utility — debounced persistence. Single node payload.
-function usePersistNode(node: RiskNodePayload | null): void {
+// Hook utility — debounced persistence. Single or multiple node payloads.
+function usePersistNodes(nodes: ReadonlyArray<RiskNodePayload | null>): void {
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const userUid = user?.uid;
@@ -193,9 +197,16 @@ function usePersistNode(node: RiskNodePayload | null): void {
     // Guest/demo mode can calculate safely, but must not enqueue a Firestore
     // mutation for the read-only demo project. Authenticated users retain the
     // existing offline-first persistence behavior.
-    if (!node || !projectId || !userUid) return;
-    writeNodesDebounced([node], { projectId });
-  }, [node, projectId, userUid]);
+    if (!projectId || !userUid) return;
+    const valid = nodes.filter((n): n is RiskNodePayload => n !== null);
+    if (valid.length === 0) return;
+    writeNodesDebounced(valid, { projectId });
+  }, [nodes, projectId, userUid]);
+}
+
+function usePersistNode(node: RiskNodePayload | null): void {
+  const list = useMemo(() => (node ? [node] : []), [node]);
+  usePersistNodes(list);
 }
 
 // ─── Calculators ────────────────────────────────────────────────────────────
@@ -286,7 +297,25 @@ const GasDispersionCalc: React.FC = () => {
       ),
     [releaseRate, idlh, relDensity, windKmh, stab, roughness],
   );
-  usePersistNode(node);
+  const plumeNodes = useMemo(
+    () =>
+      generateGasDispersionPlumeNodes(
+        {
+          id: "leak-ui",
+          releaseRateKgS: releaseRate,
+          idlhMgM3: idlh,
+          relativeDensity: relDensity,
+        },
+        { windKmh, pasquillStability: stab },
+        { id: "terrain-ui", roughnessM: roughness },
+      ),
+    [releaseRate, idlh, relDensity, windKmh, stab, roughness],
+  );
+  const nodesToPersist = useMemo(
+    () => [node, ...plumeNodes],
+    [node, plumeNodes],
+  );
+  usePersistNodes(nodesToPersist);
   return (
     <CalcCard
       title="Dispersión de gas tóxico"
@@ -522,7 +551,12 @@ const PulmonaryCalc: React.FC = () => {
       ),
     [pef, masl, resistance, criticalDrop],
   );
-  usePersistNode(node);
+  const hypoxiaNode = useMemo(
+    () => generateAltitudeHypoxiaNode({ id: "worker-ui", pefLMin: pef }, { masl }),
+    [pef, masl],
+  );
+  const nodesToPersist = useMemo(() => [node, hypoxiaNode], [node, hypoxiaNode]);
+  usePersistNodes(nodesToPersist);
   return (
     <CalcCard
       title="Capacidad pulmonar en altitud"
@@ -575,7 +609,22 @@ const DikeCalc: React.FC = () => {
       ),
     [heightM, fluidDensity, depth1, pressure1, depth2, pressure2],
   );
-  usePersistNode(node);
+  const geotechNodes = useMemo(
+    () =>
+      generateDikeGeotechNodes(
+        { id: "tranque-ui", heightM, fluidDensityKgM3: fluidDensity },
+        [
+          { id: "pz-1", depthM: depth1, measuredPressurePa: pressure1 },
+          { id: "pz-2", depthM: depth2, measuredPressurePa: pressure2 },
+        ],
+      ),
+    [heightM, fluidDensity, depth1, pressure1, depth2, pressure2],
+  );
+  const nodesToPersist = useMemo(
+    () => [node, ...geotechNodes],
+    [node, geotechNodes],
+  );
+  usePersistNodes(nodesToPersist);
   return (
     <CalcCard
       title="Monitor hidrostático dique/tranque"
@@ -760,7 +809,25 @@ const SlopeCalc: React.FC = () => {
       { waterTableDepthM: waterTable, waterDensityKgM3: 1000 },
     );
   }, [reposeDeg, satDeg, slopeDeg, heightM, waterTable]);
-  usePersistNode(node);
+  const instabilityNode = useMemo(() => {
+    const reposeRad = (reposeDeg * Math.PI) / 180;
+    const satRad = (satDeg * Math.PI) / 180;
+    const slopeRad = (slopeDeg * Math.PI) / 180;
+    return generateSlopeInstabilityNode(
+      {
+        id: "mat-ui",
+        dryReposeAngleRad: reposeRad,
+        saturationReductionRad: satRad,
+      },
+      { id: "slope-ui", slopeAngleRad: slopeRad, heightM },
+      { waterTableDepthM: waterTable, waterDensityKgM3: 1000 },
+    );
+  }, [reposeDeg, satDeg, slopeDeg, heightM, waterTable]);
+  const nodesToPersist = useMemo(
+    () => [node, instabilityNode],
+    [node, instabilityNode],
+  );
+  usePersistNodes(nodesToPersist);
   return (
     <CalcCard
       title="Estabilidad de talud post-lluvia"

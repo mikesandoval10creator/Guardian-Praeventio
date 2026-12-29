@@ -62,9 +62,12 @@ export function generateStructuralWindNode(
       `v=${weather.windKmh} km/h, A=${structure.areaM2} m², Cp=${structure.pressureCoefficient}.`,
       'Ref.: NCh 432 Of.71.',
     ].join('\n'),
-    type: 'structural-wind',
+    type: 'windload-alert',
     severity,
-    metadata: { forceN, ratio, vMs },
+    metadata: {
+      legacyGeneratorType: 'structural-wind',
+      forceN, ratio, vMs,
+    },
     connections: [structure.id],
     references: ['NCh 432 Of.71'],
   };

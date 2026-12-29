@@ -50,9 +50,10 @@ export function generateMicroWindNode(
       `Cubre presupuesto sensor BLE Man Down (≥ ${(MIN_SENSOR_POWER_W * 1000).toFixed(0)} mW).`,
       'Ref.: NCh Elec.4/2003, IEC 61400-2.',
     ].join('\n'),
-    type: 'micro-wind-energy',
+    type: 'microwind-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'micro-wind-energy',
       effectiveVMs: vMs,
       powerW,
       betzLimit: BETZ_LIMIT,

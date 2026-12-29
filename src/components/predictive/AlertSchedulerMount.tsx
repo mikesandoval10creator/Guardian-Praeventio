@@ -33,6 +33,7 @@ const MIN_LEAD_TIME_MIN = 5;
  * classes that aren't in the catalog.
  */
 const GENERATOR_TO_RISK_CLASS: Record<string, RiskClass> = {
+  // Legacy Bernoulli generator IDs (kept for historical/dual-read compatibility)
   'scaffold-uplift': 'fall',
   'structural-wind': 'mechanical',
   'gas-leak-anomaly': 'chemical',
@@ -48,6 +49,22 @@ const GENERATOR_TO_RISK_CLASS: Record<string, RiskClass> = {
   'slope-stability': 'fall',
   'slam-mesh': 'mechanical',
   'dike-hydrostatic': 'weather',
+  // PR F8-2 — canonical `*-alert` IDs from PHYSICS_NODES
+  'uplift-alert': 'fall',
+  'windload-alert': 'mechanical',
+  'gasleak-alert': 'chemical',
+  'plumeflow-alert': 'chemical',
+  'hvac-alert': 'chemical',
+  'hazmatpipe-alert': 'chemical',
+  'hydrant-alert': 'mechanical',
+  'misting-alert': 'chemical',
+  'mineventuri-alert': 'mechanical',
+  'respirator-alert': 'ergonomic',
+  'altitude-resp-alert': 'ergonomic',
+  'microwind-alert': 'electrical',
+  'soilflow-alert': 'fall',
+  'slamflow-alert': 'mechanical',
+  'damflow-alert': 'weather',
 };
 
 /**

@@ -81,9 +81,10 @@ export function generateHidrantePressureNode(
       `Alcance calculado: ${reachM.toFixed(1)} m vs objetivo ${target.reachHeightM.toFixed(1)} m.`,
       'Ref.: NCh 1646 Of.98 / NFPA 14 / DS 594 Art. 41.',
     ].join('\n'),
-    type: 'hidrante-pressure',
+    type: 'hydrant-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'hidrante-pressure',
       deltaPPa: deltaP,
       jetVelocityMs: vMs,
       flowM3S,

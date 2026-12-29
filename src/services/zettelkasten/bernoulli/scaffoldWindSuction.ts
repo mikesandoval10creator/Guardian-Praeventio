@@ -68,9 +68,10 @@ export function generateScaffoldUpliftNode(
       `Sobrecarga: ${(overloadRatio * 100).toFixed(0)}% — bloquear faena en zona.`,
       'Ref.: NCh 432 Of.71, DS 594 Art. 78, OSHA 29 CFR 1926.451.',
     ].join('\n'),
-    type: 'scaffold-uplift',
+    type: 'uplift-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'scaffold-uplift',
       upliftN,
       totalCapacityN,
       overloadRatio,

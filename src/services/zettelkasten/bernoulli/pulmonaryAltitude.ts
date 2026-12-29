@@ -65,15 +65,43 @@ export function generatePulmonaryNode(
       `Δp ajustado=${adjustedDrop.toFixed(2)} Pa vs crítico ${mask.criticalDropPa.toFixed(2)} Pa.`,
       'Ref.: DS 594 Art. 49, DS 28/2012.',
     ].join('\n'),
-    type: 'pulmonary-altitude',
+    type: 'altitude-resp-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'pulmonary-altitude',
       flowM3S,
       ambientPressurePa: pH,
       altitudeMultiplier,
       adjustedDrop,
     },
     connections: [worker.id, mask.id],
+    references: ['DS 594 Art. 49', 'DS 28/2012'],
+  };
+}
+
+/**
+ * PR F8-2 (Ola 4) — Emite el nodo climático canónico `altitude-hypoxia-risk`
+ * cuando la faena supera los 3.000 m s.n.m. (DS 594 Art. 49 / DS 28/2012).
+ */
+export function generateAltitudeHypoxiaNode(
+  worker: PulmonaryWorker,
+  altitude: AltitudeContext,
+): RiskNodePayload | null {
+  if (worker.pefLMin <= 0 || altitude.masl < ALT_THRESHOLD_M) return null;
+  const severity: RiskNodeSeverity = altitude.masl >= 4000 ? 'critical' : 'high';
+  return {
+    title: 'Riesgo de hipoxia por altura geográfica',
+    description: [
+      `Trabajador ${worker.id} operando a ${altitude.masl} m s.n.m. (≥ ${ALT_THRESHOLD_M} m).`,
+      'Ref.: DS 594 Art. 49, DS 28/2012.',
+    ].join('\n'),
+    type: 'altitude-hypoxia-risk',
+    severity,
+    metadata: {
+      masl: altitude.masl,
+      pefLMin: worker.pefLMin,
+    },
+    connections: [worker.id],
     references: ['DS 594 Art. 49', 'DS 28/2012'],
   };
 }

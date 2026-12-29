@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { generateDikeNode } from './dikeHydrostaticMonitor';
+import { generateDikeNode, generateDikeGeotechNodes } from './dikeHydrostaticMonitor';
 
 describe('generateDikeNode (DS 248/2007 / SERNAGEOMIN Res. 1500)', () => {
   it('returns critical node when piezometer reads ≥ 30% below expected ρgh', () => {
@@ -12,6 +12,8 @@ describe('generateDikeNode (DS 248/2007 / SERNAGEOMIN Res. 1500)', () => {
       ],
     );
     expect(node).not.toBeNull();
+    expect(node?.type).toBe('damflow-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('dike-hydrostatic');
     expect(node?.severity).toBe('critical');
     expect(node?.metadata.worstSensorId).toBe('pz-1');
   });
@@ -25,5 +27,18 @@ describe('generateDikeNode (DS 248/2007 / SERNAGEOMIN Res. 1500)', () => {
       ],
     );
     expect(node).toBeNull();
+  });
+
+  it('emits piezometer-anomaly and seepage-zone when deviation > 30%', () => {
+    const severe = generateDikeGeotechNodes(
+      { id: 'tranque-A', heightM: 30, fluidDensityKgM3: 1500 },
+      [{ id: 'pz-1', depthM: 10, measuredPressurePa: 80_000 }],
+    );
+    expect(severe.map((n) => n.type)).toEqual(['piezometer-anomaly', 'seepage-zone']);
+    const mild = generateDikeGeotechNodes(
+      { id: 'tranque-C', heightM: 30, fluidDensityKgM3: 1500 },
+      [{ id: 'pz-1', depthM: 10, measuredPressurePa: 118_000 }],
+    );
+    expect(mild.map((n) => n.type)).toEqual(['piezometer-anomaly']);
   });
 });

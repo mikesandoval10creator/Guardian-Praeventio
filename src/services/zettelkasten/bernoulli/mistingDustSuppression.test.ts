@@ -9,7 +9,8 @@ describe('generateMistingNode (DS 594 Art. 65 / ISO 14644)', () => {
       { availableFlowM3S: 0.001 },
     );
     expect(node).not.toBeNull();
-    expect(node?.type).toBe('misting-suppression');
+    expect(node?.type).toBe('misting-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('misting-suppression');
   });
 
   it('returns null with adequate air supply and ΔP=0 (no suction, droplet ok)', () => {

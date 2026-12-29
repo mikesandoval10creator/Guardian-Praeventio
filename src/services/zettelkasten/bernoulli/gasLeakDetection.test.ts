@@ -9,7 +9,8 @@ describe('generateGasLeakNode (ANSI/API 1109)', () => {
       { id: 'GLP', densityKgM3: 2.0, expectedFrictionLossJKg: 5000, lelVolPercent: 1.8 },
     );
     expect(node).not.toBeNull();
-    expect(node?.type).toBe('gas-leak-anomaly');
+    expect(node?.type).toBe('gasleak-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('gas-leak-anomaly');
     expect(node?.severity).toBe('critical');
   });
 

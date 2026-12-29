@@ -336,6 +336,31 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   // de la jerarquia de controles, no un 'Riesgo'. Emitido por
   // engineeringControlMitigatesProjector.ts; el guardrail exige entrada explicita.
   'engineering-control': 'Control',
+  // PR F8-2 (Ola 4) — 15 alertas canónicas de `PHYSICS_NODES` (espejo de legacy arriba).
+  'hydrant-alert': 'Riesgo',
+  'misting-alert': 'Control',
+  'uplift-alert': 'Riesgo',
+  'hvac-alert': 'Control',
+  'gasleak-alert': 'Riesgo',
+  'mineventuri-alert': 'Riesgo',
+  'hazmatpipe-alert': 'Riesgo',
+  'windload-alert': 'Riesgo',
+  'respirator-alert': 'Hallazgo',
+  'altitude-resp-alert': 'Hallazgo',
+  'microwind-alert': 'Activo',
+  'soilflow-alert': 'Riesgo',
+  'slamflow-alert': 'Riesgo',
+  'damflow-alert': 'Riesgo',
+  'plumeflow-alert': 'Riesgo',
+  // PR F8-2 (Ola 4) — 8 nodos climáticos/geotécnicos de `CLIMATE_NODES`.
+  'altitude-hypoxia-risk': 'Riesgo',
+  'gas-dispersion-plume': 'Riesgo',
+  'plume-zone-red': 'Emergencia',
+  'plume-zone-orange': 'Emergencia',
+  'plume-zone-yellow': 'Riesgo',
+  'piezometer-anomaly': 'Hallazgo',
+  'seepage-zone': 'Riesgo',
+  'slope-instability': 'Riesgo',
   // PR F8-1 (Ola 4) — Catálogo OHS & Normativa (80 tipos `norma-*`).
   // Evita que las normas sembradas caigan al fallback 'Riesgo'.
   ...Object.fromEntries(OHS_NORMATIVA_NODES.map((n) => [n.id, 'Normativa'])),

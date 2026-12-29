@@ -22,6 +22,41 @@ export type BernoulliNodeType =
   | 'gas-dispersion';
 
 /**
+ * PR F8-2 (Ola 4) — 15 canonical `*-alert` IDs from `PHYSICS_NODES`
+ * corresponding 1:1 to the legacy `BernoulliNodeType` generators.
+ */
+export type CanonicalPhysicsAlertNodeType =
+  | 'hydrant-alert'
+  | 'misting-alert'
+  | 'uplift-alert'
+  | 'hvac-alert'
+  | 'gasleak-alert'
+  | 'mineventuri-alert'
+  | 'hazmatpipe-alert'
+  | 'windload-alert'
+  | 'respirator-alert'
+  | 'altitude-resp-alert'
+  | 'microwind-alert'
+  | 'soilflow-alert'
+  | 'slamflow-alert'
+  | 'damflow-alert'
+  | 'plumeflow-alert';
+
+/**
+ * PR F8-2 (Ola 4) — 8 canonical climate/geotechnical IDs from `CLIMATE_NODES`
+ * whose `producerHint` lives in `src/services/zettelkasten/bernoulli/`.
+ */
+export type CanonicalClimateGeotechNodeType =
+  | 'altitude-hypoxia-risk'
+  | 'gas-dispersion-plume'
+  | 'plume-zone-red'
+  | 'plume-zone-orange'
+  | 'plume-zone-yellow'
+  | 'piezometer-anomaly'
+  | 'seepage-zone'
+  | 'slope-instability';
+
+/**
  * Sprint 16 — wider Risk node type that includes Bernoulli generators
  * AND non-Bernoulli node kinds (e.g. the safety-learning node emitted
  * by the daily wisdom-capsule pipeline). Keep `BernoulliNodeType`
@@ -66,6 +101,8 @@ export type EppFlowNodeType =
 
 export type RiskNodeType =
   | BernoulliNodeType
+  | CanonicalPhysicsAlertNodeType
+  | CanonicalClimateGeotechNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

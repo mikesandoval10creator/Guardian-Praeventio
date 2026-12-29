@@ -9,7 +9,8 @@ describe('generateScaffoldUpliftNode (NCh 432 / OSHA 1926.451)', () => {
       { ratedCapacityN: 1000, anchorCount: 4 },
     );
     expect(node).not.toBeNull();
-    expect(node?.type).toBe('scaffold-uplift');
+    expect(node?.type).toBe('uplift-alert');
+    expect(node?.metadata.legacyGeneratorType).toBe('scaffold-uplift');
     expect(node?.severity).toBe('critical');
   });
 

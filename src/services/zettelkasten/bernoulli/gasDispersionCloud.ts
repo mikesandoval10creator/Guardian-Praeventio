@@ -68,9 +68,10 @@ export function generateGasDispersionNode(
       `Radio de exclusión IDLH: ${exclusionRadiusM.toFixed(0)} m.`,
       'Ref.: DS 144/1961, MINSAL ATSDR.',
     ].join('\n'),
-    type: 'gas-dispersion',
+    type: 'plumeflow-alert',
     severity,
     metadata: {
+      legacyGeneratorType: 'gas-dispersion',
       windMs: vMs,
       sigmaYCoeff,
       exclusionRadiusM,
@@ -79,4 +80,40 @@ export function generateGasDispersionNode(
     connections: [leak.id, terrain.id],
     references: ['DS 144/1961', 'MINSAL ATSDR'],
   };
+}
+
+/**
+ * PR F8-2 (Ola 4) — Emite los nodos climáticos canónicos de pluma Pasquill-Gifford
+ * (`gas-dispersion-plume` + zona `plume-zone-red | orange | yellow`).
+ */
+export function generateGasDispersionPlumeNodes(
+  leak: GasLeak,
+  weather: DispersionWeather,
+  terrain: DispersionTerrain,
+): RiskNodePayload[] {
+  const base = generateGasDispersionNode(leak, weather, terrain);
+  if (!base) return [];
+  const radius = Number(base.metadata.exclusionRadiusM ?? 0);
+  const zoneType =
+    radius > 200
+      ? 'plume-zone-red'
+      : radius > 50
+        ? 'plume-zone-orange'
+        : 'plume-zone-yellow';
+  const plumeNode: RiskNodePayload = {
+    ...base,
+    type: 'gas-dispersion-plume',
+    title: 'Pluma de dispersión de gas (Pasquill-Gifford)',
+  };
+  const zoneNode: RiskNodePayload = {
+    ...base,
+    type: zoneType,
+    title:
+      zoneType === 'plume-zone-red'
+        ? 'Zona roja de pluma — exposición aguda probable'
+        : zoneType === 'plume-zone-orange'
+          ? 'Zona naranja de pluma — refugio en lugar'
+          : 'Zona amarilla de pluma — vigilancia',
+  };
+  return [plumeNode, zoneNode];
 }

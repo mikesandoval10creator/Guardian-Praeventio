@@ -85,9 +85,10 @@ export function generateSlamMeshNode(
       "Estado: mesh registrado; integración LingBot-Map pendiente.",
       "Ref.: DS 43/2015, NFPA 30.",
     ].join("\n"),
-    type: "slam-mesh",
+    type: "slamflow-alert",
     severity,
     metadata: {
+      legacyGeneratorType: "slam-mesh",
       keyframeCount: cameraSession.keyframeCount,
       ...(cameraSession.coveragePercent !== undefined
         ? { coveragePercent: cameraSession.coveragePercent }
