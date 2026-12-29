@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Send, Bot, User, Loader2, Shield, Trophy, Flame, Star } from 'lucide-react';
+import { Send, Bot, User, Loader2, Shield, Trophy, Flame, Star, Network } from 'lucide-react';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { fetchCoachZkContext, type CoachZkRelevantNode } from '../hooks/useCoachRag';
 import { auth } from '../services/firebase';
 import ReactMarkdown from 'react-markdown';
 import { useTranslation } from 'react-i18next';
@@ -12,6 +14,8 @@ interface Message {
   role: 'user' | 'coach';
   content: string;
   timestamp: Date;
+  citedNodes?: CoachZkRelevantNode[];
+  source?: 'zk-rag' | 'coach-chat';
 }
 
 interface UserStats {
@@ -68,6 +72,33 @@ export function SafetyCoach() {
     setLoading(true);
 
     try {
+      if (selectedProject?.id) {
+        try {
+          const zkRes = await fetchCoachZkContext(selectedProject.id, {
+            question: text,
+            contextUid: user?.uid,
+            generateAnswer: true,
+          });
+          if (!zkRes.isEmpty && zkRes.answer.trim().length > 0) {
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: (Date.now() + 1).toString(),
+                role: 'coach',
+                content: zkRes.answer,
+                timestamp: new Date(),
+                citedNodes: zkRes.relevantNodes.slice(0, 5),
+                source: 'zk-rag',
+              },
+            ]);
+            return;
+          }
+        } catch {
+          // Si el grafo del tenant aún no existe o falla zk-context,
+          // caemos silenciosamente al coach general para no bloquear al usuario.
+        }
+      }
+
       // §2.20 (2026-05-23) — apiAuthHeader unified.
       const { apiAuthHeader } = await import('../lib/apiAuth');
       const authHeader = await apiAuthHeader();
@@ -79,6 +110,7 @@ export function SafetyCoach() {
         },
         body: JSON.stringify({
           message: text,
+          projectId: selectedProject?.id,
           projectContext: selectedProject ? { id: selectedProject.id, name: selectedProject.name } : undefined,
         }),
       });
@@ -93,6 +125,7 @@ export function SafetyCoach() {
           role: 'coach',
           content: data.response || 'Lo siento, no pude generar una respuesta.',
           timestamp: new Date(),
+          source: 'coach-chat',
         },
       ]);
     } catch {
@@ -172,6 +205,20 @@ export function SafetyCoach() {
                 <div className="prose prose-sm dark:prose-invert max-w-none">
                   <ReactMarkdown>{msg.content}</ReactMarkdown>
                 </div>
+                {msg.role === 'coach' && msg.citedNodes && msg.citedNodes.length > 0 && (
+                  <div className="mt-2 pt-2 border-t border-zinc-200/70 dark:border-zinc-700/70 flex flex-wrap gap-1.5">
+                    {msg.citedNodes.map((node) => (
+                      <Link
+                        key={node.id}
+                        to={`/risk-network?node=${encodeURIComponent(node.id)}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors"
+                      >
+                        <Network className="w-3 h-3 shrink-0" />
+                        <span className="truncate max-w-[200px]">{node.title || node.type}</span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
                 <p className={`text-[10px] mt-1 opacity-50 ${msg.role === 'user' ? 'text-right' : ''}`}>
                   {msg.timestamp.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}
                 </p>
