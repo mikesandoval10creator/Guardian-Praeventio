@@ -218,7 +218,7 @@ describe('NodeFactory functions', () => {
 
   it('createInvestigationOpenedNode marks PDCA plan phase', () => {
     const p = createInvestigationOpenedNode(baseOpening);
-    expect(p.type).toBe('investigation-opened');
+    expect(p.type).toBe('incident-investigation-opened');
     expect(p.metadata.pdcaStep).toBe('plan');
     expect(p.metadata.investigatorUid).toBe('u-prev-1');
   });
@@ -234,7 +234,7 @@ describe('NodeFactory functions', () => {
 
   it('createLessonPublishedNode wires audience as connection edges', () => {
     const p = createLessonPublishedNode(baseLesson);
-    expect(p.type).toBe('lesson-published');
+    expect(p.type).toBe('lessons-learned-published');
     expect(p.metadata.pdcaStep).toBe('check');
     expect(p.metadata.audienceCount).toBe(2);
     expect(p.connections).toContain('worker:u-worker-1');
@@ -439,9 +439,9 @@ describe('runFullChain', () => {
     const types = writtenPayloads.map((p) => p.type);
     expect(types).toEqual([
       'incident-reported',
-      'investigation-opened',
+      'incident-investigation-opened',
       'root-cause-identified',
-      'lesson-published',
+      'lessons-learned-published',
       'microtraining-assigned',
       'microtraining-completed',
       'incident-investigation-closed',
@@ -527,13 +527,13 @@ describe('computePdcaStatus', () => {
     nodes.push(makeNode('incident-reported'));
     expect(computePdcaStatus('inc-001', nodes).phase).toBe('plan');
 
-    nodes.push(makeNode('investigation-opened'));
+    nodes.push(makeNode('incident-investigation-opened'));
     expect(computePdcaStatus('inc-001', nodes).phase).toBe('plan');
 
     nodes.push(makeNode('root-cause-identified'));
     expect(computePdcaStatus('inc-001', nodes).phase).toBe('do');
 
-    nodes.push(makeNode('lesson-published'));
+    nodes.push(makeNode('lessons-learned-published'));
     expect(computePdcaStatus('inc-001', nodes).phase).toBe('check');
 
     nodes.push(makeNode('microtraining-assigned', 'u-1'));
@@ -555,6 +555,26 @@ describe('computePdcaStatus', () => {
     const closed = computePdcaStatus('inc-001', nodes);
     expect(closed.phase).toBe('closed');
     expect(closed.isClosed).toBe(true);
+  });
+
+  it('dual-reads legacy investigation-opened and lesson-published nodes', () => {
+    const legacy = computePdcaStatus('inc-legacy', [
+      makeNode('incident-reported'),
+      makeNode('investigation-opened'),
+      makeNode('root-cause-identified'),
+      makeNode('lesson-published'),
+    ]);
+    expect(legacy.hasOpening).toBe(true);
+    expect(legacy.hasLesson).toBe(true);
+    expect(legacy.phase).toBe('check');
+
+    const mixed = computePdcaStatus('inc-mixed', [
+      makeNode('incident-investigation-opened'),
+      makeNode('lesson-published'),
+    ]);
+    expect(mixed.hasOpening).toBe(true);
+    expect(mixed.hasLesson).toBe(true);
+    expect(mixed.phase).toBe('check');
   });
 
   it('deduplicates worker uids across multiple assignment / completion nodes', () => {

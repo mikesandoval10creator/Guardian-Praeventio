@@ -944,9 +944,11 @@ router.post(
  */
 const CHAIN_TYPES: ReadonlyArray<IncidentLessonTrainingNodeType> = [
   'incident-reported',
-  'investigation-opened',
+  'incident-investigation-opened',
+  'investigation-opened', // legacy dual-read
   'root-cause-identified',
-  'lesson-published',
+  'lessons-learned-published',
+  'lesson-published', // legacy dual-read
   'microtraining-assigned',
   'microtraining-completed',
   'incident-investigation-closed',

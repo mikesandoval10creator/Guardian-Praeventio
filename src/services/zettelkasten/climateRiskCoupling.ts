@@ -84,6 +84,7 @@ export interface ClimateProjectContext {
 }
 
 export type ClimateRiskNodeType =
+  | 'climate-risk'
   | 'CLIMATE_RISK'
   | 'venturi-warning'
   | 'windload-warning'
@@ -298,7 +299,7 @@ export function buildClimateRiskNodes(
         const payload: ClimateRiskNodePayload = {
           title: buildTitle(forecast, project.id),
           description: buildDescription(forecast, factors, controls),
-          type: 'CLIMATE_RISK',
+          type: 'climate-risk',
           metadata: {
             conditionCode: forecast.conditionCode,
             temperatureC: forecast.temperatureC,
@@ -362,7 +363,12 @@ export function buildCanonicalClimateAssessments(
   const seen = new Set<string>();
 
   for (const a of assessments) {
-    if (a.riskNodePayload.type !== 'CLIMATE_RISK') continue;
+    if (
+      a.riskNodePayload.type !== 'climate-risk' &&
+      a.riskNodePayload.type !== 'CLIMATE_RISK'
+    ) {
+      continue;
+    }
 
     const canonicalTypes = resolveCanonicalClimateNodeTypes({
       conditionCode: a.forecast.conditionCode,

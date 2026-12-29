@@ -301,7 +301,7 @@ describe('runDailyClimateRiskScan', () => {
       temperatureC: -1,
     };
 
-    it('emits heat-wave-window alongside legacy CLIMATE_RISK for extreme-heat', async () => {
+    it('emits heat-wave-window alongside climate-risk for extreme-heat', async () => {
       const captured: ClimateRiskAssessment[][] = [];
       await runDailyClimateRiskScan(
         makeDeps({
@@ -315,7 +315,7 @@ describe('runDailyClimateRiskScan', () => {
       );
       expect(captured).toHaveLength(1);
       const types = captured[0]!.map((a) => a.riskNodePayload.type);
-      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('climate-risk');
       expect(types).toContain('heat-wave-window');
       const heatNode = captured[0]!.find((a) => a.riskNodePayload.type === 'heat-wave-window')!;
       expect(heatNode.riskNodePayload.severity).toBe('high');
@@ -326,7 +326,7 @@ describe('runDailyClimateRiskScan', () => {
       expect(heatNode.riskNodePayload.metadata.projectId).toBe('p1');
     });
 
-    it('emits cold-snap-window alongside legacy CLIMATE_RISK for cold-snap', async () => {
+    it('emits cold-snap-window alongside climate-risk for cold-snap', async () => {
       const captured: ClimateRiskAssessment[][] = [];
       await runDailyClimateRiskScan(
         makeDeps({
@@ -339,7 +339,7 @@ describe('runDailyClimateRiskScan', () => {
         }),
       );
       const types = captured[0]!.map((a) => a.riskNodePayload.type);
-      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('climate-risk');
       expect(types).toContain('cold-snap-window');
     });
 
@@ -356,7 +356,7 @@ describe('runDailyClimateRiskScan', () => {
         }),
       );
       const types = captured[0]!.map((a) => a.riskNodePayload.type);
-      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('climate-risk');
       expect(types).toContain('fog-low-visibility');
     });
 
@@ -373,7 +373,7 @@ describe('runDailyClimateRiskScan', () => {
         }),
       );
       const types = captured[0]!.map((a) => a.riskNodePayload.type);
-      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('climate-risk');
       expect(types).toContain('snowfall-event');
     });
 
@@ -390,7 +390,7 @@ describe('runDailyClimateRiskScan', () => {
         }),
       );
       const types = captured[0]!.map((a) => a.riskNodePayload.type);
-      expect(types).toContain('CLIMATE_RISK');
+      expect(types).toContain('climate-risk');
       expect(types).toContain('lightning-strike-proximate');
       const lightning = captured[0]!.find(
         (a) => a.riskNodePayload.type === 'lightning-strike-proximate',
@@ -398,7 +398,7 @@ describe('runDailyClimateRiskScan', () => {
       expect(lightning.riskNodePayload.severity).toBe('critical');
     });
 
-    it('emits only legacy CLIMATE_RISK for unmapped factors (slippery-surface, electrical-hazard, falling-objects)', async () => {
+    it('emits only climate-risk for unmapped factors (slippery-surface, electrical-hazard, falling-objects)', async () => {
       const captured: ClimateRiskAssessment[][] = [];
       await runDailyClimateRiskScan(
         makeDeps({
@@ -421,7 +421,7 @@ describe('runDailyClimateRiskScan', () => {
         }),
       );
       const types = captured[0]!.map((a) => a.riskNodePayload.type);
-      expect(types).toEqual(['CLIMATE_RISK', 'CLIMATE_RISK']);
+      expect(types).toEqual(['climate-risk', 'climate-risk']);
     });
 
     it('is idempotent across repeated runs with identical deterministic nodeIdFor hashes', async () => {

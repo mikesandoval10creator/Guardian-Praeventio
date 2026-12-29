@@ -310,4 +310,20 @@ describe('GET status', () => {
       completed: true,
     });
   });
+
+  it('dual-reads canonical incident-investigation-opened and lessons-learned-published chain nodes', async () => {
+    H.db!._seed('zettelkasten_nodes/c1', {
+      type: 'incident-investigation-opened', projectId: 'p1', metadata: { incidentId: 'inc-canon' }, createdAt: '2026-05-02',
+    });
+    H.db!._seed('zettelkasten_nodes/c2', {
+      type: 'lessons-learned-published', projectId: 'p1', metadata: { incidentId: 'inc-canon' }, createdAt: '2026-05-03',
+    });
+    const res = await request(buildApp()).get('/api/sprint-k/p1/incident-flow/inc-canon/status').set(uid);
+    expect(res.status).toBe(200);
+    expect(res.body.nodeCount).toBe(2);
+    expect(H.pdca).toHaveBeenCalledWith('inc-canon', expect.arrayContaining([
+      expect.objectContaining({ nodeId: 'c1', type: 'incident-investigation-opened' }),
+      expect.objectContaining({ nodeId: 'c2', type: 'lessons-learned-published' }),
+    ]));
+  });
 });
