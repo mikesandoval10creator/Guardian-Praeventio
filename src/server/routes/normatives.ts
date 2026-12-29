@@ -36,6 +36,17 @@ import { getErrorTracker } from '../../services/observability/index.js';
 
 import { getFirestore } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
+import {
+  assertProjectMember,
+  ProjectMembershipError,
+} from '../../services/auth/projectMembership.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import { buildEdge } from '../../services/zettelkasten/edges.js';
+import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import {
+  seedNormativaCatalogToProject,
+  type NormativaCatalogSeedResult,
+} from '../../services/zettelkasten/normativaCatalogSeeder.js';
 
 function sentryCapture(
   err: unknown,
@@ -147,8 +158,23 @@ normativesRouter.post('/search', verifyAuth, normativeSearchLimiter, async (req,
 // POST /api/normatives/seed — audited, idempotent baseline seed.
 // Audit-2026-12-22: idempotencyKey() closes the concurrent seed race on
 // `where('code', ...)` + `.add()` and replays `createdCodes` on retry.
+// PR F8-1 (Ola 4): optional `projectId` also seeds the 78 active
+// OHS_NORMATIVA_NODES into the ZK graph and emits their 51 `instance_of` edges.
+const seedBodySchema = z
+  .object({
+    projectId: z.string().trim().min(1).max(128).optional(),
+    seedZkCatalog: z.boolean().optional(),
+  })
+  .passthrough();
+
 normativesRouter.post('/seed', verifyAuth, idempotencyKey(), async (req, res) => {
   const callerUid = req.user!.uid;
+  const parsedBody = seedBodySchema.safeParse(req.body ?? {});
+  if (!parsedBody.success) {
+    return res.status(400).json({ error: 'invalid_payload' });
+  }
+  const { projectId, seedZkCatalog } = parsedBody.data;
+  const shouldSeedZk = Boolean(projectId) && seedZkCatalog !== false;
 
   try {
     // Mirror firestore.rules `isAdmin()` write gate — the role comes from the
@@ -161,6 +187,17 @@ normativesRouter.post('/seed', verifyAuth, idempotencyKey(), async (req, res) =>
     }
 
     const db = getFirestore();
+    if (shouldSeedZk && projectId) {
+      try {
+        await assertProjectMember(callerUid, projectId, db);
+      } catch (err) {
+        if (err instanceof ProjectMembershipError) {
+          return res.status(err.httpStatus).json({ error: 'forbidden' });
+        }
+        throw err;
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const createdCodes: string[] = [];
 
@@ -187,6 +224,57 @@ normativesRouter.post('/seed', verifyAuth, idempotencyKey(), async (req, res) =>
       createdCodes.push(norm.code);
     }
 
+    let zkCatalog: NormativaCatalogSeedResult | undefined;
+    if (shouldSeedZk && projectId) {
+      try {
+        let tenantId: string | undefined;
+        const projSnap = await db.collection('projects').doc(projectId).get();
+        if (projSnap.exists) {
+          const projData = projSnap.data() as { tenantId?: unknown } | undefined;
+          if (typeof projData?.tenantId === 'string' && projData.tenantId.length > 0) {
+            tenantId = projData.tenantId;
+          }
+        }
+        const edgeStore = buildEdgeStore(db);
+        zkCatalog = await seedNormativaCatalogToProject(
+          { projectId, tenantId, createdBy: callerUid },
+          {
+            writeNodes: (nodes, writeCtx) =>
+              serverWriteNodes(nodes, writeCtx, {
+                createdBy: callerUid,
+                createdByEmail: req.user?.email ?? null,
+              }),
+            createEdge: async (input) => {
+              await edgeStore.saveEdge(
+                buildEdge({
+                  fromNodeId: input.fromNodeId,
+                  toNodeId: input.toNodeId,
+                  type: input.type,
+                  tenantId: input.tenantId,
+                  createdBy: input.createdBy,
+                  projectId: input.projectId,
+                }),
+              );
+            },
+            onEdgeError: (edge, err) => {
+              logger.warn?.('normatives_seed_instance_of_edge_failed', {
+                projectId,
+                fromNodeId: edge.fromNodeId,
+                toNodeId: edge.toNodeId,
+                err: err instanceof Error ? err.message : String(err),
+              });
+            },
+          },
+        );
+      } catch (zkErr) {
+        logger.warn?.('normatives_seed_zk_catalog_failed', {
+          projectId,
+          uid: callerUid,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
+      }
+    }
+
     // CLAUDE.md #3/#14 — audit the state change. A failure here is severe but
     // must never convert a successful seed into a 5xx.
     try {
@@ -194,6 +282,7 @@ normativesRouter.post('/seed', verifyAuth, idempotencyKey(), async (req, res) =>
         createdCount: createdCodes.length,
         createdCodes,
         totalBaseline: BASELINE_NORMATIVES.length,
+        ...(zkCatalog ? { zkCatalog } : {}),
       });
     } catch (auditErr) {
       logger.error('audit_event_failed', {
@@ -212,6 +301,7 @@ normativesRouter.post('/seed', verifyAuth, idempotencyKey(), async (req, res) =>
       success: true,
       created: createdCodes.length,
       createdCodes,
+      ...(zkCatalog ? { zkCatalog } : {}),
     });
   } catch (error: any) {
     logger.error('normatives_seed_failed', { uid: callerUid, err: error?.message });

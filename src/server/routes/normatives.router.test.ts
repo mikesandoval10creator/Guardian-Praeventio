@@ -121,4 +121,97 @@ describe('POST /api/normatives/seed', () => {
     expect(audit).toBeTruthy();
     expect(audit!.userId).toBe('admin1');
   });
+
+  it('F8-1: returns 403 when admin/gerente is not a member of the requested projectId', async () => {
+    H.db!._seed('projects/proj-other', {
+      tenantId: 'tenant-1',
+      members: ['someone-else'],
+      createdBy: 'someone-else',
+    });
+
+    const res = await request(buildApp())
+      .post(`${PREFIX}/seed`)
+      .set(asUser('admin1'))
+      .send({ projectId: 'proj-other' });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('forbidden');
+  });
+
+  it('F8-1: seeds 78 canonical Normativa nodes + 51 instance_of edges idempotently when projectId is supplied', async () => {
+    H.db!._seed('projects/proj-zk', {
+      tenantId: 'tenant-zk',
+      members: ['admin1'],
+      createdBy: 'admin1',
+    });
+
+    const first = await request(buildApp())
+      .post(`${PREFIX}/seed`)
+      .set(asUser('admin1'))
+      .send({ projectId: 'proj-zk' });
+
+    expect(first.status).toBe(200);
+    expect(first.body.zkCatalog).toEqual({
+      nodesWritten: 78,
+      edgesEmitted: 51,
+      edgesFailed: 0,
+    });
+
+    const canonicalNodes = [...H.db!._store.entries()]
+      .filter(([k]) => k.startsWith('nodes/tenant-zk_proj-zk_'))
+      .map(([, v]) => v as Record<string, unknown>);
+    expect(canonicalNodes).toHaveLength(78);
+    expect(canonicalNodes.every((n) => n.type === 'Normativa')).toBe(true);
+    expect(canonicalNodes.every((n) => n.graphLayer === 'structural')).toBe(true);
+
+    const edges = [...H.db!._store.entries()]
+      .filter(([k]) => k.startsWith('tenants/tenant-zk/zettelkasten_edges/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    expect(edges).toHaveLength(51);
+    expect(edges.every((e) => e.type === 'instance_of')).toBe(true);
+
+    const audit = auditRows().find((r) => r.action === 'normatives.seed');
+    expect(audit!.details?.zkCatalog).toEqual({
+      nodesWritten: 78,
+      edgesEmitted: 51,
+      edgesFailed: 0,
+    });
+
+    // Idempotent second run: same exact doc count, no duplicates.
+    const second = await request(buildApp())
+      .post(`${PREFIX}/seed`)
+      .set(asUser('admin1'))
+      .send({ projectId: 'proj-zk' });
+    expect(second.status).toBe(200);
+    expect(second.body.zkCatalog).toEqual({
+      nodesWritten: 78,
+      edgesEmitted: 51,
+      edgesFailed: 0,
+    });
+    expect(
+      [...H.db!._store.keys()].filter((k) => k.startsWith('nodes/tenant-zk_proj-zk_')),
+    ).toHaveLength(78);
+    expect(
+      [...H.db!._store.keys()].filter((k) => k.startsWith('tenants/tenant-zk/zettelkasten_edges/')),
+    ).toHaveLength(51);
+  });
+
+  it('F8-1: skips ZK catalog seed when seedZkCatalog is false', async () => {
+    H.db!._seed('projects/proj-skip', {
+      tenantId: 'tenant-skip',
+      members: ['admin1'],
+      createdBy: 'admin1',
+    });
+
+    const res = await request(buildApp())
+      .post(`${PREFIX}/seed`)
+      .set(asUser('admin1'))
+      .send({ projectId: 'proj-skip', seedZkCatalog: false });
+
+    expect(res.status).toBe(200);
+    expect(res.body.zkCatalog).toBeUndefined();
+    expect(
+      [...H.db!._store.keys()].filter((k) => k.startsWith('nodes/')),
+    ).toHaveLength(0);
+  });
 });
