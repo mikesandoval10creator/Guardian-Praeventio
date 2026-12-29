@@ -39,6 +39,12 @@ import { nodeIdFor } from '../../services/zettelkasten/persistence/writeNode.js'
 import { makeServerWriteNodes } from '../services/serverZkNodeWriter.js';
 import { createEdge as createZkEdge } from '../../services/zettelkasten/edges.js';
 import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import {
+  projectPrecedesEdges,
+  emitPrecedesEdges,
+  type PrecedesNodeInput,
+  type PrecedesCausalEdgeRef,
+} from '../../services/zettelkasten/precedesProjector.js';
 // [Hy3-audit] Resolves [Audit-2026-08-31] IncidentFlow lesson publish —
 // no se materializa en LessonsAdapter/KnowledgeBase. The publishLesson
 // route now writes the canonical lesson row to
@@ -122,6 +128,95 @@ function flowDepsFor(req: import('express').Request): FlowDeps {
     }),
     createEdge: (input) => createZkEdge(edgeStore, input),
   };
+}
+
+/**
+ * Best-effort temporal projection: reads the incident's PDCA chain nodes
+ * from `zettelkasten_nodes` (same index-free query as GET .../status), skips
+ * consecutive pairs already linked forward by `causes`/`derived_from`, and
+ * emits real `precedes` edges via `precedesProjector`. Never fails the route.
+ */
+async function reconcileIncidentPrecedesEdges(ctx: {
+  tenantId: string;
+  projectId: string;
+  incidentId: string;
+  createdBy: string;
+}): Promise<{ emitted: number; failed: number }> {
+  try {
+    const db = getFirestore();
+    const snap = await db
+      .collection('zettelkasten_nodes')
+      .where('metadata.incidentId', '==', ctx.incidentId)
+      .limit(200)
+      .get();
+
+    const nodes: PrecedesNodeInput[] = [];
+    for (const doc of snap.docs) {
+      const data = doc.data() ?? {};
+      if (data.projectId !== ctx.projectId) continue;
+      const type = String(data.type ?? '') as IncidentLessonTrainingNodeType;
+      if (!CHAIN_TYPES.includes(type)) continue;
+      nodes.push({
+        id: doc.id,
+        metadata: (data.metadata ?? null) as Record<string, unknown> | null,
+      });
+    }
+    if (nodes.length < 2) return { emitted: 0, failed: 0 };
+
+    const edgeStore = buildEdgeStore(db);
+    let existingCausalEdges: PrecedesCausalEdgeRef[] = [];
+    try {
+      if (typeof edgeStore.listByProject === 'function') {
+        const edges = await edgeStore.listByProject(ctx.tenantId, ctx.projectId, 500);
+        existingCausalEdges = edges
+          .filter((e) => e.type === 'causes' || e.type === 'derived_from')
+          .map((e) => ({ fromNodeId: e.fromNodeId, toNodeId: e.toNodeId }));
+      }
+    } catch (edgeErr) {
+      logger.warn?.('incidentFlow.precedes_existing_edges_failed', {
+        incidentId: ctx.incidentId,
+        err: edgeErr instanceof Error ? edgeErr.message : String(edgeErr),
+      });
+    }
+
+    const projected = projectPrecedesEdges(nodes, { existingCausalEdges });
+    if (projected.length === 0) return { emitted: 0, failed: 0 };
+
+    return await emitPrecedesEdges(
+      projected,
+      {
+        tenantId: ctx.tenantId,
+        projectId: ctx.projectId,
+        createdBy: ctx.createdBy,
+      },
+      {
+        createEdge: async (input) => {
+          await createZkEdge(edgeStore, {
+            fromNodeId: input.fromNodeId,
+            toNodeId: input.toNodeId,
+            type: input.type,
+            tenantId: input.tenantId,
+            projectId: input.projectId,
+            createdBy: input.createdBy,
+          });
+        },
+        onError: (edge, err) => {
+          logger.warn?.('incidentFlow.precedes_edge_failed', {
+            incidentId: ctx.incidentId,
+            fromNodeId: edge.fromNodeId,
+            toNodeId: edge.toNodeId,
+            err: err instanceof Error ? err.message : String(err),
+          });
+        },
+      },
+    );
+  } catch (err) {
+    logger.warn?.('incidentFlow.precedes_reconcile_failed', {
+      incidentId: ctx.incidentId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return { emitted: 0, failed: 0 };
+  }
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -462,6 +557,12 @@ router.post(
       if (!result.ok) {
         return res.status(500).json({ error: result.error ?? 'flow_failed' });
       }
+      await reconcileIncidentPrecedesEdges({
+        tenantId: g.tenantId,
+        projectId,
+        incidentId,
+        createdBy: callerUid,
+      });
       await writeAudit(
         g.tenantId,
         projectId,
@@ -591,6 +692,12 @@ router.post(
         publishedAt: body.publishedAtIso,
         adoptionCount: 0,
         derivedFromIncidentId: incidentId,
+      });
+      await reconcileIncidentPrecedesEdges({
+        tenantId: g.tenantId,
+        projectId,
+        incidentId,
+        createdBy: callerUid,
       });
       await writeAudit(
         g.tenantId,
@@ -897,6 +1004,12 @@ router.post(
           certErr,
         );
       }
+      await reconcileIncidentPrecedesEdges({
+        tenantId: g.tenantId,
+        projectId,
+        incidentId: body.incidentId,
+        createdBy: callerUid,
+      });
       await writeAudit(
         g.tenantId,
         projectId,
