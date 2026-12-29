@@ -94,3 +94,56 @@ export function resolveGraphLayer(input: {
   const nodeType = trimmed(input.type);
   return nodeType && STRUCTURAL_NODE_TYPES.has(nodeType) ? 'structural' : 'event';
 }
+
+/**
+ * PR F6-6b — Two-lane subscription budget (500 + 1500 = 2000 total).
+ * Structural anchors stay protected from high-volume event eviction while
+ * the unfiltered recent lane keeps legacy docs without `graphLayer` visible.
+ */
+export const TWO_LANE_STRUCTURAL_LIMIT = 500;
+export const TWO_LANE_RECENT_LIMIT = 1500;
+
+function updatedAtMs(value: string | undefined): number {
+  if (typeof value !== 'string' || value.length === 0) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Merges structural anchor nodes and recent nodes deduplicating by `id`.
+ * When a node appears in both lanes, the recent lane wins (fresher snapshot).
+ * Sorted by `updatedAt` descending.
+ */
+export function mergeTwoLaneNodes<T extends { id: string; updatedAt?: string }>(
+  structuralNodes: ReadonlyArray<T>,
+  recentNodes: ReadonlyArray<T>,
+): T[] {
+  const byId = new Map<string, T>();
+  for (const node of structuralNodes) {
+    byId.set(node.id, node);
+  }
+  for (const node of recentNodes) {
+    byId.set(node.id, node);
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => updatedAtMs(b.updatedAt) - updatedAtMs(a.updatedAt),
+  );
+}
+
+/**
+ * Detects missing Firestore composite index errors so the structural lane can
+ * degrade gracefully to the recent lane until indexes are deployed.
+ */
+export function isMissingIndexError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === 'string' && code.toLowerCase().includes('failed-precondition')) {
+    return true;
+  }
+  const message = (err as { message?: unknown }).message;
+  if (typeof message === 'string') {
+    const lower = message.toLowerCase();
+    return lower.includes('requires an index') || lower.includes('failed-precondition');
+  }
+  return false;
+}

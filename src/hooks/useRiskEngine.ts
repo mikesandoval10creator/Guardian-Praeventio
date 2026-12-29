@@ -11,10 +11,20 @@ import { logger } from '../utils/logger';
 import { connectGraphNodes } from '../services/zettelkasten/graphMutations';
 import { isNodeActiveForCalculations } from '../services/knowledge/ingestionReview';
 import type { EdgeType } from '../services/zettelkasten/edges';
+import {
+  TWO_LANE_STRUCTURAL_LIMIT,
+  TWO_LANE_RECENT_LIMIT,
+  mergeTwoLaneNodes,
+  isMissingIndexError,
+  isValidGraphLayer,
+  resolveGraphLayer,
+} from '../services/zettelkasten/graphLayer';
 
-// PR 1D — tope del suscriptor de nodos. Antes el onSnapshot no tenia limit y
-// bajaba el grafo entero del proyecto al cliente (bomba de escala).
+// PR 1D / F6-6b — presupuesto del suscriptor de nodos en dos carriles
+// (500 anclas estructurales + 1500 recientes legacy-safe = 2000).
 export const RISK_ENGINE_NODE_LIMIT = 2000;
+export const RISK_ENGINE_STRUCTURAL_LIMIT = TWO_LANE_STRUCTURAL_LIMIT;
+export const RISK_ENGINE_RECENT_LIMIT = TWO_LANE_RECENT_LIMIT;
 
 export const useRiskEngine = () => {
   const [fetchedNodes, setFetchedNodes] = useState<RiskNode[]>([]);
@@ -47,33 +57,84 @@ export const useRiskEngine = () => {
       return undefined;
     }
 
-    const q = query(
-      collection(db, 'nodes'), 
-      where('projectId', '==', selectedProject.id),
+    const activeProjectId = selectedProject.id;
+    let structuralNodes: RiskNode[] = [];
+    let recentNodes: RiskNode[] = [];
+    let recentSettled = false;
+
+    const mapDocs = (docs: Array<{ id: string; data: () => Record<string, unknown> }>) =>
+      docs
+        .map((doc) => {
+          const data = doc.data();
+          return {
+            id: doc.id,
+            ...data,
+            description: data.description || data.content || '',
+          };
+        }) as RiskNode[];
+
+    const publishMerged = () => {
+      setFetchedNodes(mergeTwoLaneNodes(structuralNodes, recentNodes));
+    };
+
+    // Carril A (structural, limit 500): protege normas, IPER, controles y
+    // activos de ser expulsados por ráfagas de eventos. Degrada en silencio si
+    // el índice compuesto aún no fue desplegado (`failed-precondition`).
+    const structuralQuery = query(
+      collection(db, 'nodes'),
+      where('projectId', '==', activeProjectId),
+      where('graphLayer', '==', 'structural'),
       orderBy('updatedAt', 'desc'),
-      // PR 1D — tope duro al suscriptor: antes bajaba el grafo ENTERO.
-      limit(RISK_ENGINE_NODE_LIMIT),
+      limit(RISK_ENGINE_STRUCTURAL_LIMIT),
     );
-    
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      if (snapshot.docs.length >= RISK_ENGINE_NODE_LIMIT) {
-        logger.warn('useRiskEngine: nodes subscription hit the cap', {
-          limit: RISK_ENGINE_NODE_LIMIT,
-          projectId: selectedProject.id,
+    const unsubscribeStructural = onSnapshot(structuralQuery, (snapshot) => {
+      if (snapshot.docs.length >= RISK_ENGINE_STRUCTURAL_LIMIT) {
+        logger.warn('useRiskEngine: structural nodes lane hit the cap', {
+          limit: RISK_ENGINE_STRUCTURAL_LIMIT,
+          projectId: activeProjectId,
         });
       }
-      const newNodes = snapshot.docs.map(doc => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          description: data.description || data.content || ''
-        };
-      }) as RiskNode[];
+      // Firestore is the authority, but keep a strict client-side boundary too.
+      structuralNodes = mapDocs(snapshot.docs).filter((node) => node.projectId === activeProjectId);
+      publishMerged();
+      if (recentSettled) {
+        setLoading(false);
+      }
+    }, (err) => {
+      if (isMissingIndexError(err)) {
+        logger.warn('useRiskEngine: structural graphLayer index missing; falling back to recent lane', {
+          projectId: activeProjectId,
+        });
+      } else {
+        logger.warn('useRiskEngine: structural nodes lane failed; keeping recent lane', {
+          projectId: activeProjectId,
+          error: String(err),
+        });
+      }
+      structuralNodes = [];
+      publishMerged();
+    });
 
+    // Carril B (recent / legacy-safe, limit 1500): sin filtro `graphLayer`
+    // para que documentos históricos sin backfill sigan visibles.
+    const recentQuery = query(
+      collection(db, 'nodes'),
+      where('projectId', '==', activeProjectId),
+      orderBy('updatedAt', 'desc'),
+      limit(RISK_ENGINE_RECENT_LIMIT),
+    );
+    const unsubscribeRecent = onSnapshot(recentQuery, (snapshot) => {
+      if (snapshot.docs.length >= RISK_ENGINE_RECENT_LIMIT) {
+        logger.warn('useRiskEngine: recent nodes lane hit the cap', {
+          limit: RISK_ENGINE_RECENT_LIMIT,
+          projectId: activeProjectId,
+        });
+      }
       // Firestore is the authority, but keep a strict client-side boundary too:
       // stale/malformed snapshots must never leak nodes from another project.
-      setFetchedNodes(newNodes.filter(node => node.projectId === selectedProject.id));
+      recentNodes = mapDocs(snapshot.docs).filter((node) => node.projectId === activeProjectId);
+      recentSettled = true;
+      publishMerged();
       setError(null);
       setLoading(false);
     }, (err) => {
@@ -83,7 +144,8 @@ export const useRiskEngine = () => {
     });
 
     return () => {
-      unsubscribe();
+      if (typeof unsubscribeStructural === 'function') unsubscribeStructural();
+      if (typeof unsubscribeRecent === 'function') unsubscribeRecent();
     };
   }, [isAuthReady, user, selectedProject]);
 
@@ -230,6 +292,15 @@ export const useRiskEngine = () => {
     const newNode: RiskNode = {
       ...enrichedData,
       projectId: targetProjectId,
+      graphLayer: isValidGraphLayer(enrichedData.graphLayer)
+        ? enrichedData.graphLayer
+        : resolveGraphLayer({
+            type: enrichedData.type,
+            canonicalKind:
+              typeof enrichedData.metadata?.canonicalKind === 'string'
+                ? enrichedData.metadata.canonicalKind
+                : undefined,
+          }),
       tags: Array.isArray(enrichedData.tags) ? enrichedData.tags : [],
       connections: Array.isArray(enrichedData.connections) ? enrichedData.connections : [],
       id,

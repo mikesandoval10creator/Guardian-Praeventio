@@ -16,6 +16,7 @@ const H = vi.hoisted(() => ({
   limit: vi.fn((n: number) => ({ type: "limit", n })),
   query: vi.fn((...args: unknown[]) => ({ args })),
   onSnapshot: vi.fn(),
+  handleFirestoreError: vi.fn(),
 }));
 
 vi.mock("./FirebaseContext", () => ({
@@ -40,7 +41,7 @@ vi.mock("../services/firebase", () => ({
   where: vi.fn((field: string, op: string, val: unknown) => ({ type: "where", field, op, val })),
   limit: H.limit,
   getDocs: vi.fn(async () => ({ docs: [] })),
-  handleFirestoreError: vi.fn(),
+  handleFirestoreError: H.handleFirestoreError,
   OperationType: {},
 }));
 vi.mock("../services/zettelkasten/graphMutations", () => ({
@@ -51,19 +52,21 @@ vi.mock("../services/zettelkasten/graphMutations", () => ({
 vi.mock("idb-keyval", () => ({ get: vi.fn(), set: vi.fn() }));
 
 import {
-  UNIVERSAL_KNOWLEDGE_NODE_LIMIT,
+  UNIVERSAL_KNOWLEDGE_STRUCTURAL_LIMIT,
+  UNIVERSAL_KNOWLEDGE_RECENT_LIMIT,
   UniversalKnowledgeProvider,
   useUniversalKnowledge,
 } from "./UniversalKnowledgeContext";
 
 function Probe() {
-  const { environment, truncated } = useUniversalKnowledge();
+  const { environment, truncated, nodes } = useUniversalKnowledge();
   return (
     <>
       <span data-testid="source">
         {environment?.weather?.location ?? "unavailable"}
       </span>
       <span data-testid="truncated">{String(truncated)}</span>
+      <span data-testid="node-ids">{nodes.map((n) => n.id).join(",")}</span>
     </>
   );
 }
@@ -82,6 +85,7 @@ beforeEach(() => {
   H.limit.mockClear();
   H.query.mockClear();
   H.onSnapshot.mockReset();
+  H.handleFirestoreError.mockReset();
   H.fetchEnvironmentContext.mockReset();
   H.fetchEnvironmentContext.mockImplementation(
     async (lat: number, lng: number) => ({
@@ -158,12 +162,12 @@ describe("UniversalKnowledgeProvider project-scoped environment", () => {
     });
   });
 
-  it("caps the nodes subscription with UNIVERSAL_KNOWLEDGE_NODE_LIMIT and exposes truncated=true at the cap", async () => {
+  it("caps the two-lane nodes subscriptions (structural + recent) and exposes truncated=true at the cap", async () => {
     H.isAuthReady = true;
     H.user = { uid: "u1" };
     H.selectedProject = { id: "proj-cap", name: "Cap" };
     const fakeDocs = Array.from(
-      { length: UNIVERSAL_KNOWLEDGE_NODE_LIMIT },
+      { length: UNIVERSAL_KNOWLEDGE_RECENT_LIMIT },
       (_, i) => ({
         id: `n-${i}`,
         data: () => ({
@@ -177,18 +181,124 @@ describe("UniversalKnowledgeProvider project-scoped environment", () => {
         }),
       }),
     );
-    H.onSnapshot.mockImplementationOnce(
-      (_q: unknown, cb: (snap: { docs: typeof fakeDocs }) => void) => {
-        cb({ docs: fakeDocs });
-        return () => undefined;
-      },
-    );
+    H.onSnapshot
+      .mockImplementationOnce(() => () => undefined)
+      .mockImplementationOnce(
+        (_q: unknown, cb: (snap: { docs: typeof fakeDocs }) => void) => {
+          cb({ docs: fakeDocs });
+          return () => undefined;
+        },
+      );
 
     const { getByTestId } = renderProvider("cap");
 
     await waitFor(() => {
-      expect(H.limit).toHaveBeenCalledWith(UNIVERSAL_KNOWLEDGE_NODE_LIMIT);
+      expect(H.limit).toHaveBeenCalledWith(UNIVERSAL_KNOWLEDGE_STRUCTURAL_LIMIT);
+      expect(H.limit).toHaveBeenCalledWith(UNIVERSAL_KNOWLEDGE_RECENT_LIMIT);
       expect(getByTestId("truncated").textContent).toBe("true");
+    });
+  });
+
+  it("F6-6b: merges structural anchors and recent events without duplicating shared IDs", async () => {
+    H.isAuthReady = true;
+    H.user = { uid: "u1" };
+    H.selectedProject = { id: "proj-merge", name: "Merge" };
+    const makeDoc = (id: string, type: string, updatedAt: string) => ({
+      id,
+      data: () => ({
+        projectId: "proj-merge",
+        type,
+        title: id,
+        description: "d",
+        tags: [],
+        connections: [],
+        metadata: {},
+        updatedAt,
+      }),
+    });
+    H.onSnapshot
+      .mockImplementationOnce(
+        (_q: unknown, cb: (snap: { docs: ReturnType<typeof makeDoc>[] }) => void) => {
+          cb({
+            docs: [
+              makeDoc("anchor-old", "Normativa", "2025-01-01T00:00:00.000Z"),
+              makeDoc("shared", "Riesgo", "2026-06-01T00:00:00.000Z"),
+            ],
+          });
+          return () => undefined;
+        },
+      )
+      .mockImplementationOnce(
+        (_q: unknown, cb: (snap: { docs: ReturnType<typeof makeDoc>[] }) => void) => {
+          cb({
+            docs: [
+              makeDoc("shared", "Riesgo", "2026-12-29T00:00:00.000Z"),
+              makeDoc("event-new", "Incidente", "2026-12-28T00:00:00.000Z"),
+            ],
+          });
+          return () => undefined;
+        },
+      );
+
+    const { getByTestId } = renderProvider("merge");
+
+    await waitFor(() => {
+      expect(getByTestId("node-ids").textContent).toBe("shared,event-new,anchor-old");
+    });
+  });
+
+  it("F6-6b: falls back gracefully when structural graphLayer index is missing", async () => {
+    H.isAuthReady = true;
+    H.user = { uid: "u1" };
+    H.selectedProject = { id: "proj-fallback", name: "Fallback" };
+    H.onSnapshot
+      .mockImplementationOnce(
+        (
+          _q: unknown,
+          _cb: unknown,
+          onErr: (err: Error & { code?: string }) => void,
+        ) => {
+          onErr(
+            Object.assign(new Error("The query requires an index."), {
+              code: "failed-precondition",
+            }),
+          );
+          return () => undefined;
+        },
+      )
+      .mockImplementationOnce(
+        (
+          _q: unknown,
+          cb: (snap: {
+            docs: Array<{ id: string; data: () => Record<string, unknown> }>;
+          }) => void,
+        ) => {
+          cb({
+            docs: [
+              {
+                id: "evt-1",
+                data: () => ({
+                  projectId: "proj-fallback",
+                  type: "Incidente",
+                  title: "evt",
+                  description: "d",
+                  tags: [],
+                  connections: [],
+                  metadata: {},
+                  updatedAt: "2026-12-29T00:00:00.000Z",
+                }),
+              },
+            ],
+          });
+          return () => undefined;
+        },
+      );
+
+    const { getByTestId } = renderProvider("fallback");
+
+    await waitFor(() => {
+      expect(getByTestId("node-ids").textContent).toBe("evt-1");
+      expect(H.handleFirestoreError).not.toHaveBeenCalled();
     });
   });
 });

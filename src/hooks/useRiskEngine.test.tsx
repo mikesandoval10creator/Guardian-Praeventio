@@ -12,6 +12,7 @@ import { act, renderHook } from '@testing-library/react';
 const h = vi.hoisted(() => ({
   onNext: null as ((snap: unknown) => void) | null,
   onErr: null as ((err: unknown) => void) | null,
+  listeners: [] as Array<{ onNext: (s: unknown) => void; onErr: (e: unknown) => void }>,
   authReady: true,
   user: { uid: 'u1' } as { uid: string } | null,
   project: { id: 'p1' } as { id: string } | null,
@@ -40,6 +41,7 @@ vi.mock('../services/firebase', () => ({
   // PR 1D — el suscriptor ahora lleva limit().
   limit: vi.fn(() => ({})),
   onSnapshot: vi.fn((_q: unknown, onNext: (s: unknown) => void, onErr: (e: unknown) => void) => {
+    h.listeners.push({ onNext, onErr });
     h.onNext = onNext;
     h.onErr = onErr;
     return () => {};
@@ -91,6 +93,7 @@ function emitSnapshot(docs: Array<{ id: string; data: () => Record<string, unkno
 beforeEach(() => {
   h.onNext = null;
   h.onErr = null;
+  h.listeners = [];
   h.authReady = true;
   h.user = { uid: 'u1' };
   h.project = { id: 'p1' };
@@ -139,6 +142,43 @@ describe('useRiskEngine — subscription', () => {
     });
     expect(result.current.error).toBeInstanceOf(Error);
     expect(h.handleFirestoreError).toHaveBeenCalled();
+  });
+
+  it('F6-6b: merges structural anchors and recent events without duplicating shared IDs', () => {
+    const { result } = renderHook(() => useRiskEngine());
+    expect(h.listeners).toHaveLength(2);
+    const [structural, recent] = h.listeners;
+    act(() => {
+      structural!.onNext({
+        docs: [
+          docOf('anchor-old', { type: 'Normativa', title: 'DS 594', connections: [], tags: [], updatedAt: '2025-01-01T00:00:00.000Z' }),
+          docOf('shared', { type: 'Riesgo', title: 'stale', connections: [], tags: [], updatedAt: '2026-06-01T00:00:00.000Z' }),
+        ],
+      });
+      recent!.onNext({
+        docs: [
+          docOf('shared', { type: 'Riesgo', title: 'fresh', connections: [], tags: [], updatedAt: '2026-12-29T00:00:00.000Z' }),
+          docOf('evt-new', { type: 'Incidente', title: 'Alerta', connections: [], tags: [], updatedAt: '2026-12-28T00:00:00.000Z' }),
+        ],
+      });
+    });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.nodes.map((n) => n.id)).toEqual(['shared', 'evt-new', 'anchor-old']);
+    expect(result.current.nodes.find((n) => n.id === 'shared')?.title).toBe('fresh');
+  });
+
+  it('F6-6b: degrades gracefully on failed-precondition in structural lane without surfacing error', () => {
+    const { result } = renderHook(() => useRiskEngine());
+    const [structural, recent] = h.listeners;
+    act(() => {
+      structural!.onErr(Object.assign(new Error('The query requires an index.'), { code: 'failed-precondition' }));
+      recent!.onNext({
+        docs: [docOf('evt-1', { title: 'Evento', connections: [], tags: [], updatedAt: '2026-12-29T00:00:00.000Z' })],
+      });
+    });
+    expect(result.current.error).toBeNull();
+    expect(h.handleFirestoreError).not.toHaveBeenCalled();
+    expect(result.current.nodes.map((n) => n.id)).toEqual(['evt-1']);
   });
 });
 

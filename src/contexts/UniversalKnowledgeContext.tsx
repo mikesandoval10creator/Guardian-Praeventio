@@ -21,16 +21,25 @@ import {
   applyMigrations,
   needsUpgrade,
 } from '../services/migration/registry';
+import {
+  TWO_LANE_STRUCTURAL_LIMIT,
+  TWO_LANE_RECENT_LIMIT,
+  mergeTwoLaneNodes,
+  isMissingIndexError,
+  isValidGraphLayer,
+  resolveGraphLayer,
+} from '../services/zettelkasten/graphLayer';
 
 export interface KnowledgeGraph {
   nodes: RiskNode[];
   edges: { from: string; to: string }[];
 }
 
-// F5-1 — tope del suscriptor de nodos (espeja RISK_ENGINE_NODE_LIMIT en
-// useRiskEngine.ts:17). Antes el onSnapshot no tenia limit y bajaba el grafo
-// entero del proyecto al cliente en cada reconexion.
+// F5-1 / F6-6b — presupuesto del suscriptor de nodos en dos carriles
+// (500 anclas estructurales + 1500 recientes legacy-safe = 2000).
 export const UNIVERSAL_KNOWLEDGE_NODE_LIMIT = 2000;
+export const UNIVERSAL_KNOWLEDGE_STRUCTURAL_LIMIT = TWO_LANE_STRUCTURAL_LIMIT;
+export const UNIVERSAL_KNOWLEDGE_RECENT_LIMIT = TWO_LANE_RECENT_LIMIT;
 
 interface UniversalKnowledgeContextType {
   nodes: RiskNode[];
@@ -145,72 +154,40 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
     // could turn a project graph into an authorization/error boundary.
     // This also keeps the data shape consistent with useRiskEngine.ts.
     const activeProjectId = selectedProject.id;
-    const q = query(
-      collection(db, 'nodes'),
-      where('projectId', '==', activeProjectId),
-      orderBy('updatedAt', 'desc'),
-      limit(UNIVERSAL_KNOWLEDGE_NODE_LIMIT),
-    );
+    let structuralNodes: RiskNode[] = [];
+    let recentNodes: RiskNode[] = [];
+    let structuralTruncated = false;
+    let recentTruncated = false;
+    const queuedMigrationIds = new Set<string>();
 
-    const unsubscribeNodes = onSnapshot(q, (snapshot) => {
-      const hitCap = snapshot.docs.length >= UNIVERSAL_KNOWLEDGE_NODE_LIMIT;
-      if (hitCap) {
-        logger.warn('UniversalKnowledgeProvider: nodes subscription hit the cap', {
-          limit: UNIVERSAL_KNOWLEDGE_NODE_LIMIT,
-          projectId: activeProjectId,
-        });
-      }
-      setTruncated(hitCap);
+    const processSnapshot = (snapshot: {
+      docs: Array<{ id: string; data: () => Record<string, unknown> }>;
+    }): RiskNode[] => {
       // Sprint 24 (Bucket MM.2): lazy schema upgrade on read.
-      //
-      // Older nodes pre-date `metadata.geo`, the tags-as-array invariant,
-      // etc. We run them through `applyMigrations` BEFORE handing them to
-      // React so consumers always see the current shape. If any node was
-      // upgraded, we asynchronously persist the upgraded form so the next
-      // reader gets a fast path. The persist runs in `requestIdleCallback`
-      // (or a microtask fallback) — it MUST NOT block the UI.
-      const upgradesPending: { id: string; node: any }[] = [];
-      const snapshotNodes = snapshot.docs.map(doc => {
+      const upgradesPending: string[] = [];
+      const snapshotNodes = snapshot.docs.map((doc) => {
         const data = doc.data();
         const raw = {
           id: doc.id,
           ...data,
-          description: data.description || data.content || ''
+          description: data.description || data.content || '',
         };
         if (needsUpgrade(raw)) {
           const upgraded = applyMigrations(raw);
-          upgradesPending.push({ id: doc.id, node: upgraded });
+          if (!queuedMigrationIds.has(doc.id)) {
+            queuedMigrationIds.add(doc.id);
+            upgradesPending.push(doc.id);
+          }
           return upgraded as RiskNode;
         }
         return raw as RiskNode;
       });
-      // Keep the boundary local to this subscription as well as in Firestore.
-      // A queued/stale snapshot must not repopulate the newly selected project.
-      const newNodes = filterProjectNodes(snapshotNodes, activeProjectId);
-      const snapshotIds = new Set(newNodes.map((node) => node.id));
-      const pendingLocalNodes = nodesRef.current.filter(
-        (node) =>
-          node.isPendingSync &&
-          node.projectId === activeProjectId &&
-          !snapshotIds.has(node.id),
-      );
-      const mergedNodes = [...pendingLocalNodes, ...newNodes];
 
-      nodesRef.current = mergedNodes;
-      setNodes(mergedNodes);
-      setLoading(false);
-
-      // Fire-and-forget background persist of upgraded shapes.
       if (upgradesPending.length > 0) {
         const persist = () => {
-          // Send only ids. The server re-reads authoritative documents,
-          // verifies membership and computes the pure migrations itself.
-          void migrateGraphNodes(
-            upgradesPending.map(({ id }) => id),
-            activeProjectId,
-          ).catch((err) => {
+          void migrateGraphNodes(upgradesPending, activeProjectId).catch((err) => {
             logger.warn('Lazy schema upgrade queue failed', {
-              nodeIds: upgradesPending.map(({ id }) => id),
+              nodeIds: upgradesPending,
               error: String(err),
             });
           });
@@ -222,6 +199,81 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
           Promise.resolve().then(persist);
         }
       }
+
+      return filterProjectNodes(snapshotNodes, activeProjectId);
+    };
+
+    const publishMerged = () => {
+      const combined = mergeTwoLaneNodes(structuralNodes, recentNodes);
+      const snapshotIds = new Set(combined.map((node) => node.id));
+      const pendingLocalNodes = nodesRef.current.filter(
+        (node) =>
+          node.isPendingSync &&
+          node.projectId === activeProjectId &&
+          !snapshotIds.has(node.id),
+      );
+      const mergedNodes = [...pendingLocalNodes, ...combined];
+
+      nodesRef.current = mergedNodes;
+      setNodes(mergedNodes);
+      setTruncated(structuralTruncated || recentTruncated);
+    };
+
+    // Carril A (structural, limit 500): protege anclas estructurales contra
+    // expulsión por ráfagas de eventos; degrada en silencio si el índice
+    // compuesto aún no fue desplegado (`failed-precondition`).
+    const structuralQuery = query(
+      collection(db, 'nodes'),
+      where('projectId', '==', activeProjectId),
+      where('graphLayer', '==', 'structural'),
+      orderBy('updatedAt', 'desc'),
+      limit(UNIVERSAL_KNOWLEDGE_STRUCTURAL_LIMIT),
+    );
+    const unsubscribeStructural = onSnapshot(structuralQuery, (snapshot) => {
+      structuralTruncated = snapshot.docs.length >= UNIVERSAL_KNOWLEDGE_STRUCTURAL_LIMIT;
+      if (structuralTruncated) {
+        logger.warn('UniversalKnowledgeProvider: structural nodes lane hit the cap', {
+          limit: UNIVERSAL_KNOWLEDGE_STRUCTURAL_LIMIT,
+          projectId: activeProjectId,
+        });
+      }
+      structuralNodes = processSnapshot(snapshot);
+      publishMerged();
+    }, (error) => {
+      if (isMissingIndexError(error)) {
+        logger.warn('UniversalKnowledgeProvider: structural graphLayer index missing; falling back to recent lane', {
+          projectId: activeProjectId,
+        });
+      } else {
+        logger.warn('UniversalKnowledgeProvider: structural nodes lane failed; keeping recent lane', {
+          projectId: activeProjectId,
+          error: String(error),
+        });
+      }
+      structuralNodes = [];
+      structuralTruncated = false;
+      publishMerged();
+    });
+
+    // Carril B (recent / legacy-safe, limit 1500): sin filtro `graphLayer`
+    // para mantener visibles los documentos históricos sin backfill.
+    const recentQuery = query(
+      collection(db, 'nodes'),
+      where('projectId', '==', activeProjectId),
+      orderBy('updatedAt', 'desc'),
+      limit(UNIVERSAL_KNOWLEDGE_RECENT_LIMIT),
+    );
+    const unsubscribeRecent = onSnapshot(recentQuery, (snapshot) => {
+      recentTruncated = snapshot.docs.length >= UNIVERSAL_KNOWLEDGE_RECENT_LIMIT;
+      if (recentTruncated) {
+        logger.warn('UniversalKnowledgeProvider: recent nodes lane hit the cap', {
+          limit: UNIVERSAL_KNOWLEDGE_RECENT_LIMIT,
+          projectId: activeProjectId,
+        });
+      }
+      recentNodes = processSnapshot(snapshot);
+      publishMerged();
+      setLoading(false);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'nodes');
       setLoading(false);
@@ -249,7 +301,10 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
       });
     });
 
-    return () => unsubscribeNodes();
+    return () => {
+      if (typeof unsubscribeStructural === 'function') unsubscribeStructural();
+      if (typeof unsubscribeRecent === 'function') unsubscribeRecent();
+    };
   }, [isAuthReady, user, userIndustry, selectedProject?.id]);
 
   const projectClusters = useMemo(() => {
@@ -279,6 +334,15 @@ export function UniversalKnowledgeProvider({ children }: { children: React.React
       ...projectData,
       id: nodeId,
       projectId: selectedProject.id,
+      graphLayer: isValidGraphLayer(projectData.graphLayer)
+        ? projectData.graphLayer
+        : resolveGraphLayer({
+            type: projectData.type,
+            canonicalKind:
+              typeof projectData.metadata?.canonicalKind === 'string'
+                ? projectData.metadata.canonicalKind
+                : undefined,
+          }),
       metadata: { ...projectData.metadata, authorId: user.uid },
       createdAt: now,
       updatedAt: now,
