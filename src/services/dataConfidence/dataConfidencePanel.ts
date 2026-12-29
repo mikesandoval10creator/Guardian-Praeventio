@@ -24,8 +24,21 @@
 
 export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'critical';
 
+export interface ZkGraphHealthInput {
+  totalNodes: number;
+  connectedNodes: number;
+  edgesCount: number;
+  citedNodesCount: number;
+}
+
 export interface ConfidenceDimension {
-  name: 'coverage' | 'freshness' | 'completeness' | 'traceability' | 'concordance';
+  name:
+    | 'coverage'
+    | 'freshness'
+    | 'completeness'
+    | 'traceability'
+    | 'concordance'
+    | 'zk_graph_health';
   score: number; // 0..100
   level: ConfidenceLevel;
   /** Detalle humano para mostrar en UI. */
@@ -85,6 +98,8 @@ export interface ConfidenceInputs {
     /** Tamaño del dataset para normalizar (incidentes + docs + workers). */
     totalEntitiesScanned: number;
   };
+  /** 6ª dimensión opcional (Audit-P16): Salud del Grafo Zettelkasten. */
+  zkGraphHealth?: ZkGraphHealthInput;
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -193,16 +208,42 @@ function scoreConcordance(c: ConfidenceInputs['concordance']): {
   };
 }
 
+function scoreZkGraphHealth(z: ZkGraphHealthInput): {
+  score: number;
+  detail: string;
+} {
+  if (z.totalNodes <= 0) {
+    return { score: 0, detail: 'Sin nodos en el grafo ZK del proyecto.' };
+  }
+  const connectedRatio = Math.min(1, Math.max(0, z.connectedNodes) / z.totalNodes);
+  const densityRatio = Math.min(1, Math.max(0, z.edgesCount) / Math.max(z.totalNodes * 2, 1));
+  const canonicalRatio = Math.min(1, Math.max(0, z.citedNodesCount) / z.totalNodes);
+  const score = ratioToScore(connectedRatio * 0.6 + densityRatio * 0.25 + canonicalRatio * 0.15);
+  return {
+    score,
+    detail: `Grafo ZK: ${z.connectedNodes}/${z.totalNodes} nodos conectados, ${z.edgesCount} aristas, ${z.citedNodesCount} con canonicalKind.`,
+  };
+}
+
 // ────────────────────────────────────────────────────────────────────────
 // Aggregate
 // ────────────────────────────────────────────────────────────────────────
 
-const DIMENSION_WEIGHTS: Record<ConfidenceDimension['name'], number> = {
+const DIMENSION_WEIGHTS: Record<Exclude<ConfidenceDimension['name'], 'zk_graph_health'>, number> = {
   coverage: 0.25,
   freshness: 0.2,
   completeness: 0.25,
   traceability: 0.15,
   concordance: 0.15,
+};
+
+const DIMENSION_WEIGHTS_WITH_ZK: Record<ConfidenceDimension['name'], number> = {
+  coverage: 0.2,
+  freshness: 0.15,
+  completeness: 0.2,
+  traceability: 0.15,
+  concordance: 0.15,
+  zk_graph_health: 0.15,
 };
 
 export interface BuildOptions {
@@ -220,14 +261,25 @@ export function buildDataConfidenceReport(
   const com = scoreCompleteness(inputs.completeness);
   const tra = scoreTraceability(inputs.traceability);
   const con = scoreConcordance(inputs.concordance);
+  const zk = inputs.zkGraphHealth ? scoreZkGraphHealth(inputs.zkGraphHealth) : null;
+  const weights = zk ? DIMENSION_WEIGHTS_WITH_ZK : DIMENSION_WEIGHTS;
 
   const dimensions: ConfidenceDimension[] = [
-    { name: 'coverage', score: cov.score, level: levelFor(cov.score), detail: cov.detail, weight: DIMENSION_WEIGHTS.coverage },
-    { name: 'freshness', score: fre.score, level: levelFor(fre.score), detail: fre.detail, weight: DIMENSION_WEIGHTS.freshness },
-    { name: 'completeness', score: com.score, level: levelFor(com.score), detail: com.detail, weight: DIMENSION_WEIGHTS.completeness },
-    { name: 'traceability', score: tra.score, level: levelFor(tra.score), detail: tra.detail, weight: DIMENSION_WEIGHTS.traceability },
-    { name: 'concordance', score: con.score, level: levelFor(con.score), detail: con.detail, weight: DIMENSION_WEIGHTS.concordance },
+    { name: 'coverage', score: cov.score, level: levelFor(cov.score), detail: cov.detail, weight: weights.coverage },
+    { name: 'freshness', score: fre.score, level: levelFor(fre.score), detail: fre.detail, weight: weights.freshness },
+    { name: 'completeness', score: com.score, level: levelFor(com.score), detail: com.detail, weight: weights.completeness },
+    { name: 'traceability', score: tra.score, level: levelFor(tra.score), detail: tra.detail, weight: weights.traceability },
+    { name: 'concordance', score: con.score, level: levelFor(con.score), detail: con.detail, weight: weights.concordance },
   ];
+  if (zk) {
+    dimensions.push({
+      name: 'zk_graph_health',
+      score: zk.score,
+      level: levelFor(zk.score),
+      detail: zk.detail,
+      weight: DIMENSION_WEIGHTS_WITH_ZK.zk_graph_health,
+    });
+  }
 
   const overallScore = Math.round(
     dimensions.reduce((s, d) => s + d.score * d.weight, 0),
@@ -263,6 +315,11 @@ export function buildDataConfidenceReport(
       'Resolver inconsistencias detectadas (corrida del consistency auditor) antes de auditoría externa.',
     );
   }
+  if (zk && zk.score < 60) {
+    recommendations.push(
+      'Conectar nodos huérfanos en la Red de Riesgos y poblar aristas tipadas del grafo Zettelkasten.',
+    );
+  }
 
   return {
     generatedAt: now.toISOString(),
@@ -270,6 +327,6 @@ export function buildDataConfidenceReport(
     overallLevel: levelFor(overallScore),
     dimensions,
     redFlags,
-    recommendations: recommendations.slice(0, 5),
+    recommendations: recommendations.slice(0, 6),
   };
 }

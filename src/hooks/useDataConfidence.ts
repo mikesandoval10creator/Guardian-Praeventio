@@ -15,7 +15,8 @@ export type DataConfidenceDomain =
   | 'training'
   | 'epp'
   | 'permits'
-  | 'audits';
+  | 'audits'
+  | 'zk_graph';
 
 export interface DataConfidenceIssue {
   id: string;
@@ -48,7 +49,13 @@ export interface DataConfidenceReportShape {
   overallScore: number;
   overallLevel: 'high' | 'medium' | 'low' | 'critical';
   dimensions: Array<{
-    name: 'coverage' | 'freshness' | 'completeness' | 'traceability' | 'concordance';
+    name:
+      | 'coverage'
+      | 'freshness'
+      | 'completeness'
+      | 'traceability'
+      | 'concordance'
+      | 'zk_graph_health';
     score: number;
     level: 'high' | 'medium' | 'low' | 'critical';
     detail: string;

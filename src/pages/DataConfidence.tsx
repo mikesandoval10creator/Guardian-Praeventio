@@ -24,7 +24,7 @@
 // sugerencias IA — la directiva §4 del usuario dice que la IA jamás
 // reemplaza el criterio humano.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Database,
@@ -66,7 +66,15 @@ const DOMAIN_LABELS: Record<DataConfidenceDomain, string> = {
   epp: 'EPP',
   permits: 'Permisos',
   audits: 'Auditorías',
+  zk_graph: 'Salud del Grafo ZK',
 };
+
+const DISMISS_ALLOWED_ROLES = new Set([
+  'admin',
+  'gerente',
+  'prevention_lead',
+  'prevention_manager',
+]);
 
 /**
  * Devuelve la clase de color para el gauge según el score.
@@ -327,18 +335,31 @@ function DomainBars({
 export function DataConfidence() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
-  const { isAdmin } = useFirebase();
+  const { isAdmin, userRole } = useFirebase();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const canDismiss =
+    Boolean(isAdmin) ||
+    (typeof userRole === 'string' && DISMISS_ALLOWED_ROLES.has(userRole));
 
   const snapshotResp = useDataConfidence(projectId);
   const recommendationsResp = useDataConfidenceRecommendations(projectId);
 
   const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [locallyDismissed, setLocallyDismissed] = useState<Set<string>>(new Set());
+  const [dismissError, setDismissError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLocallyDismissed(new Set());
+    setDismissError(null);
+  }, [projectId]);
 
   const snapshot = snapshotResp.data;
   const recommendations = recommendationsResp.data?.recommendations ?? [];
+  const zkGraphDimension = useMemo(
+    () => (snapshot?.report?.dimensions ?? []).find((d) => d.name === 'zk_graph_health') ?? null,
+    [snapshot?.report?.dimensions],
+  );
 
   const issuesShown: DataConfidenceIssue[] = useMemo(
     () =>
@@ -351,6 +372,7 @@ export function DataConfidence() {
   const handleDismiss = async (issueId: string) => {
     if (!projectId) return;
     setDismissingId(issueId);
+    setDismissError(null);
     try {
       await dismissDataIssue(projectId, issueId);
       setLocallyDismissed((prev) => new Set(prev).add(issueId));
@@ -359,6 +381,9 @@ export function DataConfidence() {
       snapshotResp.refetch?.();
     } catch (err) {
       logger.error('dataConfidence.dismiss.failed', err);
+      setDismissError(
+        err instanceof Error ? err.message : 'No se pudo descartar el hallazgo.',
+      );
     } finally {
       setDismissingId(null);
     }
@@ -478,6 +503,28 @@ export function DataConfidence() {
             </div>
           </section>
 
+          {zkGraphDimension && (
+            <section
+              className="rounded-2xl border border-default-token bg-surface p-4 sm:p-5 flex items-center justify-between gap-4"
+              data-testid="data-confidence-zk-health"
+            >
+              <div className="min-w-0">
+                <h2 className="text-xs font-bold uppercase tracking-widest text-secondary-token">
+                  Salud del Grafo ZK (6ª dimensión)
+                </h2>
+                <p className="mt-1 text-sm text-primary-token">{zkGraphDimension.detail}</p>
+              </div>
+              <div className="text-right shrink-0">
+                <span className={`text-2xl font-black font-mono ${scoreColorClass(zkGraphDimension.score)}`}>
+                  {zkGraphDimension.score}
+                </span>
+                <p className="text-[10px] uppercase tracking-widest text-secondary-token">
+                  de 100
+                </p>
+              </div>
+            </section>
+          )}
+
           {/* Top issues */}
           <section
             className="rounded-2xl border border-default-token bg-surface p-4 sm:p-6"
@@ -487,6 +534,15 @@ export function DataConfidence() {
               <AlertTriangle className="w-3 h-3 text-amber-500" aria-hidden="true" />
               {t('dataConfidence.issues.title', 'Top hallazgos')}
             </h2>
+            {dismissError && (
+              <div
+                className="mb-3 rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-xs text-rose-600 dark:text-rose-400"
+                data-testid="data-confidence-dismiss-error"
+                role="alert"
+              >
+                No se pudo descartar el hallazgo: {dismissError}
+              </div>
+            )}
             {issuesShown.length === 0 ? (
               <div
                 className="text-sm text-secondary-token italic flex items-center gap-2"
@@ -526,7 +582,7 @@ export function DataConfidence() {
                         </div>
                         <div className="text-sm text-primary-token">{issue.description}</div>
                       </div>
-                      {isAdmin && (
+                      {canDismiss && (
                         <button
                           type="button"
                           onClick={() => void handleDismiss(issue.id)}
@@ -563,6 +619,14 @@ export function DataConfidence() {
                 data-testid="data-confidence-recos-loading"
               >
                 {t('common.loading', 'Cargando…')}
+              </div>
+            ) : recommendationsResp.error ? (
+              <div
+                className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-sm text-rose-600 dark:text-rose-400"
+                data-testid="data-confidence-recos-error"
+                role="alert"
+              >
+                No se pudieron cargar las recomendaciones: {recommendationsResp.error.message}
               </div>
             ) : recommendations.length === 0 ? (
               <div

@@ -86,6 +86,35 @@ describe('GET /:projectId/data-confidence (snapshot)', () => {
     const todayKey = new Date().toISOString().slice(0, 10);
     expect(H.db!._store.has(`${BASE}/data_confidence_snapshots/${todayKey}`)).toBe(true);
   });
+
+  it('reads canonical projects/<pid> collections + ZK graph health (Audit-P16)', async () => {
+    H.db!._seed('projects/p1/workers/w1', { name: 'Leo', role: 'op', crewId: 'c1', updatedAt: '2026-12-20' });
+    H.db!._seed('nodes/n1', { projectId: 'p1', type: 'Riesgo', metadata: { canonicalKind: 'matriz-iper' }, connections: [] });
+    H.db!._seed('nodes/n2', { projectId: 'p1', type: 'Control', metadata: { canonicalKind: 'engineering-control' }, connections: [] });
+    H.db!._seed('zettelkasten_edges/e1', { projectId: 'p1', fromNodeId: 'n2', toNodeId: 'n1', type: 'mitigates' });
+
+    const { buildDataConfidenceReport } = await import('../../services/dataConfidence/dataConfidencePanel.js');
+    vi.mocked(buildDataConfidenceReport).mockClear();
+
+    const res = await request(buildApp()).get('/api/sprint-k/p1/data-confidence').set('x-test-uid', 'u1');
+    expect(res.status).toBe(200);
+    expect(res.body.domains.find((d: { name: string }) => d.name === 'workers').expected).toBe(1);
+    const zkDomain = res.body.domains.find((d: { name: string }) => d.name === 'zk_graph');
+    expect(zkDomain).toMatchObject({ observed: 2, expected: 2, score: 100 });
+    expect(vi.mocked(buildDataConfidenceReport)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        zkGraphHealth: {
+          totalNodes: 2,
+          connectedNodes: 2,
+          edgesCount: 1,
+          citedNodesCount: 2,
+        },
+      }),
+    );
+    // Empty domains must NOT receive fabricated 50 score defaults.
+    expect(res.body.domains.find((d: { name: string }) => d.name === 'incidents').score).toBe(0);
+    expect(res.body.domains.find((d: { name: string }) => d.name === 'audits').score).toBe(0);
+  });
 });
 
 describe('POST /:projectId/data-confidence/dismiss/:issueId', () => {

@@ -50,7 +50,8 @@ export type DataConfidenceDomain =
   | 'training'
   | 'epp'
   | 'permits'
-  | 'audits';
+  | 'audits'
+  | 'zk_graph';
 
 export interface DataConfidenceIssue {
   id: string;
@@ -212,32 +213,106 @@ interface DomainInventory {
   latestUpdate: string | null;
 }
 
-async function readDomain(
+interface ZkGraphHealthInventory {
+  totalNodes: number;
+  connectedNodes: number;
+  edgesCount: number;
+  citedNodesCount: number;
+  latestUpdate: string | null;
+}
+
+async function readDomainFromPaths(
   db: Firestore,
-  base: string,
-  collection: string,
+  paths: readonly string[],
+  label: string,
   requiredFieldCheck: (doc: Record<string, unknown>) => boolean,
 ): Promise<DomainInventory> {
-  try {
-    const snap = await db.collection(`${base}/${collection}`).limit(2000).get();
-    const docs = snap.docs.map((d) => d.data() as Record<string, unknown>);
-    let withRequiredFields = 0;
-    let withAuditLog = 0;
-    let latestUpdate: string | null = null;
-    for (const doc of docs) {
-      if (requiredFieldCheck(doc)) withRequiredFields++;
-      if (Array.isArray(doc.auditLog) && (doc.auditLog as unknown[]).length > 0) {
-        withAuditLog++;
+  for (const collectionPath of paths) {
+    try {
+      const snap = await db.collection(collectionPath).limit(2000).get();
+      if (snap.empty) continue;
+      const docs = snap.docs.map((d) => d.data() as Record<string, unknown>);
+      let withRequiredFields = 0;
+      let withAuditLog = 0;
+      let latestUpdate: string | null = null;
+      for (const doc of docs) {
+        if (requiredFieldCheck(doc)) withRequiredFields++;
+        if (Array.isArray(doc.auditLog) && (doc.auditLog as unknown[]).length > 0) {
+          withAuditLog++;
+        }
+        const updatedAt = typeof doc.updatedAt === 'string' ? doc.updatedAt : null;
+        if (updatedAt && (!latestUpdate || updatedAt > latestUpdate)) {
+          latestUpdate = updatedAt;
+        }
       }
-      const updatedAt = typeof doc.updatedAt === 'string' ? doc.updatedAt : null;
+      return { total: docs.length, withRequiredFields, withAuditLog, latestUpdate };
+    } catch (err) {
+      logger.warn?.(`sprintK.dataConfidence.read.${label}.failed`, err);
+    }
+  }
+  return { total: 0, withRequiredFields: 0, withAuditLog: 0, latestUpdate: null };
+}
+
+async function readZkGraphHealth(
+  db: Firestore,
+  projectId: string,
+): Promise<ZkGraphHealthInventory> {
+  try {
+    const [nodesSnap, edgesSnap] = await Promise.all([
+      db.collection('nodes').where('projectId', '==', projectId).limit(2000).get(),
+      db.collection('zettelkasten_edges').where('projectId', '==', projectId).limit(2000).get(),
+    ]);
+
+    const connectedSet = new Set<string>();
+    for (const edgeDoc of edgesSnap.docs) {
+      const edge = edgeDoc.data() as Record<string, unknown>;
+      if (typeof edge.fromNodeId === 'string' && edge.fromNodeId.length > 0) {
+        connectedSet.add(edge.fromNodeId);
+      }
+      if (typeof edge.toNodeId === 'string' && edge.toNodeId.length > 0) {
+        connectedSet.add(edge.toNodeId);
+      }
+    }
+
+    let citedNodesCount = 0;
+    let latestUpdate: string | null = null;
+    for (const nodeDoc of nodesSnap.docs) {
+      const node = nodeDoc.data() as Record<string, unknown>;
+      if (Array.isArray(node.connections) && node.connections.length > 0) {
+        connectedSet.add(nodeDoc.id);
+      }
+      const meta = (node.metadata ?? {}) as Record<string, unknown>;
+      const hasCanonicalKind =
+        typeof meta.canonicalKind === 'string' && meta.canonicalKind.trim().length > 0;
+      const hasSourceType =
+        typeof meta.sourceType === 'string' && meta.sourceType.trim().length > 0;
+      if (hasCanonicalKind || hasSourceType) {
+        citedNodesCount += 1;
+      }
+      const updatedAt = typeof node.updatedAt === 'string' ? node.updatedAt : null;
       if (updatedAt && (!latestUpdate || updatedAt > latestUpdate)) {
         latestUpdate = updatedAt;
       }
     }
-    return { total: docs.length, withRequiredFields, withAuditLog, latestUpdate };
+
+    return {
+      totalNodes: nodesSnap.docs.length,
+      connectedNodes: connectedSet.size > nodesSnap.docs.length
+        ? nodesSnap.docs.length
+        : connectedSet.size,
+      edgesCount: edgesSnap.docs.length,
+      citedNodesCount,
+      latestUpdate,
+    };
   } catch (err) {
-    logger.warn?.(`sprintK.dataConfidence.read.${collection}.failed`, err);
-    return { total: 0, withRequiredFields: 0, withAuditLog: 0, latestUpdate: null };
+    logger.warn?.('sprintK.dataConfidence.read.zk_graph.failed', err);
+    return {
+      totalNodes: 0,
+      connectedNodes: 0,
+      edgesCount: 0,
+      citedNodesCount: 0,
+      latestUpdate: null,
+    };
   }
 }
 
@@ -264,14 +339,41 @@ router.get('/:projectId/data-confidence', verifyAuth, async (req, res) => {
       const hasCrew = typeof d.crewId === 'string' && (d.crewId as string).length > 0;
       return hasName && hasRole && hasCrew;
     };
-    // Lee inventarios en paralelo (todos con fallback graceful).
-    const [workers, epp, incidents, training, permits, audits] = await Promise.all([
-      readDomain(db, base, 'workers', fullProfileCheck),
-      readDomain(db, base, 'epp_items', (d) => typeof d.expirationDate === 'string' && (d.expirationDate as string).length > 0),
-      readDomain(db, base, 'incidents', (d) => typeof d.rootCause === 'string' && (d.rootCause as string).length > 0),
-      readDomain(db, base, 'training_records', (d) => typeof d.approverUid === 'string' && (d.approverUid as string).length > 0),
-      readDomain(db, base, 'work_permits', (d) => typeof d.signedByUid === 'string' && (d.signedByUid as string).length > 0),
-      readDomain(db, base, 'audits', (d) => typeof d.completedAt === 'string' && (d.completedAt as string).length > 0),
+    const projectBase = `projects/${projectId}`;
+    // Lee inventarios canónicos en paralelo (fallback a rutas legacy tenants/...).
+    const [workers, epp, incidents, training, permits, audits, zkHealth] = await Promise.all([
+      readDomainFromPaths(db, [`${projectBase}/workers`, `${base}/workers`], 'workers', fullProfileCheck),
+      readDomainFromPaths(
+        db,
+        [`${projectBase}/epp_items`, `${base}/epp_items`],
+        'epp_items',
+        (d) => typeof d.expirationDate === 'string' && (d.expirationDate as string).length > 0,
+      ),
+      readDomainFromPaths(
+        db,
+        [`${projectBase}/incidents`, `${base}/incidents`],
+        'incidents',
+        (d) => typeof d.rootCause === 'string' && (d.rootCause as string).length > 0,
+      ),
+      readDomainFromPaths(
+        db,
+        [`${projectBase}/trainings`, `${base}/training_records`],
+        'training_records',
+        (d) => typeof d.approverUid === 'string' && (d.approverUid as string).length > 0,
+      ),
+      readDomainFromPaths(
+        db,
+        [`${projectBase}/work_permits`, `${base}/work_permits`],
+        'work_permits',
+        (d) => typeof d.signedByUid === 'string' && (d.signedByUid as string).length > 0,
+      ),
+      readDomainFromPaths(
+        db,
+        [`${projectBase}/audits`, `${base}/audits`],
+        'audits',
+        (d) => typeof d.completedAt === 'string' && (d.completedAt as string).length > 0,
+      ),
+      readZkGraphHealth(db, projectId),
     ]);
 
     // Compone ConfidenceInputs y delega al servicio puro.
@@ -306,11 +408,25 @@ router.get('/:projectId/data-confidence', verifyAuth, async (req, res) => {
         inconsistenciesCount: 0,
         totalEntitiesScanned: workers.total + epp.total + incidents.total + audits.total,
       },
+      zkGraphHealth: {
+        totalNodes: zkHealth.totalNodes,
+        connectedNodes: zkHealth.connectedNodes,
+        edgesCount: zkHealth.edgesCount,
+        citedNodesCount: zkHealth.citedNodesCount,
+      },
     };
 
     const report = buildDataConfidenceReport(inputs);
+    const zkDim = Array.isArray(report.dimensions)
+      ? report.dimensions.find((d) => d.name === 'zk_graph_health')
+      : undefined;
+    const zkScore = zkDim
+      ? zkDim.score
+      : zkHealth.totalNodes > 0
+        ? Math.round((zkHealth.connectedNodes / zkHealth.totalNodes) * 100)
+        : 0;
 
-    // Per-domain breakdown.
+    // Per-domain breakdown (sin pisos fabricados de 50 sobre vacío).
     const domains: DataConfidenceDomainScore[] = [
       {
         name: 'workers',
@@ -318,7 +434,9 @@ router.get('/:projectId/data-confidence', verifyAuth, async (req, res) => {
         observed: workers.withRequiredFields,
         expected: workers.total,
         staleDays: daysSince(workers.latestUpdate, now),
-        detail: `${workers.withRequiredFields} de ${workers.total} con cargo asignado`,
+        detail: workers.total > 0
+          ? `${workers.withRequiredFields} de ${workers.total} con cargo asignado`
+          : 'Sin registros cargados',
       },
       {
         name: 'epp',
@@ -326,39 +444,59 @@ router.get('/:projectId/data-confidence', verifyAuth, async (req, res) => {
         observed: epp.withRequiredFields,
         expected: epp.total,
         staleDays: daysSince(epp.latestUpdate, now),
-        detail: `${epp.withRequiredFields} de ${epp.total} con fecha de vencimiento`,
+        detail: epp.total > 0
+          ? `${epp.withRequiredFields} de ${epp.total} con fecha de vencimiento`
+          : 'Sin registros cargados',
       },
       {
         name: 'incidents',
-        score: incidents.total > 0 ? Math.round((incidents.withRequiredFields / incidents.total) * 100) : 50,
+        score: incidents.total > 0 ? Math.round((incidents.withRequiredFields / incidents.total) * 100) : 0,
         observed: incidents.withRequiredFields,
         expected: incidents.total,
         staleDays: daysSince(incidents.latestUpdate, now),
-        detail: `${incidents.withRequiredFields} de ${incidents.total} con causa raíz cerrada`,
+        detail: incidents.total > 0
+          ? `${incidents.withRequiredFields} de ${incidents.total} con causa raíz cerrada`
+          : 'Sin registros cargados',
       },
       {
         name: 'training',
-        score: training.total > 0 ? Math.round((training.withRequiredFields / training.total) * 100) : 50,
+        score: training.total > 0 ? Math.round((training.withRequiredFields / training.total) * 100) : 0,
         observed: training.withRequiredFields,
         expected: training.total,
         staleDays: daysSince(training.latestUpdate, now),
-        detail: `${training.withRequiredFields} de ${training.total} con aprobador asignado`,
+        detail: training.total > 0
+          ? `${training.withRequiredFields} de ${training.total} con aprobador asignado`
+          : 'Sin registros cargados',
       },
       {
         name: 'permits',
-        score: permits.total > 0 ? Math.round((permits.withRequiredFields / permits.total) * 100) : 50,
+        score: permits.total > 0 ? Math.round((permits.withRequiredFields / permits.total) * 100) : 0,
         observed: permits.withRequiredFields,
         expected: permits.total,
         staleDays: daysSince(permits.latestUpdate, now),
-        detail: `${permits.withRequiredFields} de ${permits.total} con firma`,
+        detail: permits.total > 0
+          ? `${permits.withRequiredFields} de ${permits.total} con firma`
+          : 'Sin registros cargados',
       },
       {
         name: 'audits',
-        score: audits.total > 0 ? Math.round((audits.withRequiredFields / audits.total) * 100) : 50,
+        score: audits.total > 0 ? Math.round((audits.withRequiredFields / audits.total) * 100) : 0,
         observed: audits.withRequiredFields,
         expected: audits.total,
         staleDays: daysSince(audits.latestUpdate, now),
-        detail: `${audits.withRequiredFields} de ${audits.total} cerradas`,
+        detail: audits.total > 0
+          ? `${audits.withRequiredFields} de ${audits.total} cerradas`
+          : 'Sin registros cargados',
+      },
+      {
+        name: 'zk_graph',
+        score: zkScore,
+        observed: zkHealth.connectedNodes,
+        expected: zkHealth.totalNodes,
+        staleDays: daysSince(zkHealth.latestUpdate, now),
+        detail: zkHealth.totalNodes > 0
+          ? `${zkHealth.connectedNodes} de ${zkHealth.totalNodes} nodos conectados (${zkHealth.edgesCount} aristas)`
+          : 'Sin nodos en el grafo ZK',
       },
     ];
 
@@ -538,30 +676,34 @@ router.get('/:projectId/data-confidence/recommendations', verifyAuth, async (req
     const base = `tenants/${g.tenantId}/projects/${projectId}`;
     const now = new Date().toISOString();
 
+    const projectBase = `projects/${projectId}`;
     const safeReadFlagged = async (
       label: string,
-      col: string,
+      paths: readonly string[],
       filter: (doc: Record<string, unknown>) => boolean,
     ): Promise<{ total: number; flagged: number }> => {
-      try {
-        const snap = await db.collection(`${base}/${col}`).limit(2000).get();
-        let flagged = 0;
-        for (const d of snap.docs) {
-          const data = d.data() as Record<string, unknown>;
-          if (filter(data)) flagged++;
+      for (const collectionPath of paths) {
+        try {
+          const snap = await db.collection(collectionPath).limit(2000).get();
+          if (snap.empty) continue;
+          let flagged = 0;
+          for (const d of snap.docs) {
+            const data = d.data() as Record<string, unknown>;
+            if (filter(data)) flagged++;
+          }
+          return { total: snap.size, flagged };
+        } catch (err) {
+          logger.warn?.(`sprintK.dataConfidence.recos.${label}.failed`, err);
         }
-        return { total: snap.size, flagged };
-      } catch (err) {
-        logger.warn?.(`sprintK.dataConfidence.recos.${label}.failed`, err);
-        return { total: 0, flagged: 0 };
       }
+      return { total: 0, flagged: 0 };
     };
 
     const [workers, epp, incidents, trainings] = await Promise.all([
-      safeReadFlagged('workers', 'workers', (d) => !d.role || (typeof d.role === 'string' && (d.role as string).length === 0)),
-      safeReadFlagged('epp', 'epp_items', (d) => !d.expirationDate || (typeof d.expirationDate === 'string' && (d.expirationDate as string).length === 0)),
-      safeReadFlagged('incidents', 'incidents', (d) => !d.rootCause || (typeof d.rootCause === 'string' && (d.rootCause as string).length === 0)),
-      safeReadFlagged('training', 'training_records', (d) => !d.approverUid || (typeof d.approverUid === 'string' && (d.approverUid as string).length === 0)),
+      safeReadFlagged('workers', [`${projectBase}/workers`, `${base}/workers`], (d) => !d.role || (typeof d.role === 'string' && (d.role as string).length === 0)),
+      safeReadFlagged('epp', [`${projectBase}/epp_items`, `${base}/epp_items`], (d) => !d.expirationDate || (typeof d.expirationDate === 'string' && (d.expirationDate as string).length === 0)),
+      safeReadFlagged('incidents', [`${projectBase}/incidents`, `${base}/incidents`], (d) => !d.rootCause || (typeof d.rootCause === 'string' && (d.rootCause as string).length === 0)),
+      safeReadFlagged('training', [`${projectBase}/trainings`, `${base}/training_records`], (d) => !d.approverUid || (typeof d.approverUid === 'string' && (d.approverUid as string).length === 0)),
     ]);
 
     const recommendations: DataConfidenceRecommendation[] = [];

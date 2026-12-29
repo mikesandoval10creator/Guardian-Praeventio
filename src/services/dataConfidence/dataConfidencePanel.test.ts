@@ -155,4 +155,35 @@ describe('buildDataConfidenceReport', () => {
     expect(Number.isFinite(cov.score)).toBe(true);
     expect(cov.score).toBeGreaterThan(0);
   });
+
+  it('Audit-P16: zkGraphHealth vacío puntúa 0 (nunca 100) y suma 6ª dimensión con pesos=1', () => {
+    const inputs = perfectInputs();
+    inputs.zkGraphHealth = {
+      totalNodes: 0,
+      connectedNodes: 0,
+      edgesCount: 0,
+      citedNodesCount: 0,
+    };
+    const r = buildDataConfidenceReport(inputs, { now: NOW });
+    expect(r.dimensions).toHaveLength(6);
+    const weightSum = r.dimensions.reduce((s, d) => s + d.weight, 0);
+    expect(Math.abs(weightSum - 1)).toBeLessThan(0.001);
+    const zk = r.dimensions.find((d) => d.name === 'zk_graph_health')!;
+    expect(zk.score).toBe(0);
+    expect(r.recommendations.some((x) => /Zettelkasten/i.test(x))).toBe(true);
+  });
+
+  it('Audit-P16: zkGraphHealth conectado + aristas + canonicalKind da score alto', () => {
+    const inputs = perfectInputs();
+    inputs.zkGraphHealth = {
+      totalNodes: 20,
+      connectedNodes: 18,
+      edgesCount: 40,
+      citedNodesCount: 18,
+    };
+    const r = buildDataConfidenceReport(inputs, { now: NOW });
+    const zk = r.dimensions.find((d) => d.name === 'zk_graph_health')!;
+    expect(zk.score).toBeGreaterThanOrEqual(90);
+    expect(zk.level).toBe('high');
+  });
 });
