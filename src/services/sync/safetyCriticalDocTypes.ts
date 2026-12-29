@@ -106,6 +106,7 @@ const SAFETY_DOC_TYPE_BY_CANONICAL_ID: Record<string, SafetyCriticalDocType> = {
   'shelter-in-place-triggered': 'emergency_alert',
   'lockdown-triggered': 'emergency_alert',
   'rescue-team-dispatched': 'emergency_alert',
+  'medevac-dispatched': 'emergency_alert',
   // medical_record
   'medical-treatment-injury': 'medical_record',
   'worker-medical-clearance': 'medical_record',
