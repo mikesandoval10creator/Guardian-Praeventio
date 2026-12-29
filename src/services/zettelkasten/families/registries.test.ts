@@ -102,6 +102,13 @@ describe('Zettelkasten v2 family registries', () => {
     expect(violations).toEqual([]);
   });
 
+  // PR 7-H — garantiza que cada archivo declarado en consumerHints exista en el repo.
+  it('points every consumer hint at a tracked source file', () => {
+    const uniqueHints = [...new Set(ALL_FAMILY_NODES.flatMap((node) => node.consumerHints))];
+    const missing = uniqueHints.filter((hint) => !existsSync(resolve(process.cwd(), hint)));
+    expect(missing).toEqual([]);
+  });
+
   // PR 0D — emision REAL, no solo que el archivo exista.
   // El test anterior (existsSync) solo probaba que el producerHint apunta a un
   // archivo que existe. NO probaba que ese archivo EMITA el id del nodo.
