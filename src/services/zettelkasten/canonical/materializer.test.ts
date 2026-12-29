@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
+  BERNOULLI_TYPE_TO_NODE_TYPE,
   materializeNode,
   dematerializeNode,
   bernoulliTypeToCanonicalNodeType,
@@ -10,6 +13,7 @@ import {
   validateMaterializeInput,
   type MaterializeInput,
 } from './materializer.js';
+import { ALL_FAMILY_NODES } from '../families/index.js';
 import type { RiskNodePayload } from '../types.js';
 
 const NOW = new Date('2026-05-12T12:00:00Z');
@@ -432,5 +436,106 @@ describe('PR 1A-2 — canonicalKind y flowStage', () => {
     });
     expect(node.metadata.flowStage).toBeUndefined();
     expect(Object.hasOwn(node.metadata, 'flowStage')).toBe(false);
+  });
+});
+
+describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', () => {
+  // `string` porque las 7 etapas EPP y los 4 canónicos de F7-3+ ya existen en
+  // `ACCEPTED_NODE_TYPE_IDS` (runtime), aunque todavía no están en la unión TS
+  // `RiskNodeType` (`types.ts` queda fuera de alcance de F7-1+; se amplía en 7-B y F7-3+).
+  const EXPECTED_31: ReadonlyArray<readonly [string, string]> = [
+    // Bloque 1 — 12 emitidos de F3-4..F4-11
+    ['brigade-resource-expired', 'Emergencia'],
+    ['lone-worker-escalated', 'Emergencia'],
+    ['compliance-category-status', 'Auditoría'],
+    ['operational-change-declared', 'Control'],
+    ['ergonomics-assessment', 'Ergonomía'],
+    ['weekly-digest-snapshot', 'Informe'],
+    ['circadian-alertness-assessment', 'Medicina'],
+    ['bowtie-analysis', 'Riesgo'],
+    ['bbs-observation', 'Patrón de Comportamiento'],
+    ['ai-quality-audit', 'Auditoría'],
+    ['annual-sgi-review', 'Auditoría'],
+    ['audit-chain-verified', 'Auditoría'],
+    // Bloque 2 — 7 etapas EPP (7-B)
+    ['epp-inspection-event', 'Inspección'],
+    ['epp-item-failed', 'Hallazgo'],
+    ['inventory-adjusted', 'EPP'],
+    ['inventory-below-threshold', 'Hallazgo'],
+    ['purchase-order-suggested', 'Tarea'],
+    ['purchase-order-signed', 'Documento'],
+    ['purchase-order-pdf-generated', 'Documento'],
+    // Bloque 3 — 5 climáticos canónicos (F6-2)
+    ['lightning-strike-proximate', 'Riesgo'],
+    ['cold-snap-window', 'Riesgo'],
+    ['heat-wave-window', 'Riesgo'],
+    ['snowfall-event', 'Riesgo'],
+    ['fog-low-visibility', 'Riesgo'],
+    // Bloque 4 — 7 canónicos de F7-3+ (alias + fuera de producerHint)
+    ['epp-inspection', 'Inspección'],
+    ['climate-risk', 'Riesgo'],
+    ['incident-investigation-opened', 'Incidente'],
+    ['lessons-learned-published', 'Lección Aprendida'],
+    ['epp-replacement-due', 'EPP'],
+    ['man-down-confirmed', 'Emergencia'],
+    ['permit-expired', 'Hallazgo'],
+  ];
+
+  it('mapea exactamente los 31 tipos nuevos y conserva las 4 claves legacy', () => {
+    expect(EXPECTED_31).toHaveLength(31);
+    for (const [id, expectedNodeType] of EXPECTED_31) {
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(expectedNodeType);
+      const node = materializeNode({
+        zkNodeId: `zk-f71-${id}`,
+        payload: samplePayload({ type: id as RiskNodePayload['type'] }),
+        projectId: 'proj-1',
+        tenantId: 'tenant-A',
+        now: NOW,
+      });
+      expect(node.type, id).toBe(expectedNodeType);
+      expect(node.sourceGeneratorType, id).toBe(id);
+    }
+
+    // Conservación de las 4 claves legacy para documentos históricos
+    expect(bernoulliTypeToCanonicalNodeType('epp_inspection')).toBe('Inspección');
+    expect(bernoulliTypeToCanonicalNodeType('CLIMATE_RISK')).toBe('Riesgo');
+    expect(bernoulliTypeToCanonicalNodeType('investigation-opened')).toBe('Incidente');
+    expect(bernoulliTypeToCanonicalNodeType('lesson-published')).toBe('Lección Aprendida');
+  });
+
+  it('ningún tipo no-Riesgo de los 31 cae al fallback Riesgo y claves desconocidas/prototype devuelven Riesgo', () => {
+    const nonRiskEntries = EXPECTED_31.filter(([, expected]) => expected !== 'Riesgo');
+    expect(nonRiskEntries).toHaveLength(24);
+    for (const [id, expectedNodeType] of nonRiskEntries) {
+      expect(bernoulliTypeToCanonicalNodeType(id), id).not.toBe('Riesgo');
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(expectedNodeType);
+    }
+    expect(bernoulliTypeToCanonicalNodeType('unknown-gen-xyz')).toBe('Riesgo');
+    expect(bernoulliTypeToCanonicalNodeType('toString')).toBe('Riesgo');
+    expect(bernoulliTypeToCanonicalNodeType('constructor')).toBe('Riesgo');
+  });
+
+  it('guardrail: todo id emitido en producerHint (ALL_FAMILY_NODES) tiene entrada explícita en BERNOULLI_TYPE_TO_NODE_TYPE', () => {
+    const hintSourceCache = new Map<string, string>();
+    const emitted: string[] = [];
+    const missing: string[] = [];
+
+    for (const spec of ALL_FAMILY_NODES) {
+      let src = hintSourceCache.get(spec.producerHint);
+      if (src === undefined) {
+        const absPath = path.resolve(process.cwd(), spec.producerHint);
+        src = fs.existsSync(absPath) ? fs.readFileSync(absPath, 'utf8') : '';
+        hintSourceCache.set(spec.producerHint, src);
+      }
+      if (src.includes(`'${spec.id}'`) || src.includes(`"${spec.id}"`)) {
+        emitted.push(spec.id);
+        if (!Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, spec.id)) {
+          missing.push(spec.id);
+        }
+      }
+    }
+
+    expect(emitted.length).toBeGreaterThanOrEqual(34);
+    expect(missing).toEqual([]);
   });
 });
