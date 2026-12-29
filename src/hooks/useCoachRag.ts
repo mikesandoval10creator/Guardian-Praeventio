@@ -1,4 +1,4 @@
-// Praeventio Guard — Coach IA RAG client hook (3 mutators).
+// Praeventio Guard — Coach IA RAG client hook (4 mutators).
 
 import type { NormativeChunk } from '../services/coach/normativeRag';
 import type { CoachDomain, DomainPrompt } from '../services/coach/prompts';
@@ -86,4 +86,54 @@ export async function getCoachDomainPrompt(
     { method: 'POST', body: JSON.stringify(input) },
   );
   return json<GetDomainPromptResponse>(res);
+}
+
+// ── 4. zk-context ──────────────────────────────────────────────────────
+
+export interface FetchCoachZkContextInput {
+  question: string;
+  contextUid?: string;
+  relevantTypes?: string[];
+  maxDepth?: number;
+  maxNodes?: number;
+  candidateResponse?: string;
+  generateAnswer?: boolean;
+}
+
+export interface CoachZkRelevantNode {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  severity?: string;
+  projectId?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface FetchCoachZkContextResponse {
+  answer: string;
+  provider: string;
+  fallbackUsed: boolean;
+  isEmpty: boolean;
+  keywords: string[];
+  groundingNodeIds: string[];
+  relevantNodes: CoachZkRelevantNode[];
+  promptContext: string;
+  systemInstructions: string;
+  validation: {
+    ok: boolean;
+    citedIds?: string[];
+    invalidCitedIds?: string[];
+  };
+}
+
+export async function fetchCoachZkContext(
+  projectId: string,
+  input: FetchCoachZkContextInput,
+): Promise<FetchCoachZkContextResponse> {
+  const res = await authedFetch(
+    `/api/sprint-k/${encodeURIComponent(projectId)}/coach-rag/zk-context`,
+    { method: 'POST', body: JSON.stringify(input) },
+  );
+  return json<FetchCoachZkContextResponse>(res);
 }
