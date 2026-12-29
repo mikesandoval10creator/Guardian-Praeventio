@@ -16,6 +16,7 @@ import request from 'supertest';
 const H = vi.hoisted(() => ({
   db: null as ReturnType<typeof import('../helpers/fakeFirestore').createFakeFirestore> | null,
   report: vi.fn(async (..._a: unknown[]): Promise<unknown> => undefined),
+  serverWriteNodes: vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: true, ids: ['zk-inc-1'] })),
 }));
 
 vi.mock('firebase-admin', async () => {
@@ -56,8 +57,11 @@ vi.mock('../../services/ragService.js', () => ({
   generateIncidentEmbedding: vi.fn(async () => [0.1]),
 }));
 vi.mock('../../services/gamification/positiveXp.js', () => ({ awardXp: vi.fn(async () => undefined) }));
+vi.mock('../../server/services/serverZkNodeWriter.js', () => ({
+  serverWriteNodes: (...a: unknown[]) => H.serverWriteNodes(...a),
+}));
 
-import incidentsRouter from '../../server/routes/incidents.js';
+import incidentsRouter, { classifyIncidentZkType } from '../../server/routes/incidents.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 import { assertProjectMember, ProjectMembershipError } from '../../services/auth/projectMembership.js';
 
@@ -81,6 +85,7 @@ beforeEach(() => {
   H.report.mockReset().mockResolvedValue({
     ok: true, incidentId: 'inc1', path: 'tenants/t1/...', xpAwarded: 10, indexed: true,
   });
+  H.serverWriteNodes.mockReset().mockResolvedValue({ ok: true, ids: ['zk-inc-1'] });
   H.db = createFakeFirestore();
   H.db._seed('projects/p1', { tenantId: 't1', members: ['w1'] });
 });
@@ -132,5 +137,75 @@ describe('POST /api/incidents/report (real router)', () => {
     const res = await request(buildApp()).post(URL).set('x-test-uid', 'w1').send(validBody);
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('duplicate_incident');
+    expect(H.serverWriteNodes).not.toHaveBeenCalled();
+  });
+
+  it('F8-3: classifies explicit and keyword-matched incident ZK event types', () => {
+    expect(
+      classifyIncidentZkType({
+        incidentType: 'incident',
+        severity: 'high',
+        description: 'texto cualquiera',
+        zkEventType: 'electric-arc-event',
+      }),
+    ).toBe('electric-arc-event');
+    expect(
+      classifyIncidentZkType({
+        incidentType: 'incident',
+        severity: 'critical',
+        description: 'Principio de incendio en bodega',
+      }),
+    ).toBe('fire-event');
+    expect(
+      classifyIncidentZkType({
+        incidentType: 'incident',
+        severity: 'high',
+        description: 'Caída de altura desde andamio nivel 3',
+      }),
+    ).toBe('fall-from-height');
+    expect(
+      classifyIncidentZkType({
+        incidentType: 'incident',
+        severity: 'med',
+        description: 'Derrame de aceite hidráulico',
+      }),
+    ).toBe('environmental-spill');
+    expect(
+      classifyIncidentZkType({
+        incidentType: 'incident',
+        severity: 'high',
+        description: 'Se emitió stop work por viento extremo',
+      }),
+    ).toBe('stop-work-issued');
+    expect(
+      classifyIncidentZkType({
+        incidentType: 'near_miss',
+        severity: 'low',
+        description: 'Casi tropieza en pasillo',
+      }),
+    ).toBe('near-miss');
+  });
+
+  it('F8-3: emits canonical ZK node via serverWriteNodes without PII', async () => {
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', 'w1')
+      .send({
+        ...validBody,
+        description: 'Derrame de combustible en patio',
+        witnesses: ['uid-secret-witness'],
+      });
+    expect(res.status).toBe(200);
+    expect(H.serverWriteNodes).toHaveBeenCalledTimes(1);
+    const [nodesArg] = H.serverWriteNodes.mock.calls[0] as [Array<{ type: string; metadata: Record<string, unknown> }>];
+    expect(nodesArg[0]?.type).toBe('environmental-spill');
+    expect(nodesArg[0]?.metadata).not.toHaveProperty('witnesses');
+  });
+
+  it('F8-3: keeps returning 200 when serverWriteNodes rejects (best-effort)', async () => {
+    H.serverWriteNodes.mockRejectedValueOnce(new Error('zk_down'));
+    const res = await request(buildApp()).post(URL).set('x-test-uid', 'w1').send(validBody);
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
   });
 });
