@@ -6,21 +6,49 @@ import {
   isOverBudget,
 } from './graphScale';
 
-describe('graphScale (F5-3 capacity budget contract)', () => {
-  it('matches the measured monthly table across the 4 project scales', () => {
-    expect(estimateNodesOnly(10, 20, 1)).toBe(203);
-    expect(estimateNodesOnly(50, 100, 1)).toBe(759);
-    expect(estimateNodesOnly(200, 400, 1)).toBe(2844);
-    expect(estimateNodesOnly(1000, 2000, 1)).toBe(13964);
+describe('graphScale (F5-3 / F6-5 recalibrated capacity budget contract)', () => {
+  it('retires the non-existent tasksPerWorkerPerDay emitter from SCALE_MODEL', () => {
+    expect('tasksPerWorkerPerDay' in SCALE_MODEL).toBe(false);
+    expect(SCALE_MODEL.typicalAnchorNodes).toBe(200);
   });
 
-  it('computes the corrected annual formula (20.4*T + 126*W + 771.6) with default horizon=12', () => {
-    const budget = estimateProjectBudget({ workers: 50, activeProcesses: 100 });
-    expect(budget.nodes).toBe(Math.round(20.4 * 100 + 126 * 50 + 771.6));
-    expect(budget.nodes).toBe(9112);
-    expect(budget.nodesUpsert).toBe(Math.round(64.3 * 12));
-    expect(budget.nodesLifetime).toBe(Math.round((10.5 * 50 + 1.7 * 100) * 12));
-    expect(budget.nodesUpsert + budget.nodesLifetime).toBe(budget.nodes);
+  it('matches the recalibrated monthly table without tasksPerWorkerPerDay (anchorNodes=0)', () => {
+    expect(estimateNodesOnly(10, 20, 1)).toBe(113);
+    expect(estimateNodesOnly(50, 100, 1)).toBe(309);
+    expect(estimateNodesOnly(200, 400, 1)).toBe(1044);
+    expect(estimateNodesOnly(1000, 2000, 1)).toBe(4964);
+  });
+
+  it('computes the recalibrated annual formula with explicit N_anclas + cronAppendOnly + events', () => {
+    const withoutAnchors = estimateProjectBudget({ workers: 50, activeProcesses: 100 });
+    expect(withoutAnchors.nodesAnchors).toBe(0);
+    expect(withoutAnchors.nodesCronAppendOnly).toBe(Math.round(64.3 * 12));
+    expect(withoutAnchors.nodesEvents).toBe(Math.round((1.5 * 50 + 1.7 * 100) * 12));
+    expect(withoutAnchors.nodes).toBe(3712);
+    expect(
+      withoutAnchors.nodesAnchors +
+        withoutAnchors.nodesCronAppendOnly +
+        withoutAnchors.nodesEvents,
+    ).toBe(withoutAnchors.nodes);
+
+    const withAnchors = estimateProjectBudget({
+      workers: 50,
+      activeProcesses: 100,
+      anchorNodes: SCALE_MODEL.typicalAnchorNodes,
+    });
+    expect(withAnchors.nodesAnchors).toBe(200);
+    expect(withAnchors.nodes).toBe(3912);
+    expect(withAnchors.assumptions).toContain('N_anclas(200)');
+    expect(withAnchors.assumptions).toContain('64.3 + 1.5*W + 1.7*T');
+  });
+
+  it('crosses the 2000-node cap for a medium project (W=50, T=100, N_anclas=200) between month 5 and 6', () => {
+    const m5 = estimateNodesOnly(50, 100, 5, SCALE_MODEL.typicalAnchorNodes);
+    const m6 = estimateNodesOnly(50, 100, 6, SCALE_MODEL.typicalAnchorNodes);
+    expect(m5).toBe(1747);
+    expect(m5).toBeLessThan(2000);
+    expect(m6).toBe(2056);
+    expect(m6).toBeGreaterThan(2000);
   });
 
   it('computes edges as edgeDensity * nodes with default k_edges=4.5', () => {
@@ -49,10 +77,12 @@ describe('graphScale (F5-3 capacity budget contract)', () => {
       activeProcesses: Number.NaN,
       horizonMonths: 0,
       edgeDensity: -1,
+      anchorNodes: -10,
     });
     expect(Number.isFinite(budget.nodes)).toBe(true);
-    expect(budget.nodesUpsert).toBe(Math.round(64.3 * 12));
-    expect(budget.nodesLifetime).toBe(0);
+    expect(budget.nodesAnchors).toBe(0);
+    expect(budget.nodesCronAppendOnly).toBe(Math.round(64.3 * 12));
+    expect(budget.nodesEvents).toBe(0);
     expect(budget.edgeDensity).toBe(4.5);
   });
 });

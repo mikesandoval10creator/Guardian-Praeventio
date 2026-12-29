@@ -7,12 +7,16 @@
 // runComplianceSnapshot; 1 weekly: weeklyDigest).
 //
 // Monthly growth (W = workers, T = activeProcesses):
-//   N_month = (0.05*W + 2)*30 + 4.3 + 1.7*T + 0.3*W*30
-//           = 1.7*T + 10.5*W + 64.3
-// Annual growth (horizonMonths = 12):
-//   N_year  = 20.4*T + 126*W + 771.6
+//   PR F6-5: removed phantom `tasksPerWorkerPerDay: 0.3` emitter (inflated
+//   estimates by 44.3%–64.5%) and added explicit `anchorNodes` (N_anclas).
+//   N_month    = (0.05*W + 2)*30 + 4.3 + 1.7*T
+//              = 64.3 + 1.5*W + 1.7*T
+// Total over m months:
+//   N_total(m) = N_anclas + m * (64.3 + 1.5*W + 1.7*T)
+// Annual growth (horizonMonths = 12, N_anclas = 0):
+//   N_year     = 771.6 + 18*W + 20.4*T
 // Edges tuple:
-//   E       = k_edges * N  with k_edges in [3, 6] (default 4.5).
+//   E          = k_edges * N  with k_edges in [3, 6] (default 4.5).
 //
 // IMPORTANT: this budget is purely informational (planning, alerts, sizing,
 // cost). It MUST NEVER reject or block a write.
@@ -26,6 +30,8 @@ export interface GraphBudgetInput {
   horizonMonths?: number;
   /** Expected edges per node (k_edges in [3, 6]). Defaults to 4.5. */
   edgeDensity?: number;
+  /** Static structural anchors N_anclas (normas, riesgos IPER, controles, activos). Defaults to 0. */
+  anchorNodes?: number;
 }
 
 export interface GraphBudget {
@@ -33,10 +39,12 @@ export interface GraphBudget {
   nodes: number;
   /** Expected total edges (E_edges = edgeDensity * nodes). */
   edges: number;
-  /** Append-only event-driven nodes (grow with horizon and activity). */
-  nodesLifetime: number;
-  /** Idempotent calendar-bounded cron nodes (daily/weekly snapshots). */
-  nodesUpsert: number;
+  /** Static structural anchors (N_anclas). */
+  nodesAnchors: number;
+  /** Append-only cron snapshot nodes (daily/weekly snapshots). */
+  nodesCronAppendOnly: number;
+  /** Activity-driven event nodes (PPE expirations + interactive routes). */
+  nodesEvents: number;
   /** Edge density used for the estimate. */
   edgeDensity: number;
   /** Human-readable summary of model assumptions. */
@@ -56,8 +64,8 @@ export const SCALE_MODEL = {
   daysPerMonth: 30,
   /** Sum of interactive route events per active process per month. */
   routeEventsPerTask: 1.7,
-  /** Tasks created per worker per day. */
-  tasksPerWorkerPerDay: 0.3,
+  /** Measured reference count for structural anchor catalog types (~195–210). */
+  typicalAnchorNodes: 200,
   /** Default forecast horizon in months. */
   defaultHorizonMonths: 12,
   /** Midpoint of k_edges in [3, 6] until real edge density is measured. */
@@ -79,30 +87,30 @@ export function estimateProjectBudget(input: GraphBudgetInput): GraphBudget {
     input.edgeDensity ?? SCALE_MODEL.defaultEdgeDensity,
     SCALE_MODEL.defaultEdgeDensity,
   );
+  const anchorNodes = Math.round(nonNegativeFinite(input.anchorNodes ?? 0));
 
-  const upsertPerMonth =
+  const cronAppendOnlyPerMonth =
     SCALE_MODEL.cronsDailyFixed * SCALE_MODEL.daysPerMonth +
     SCALE_MODEL.digestPerWeek * SCALE_MODEL.weeksPerMonth;
-  const lifetimePerMonth =
-    (SCALE_MODEL.ppePerWorkerPerDay + SCALE_MODEL.tasksPerWorkerPerDay) *
-      workers *
-      SCALE_MODEL.daysPerMonth +
+  const eventsPerMonth =
+    SCALE_MODEL.ppePerWorkerPerDay * workers * SCALE_MODEL.daysPerMonth +
     SCALE_MODEL.routeEventsPerTask * activeProcesses;
 
-  const nodesUpsert = Math.round(upsertPerMonth * horizonMonths);
-  const nodesLifetime = Math.round(lifetimePerMonth * horizonMonths);
-  const nodes = Math.round((upsertPerMonth + lifetimePerMonth) * horizonMonths);
+  const nodesAnchors = anchorNodes;
+  const nodesCronAppendOnly = Math.round(cronAppendOnlyPerMonth * horizonMonths);
+  const nodesEvents = Math.round(eventsPerMonth * horizonMonths);
+  const nodes = nodesAnchors + nodesCronAppendOnly + nodesEvents;
   const edges = Math.round(edgeDensity * nodes);
 
   return {
     nodes,
     edges,
-    nodesLifetime,
-    nodesUpsert,
+    nodesAnchors,
+    nodesCronAppendOnly,
+    nodesEvents,
     edgeDensity,
     assumptions:
-      `N_month = 1.7*T + 10.5*W + 64.3; ` +
-      `N_year = 20.4*T + 126*W + 771.6; ` +
+      `N_total(m) = N_anclas(${nodesAnchors}) + m*(64.3 + 1.5*W + 1.7*T); ` +
       `horizon=${horizonMonths}mo; k_edges=${edgeDensity} (provisional [3,6])`,
   };
 }
@@ -111,8 +119,9 @@ export function estimateNodesOnly(
   workers: number,
   activeProcesses: number,
   horizonMonths: number = SCALE_MODEL.defaultHorizonMonths,
+  anchorNodes = 0,
 ): number {
-  return estimateProjectBudget({ workers, activeProcesses, horizonMonths }).nodes;
+  return estimateProjectBudget({ workers, activeProcesses, horizonMonths, anchorNodes }).nodes;
 }
 
 /** Informational only — NEVER used to reject or block writes. */
