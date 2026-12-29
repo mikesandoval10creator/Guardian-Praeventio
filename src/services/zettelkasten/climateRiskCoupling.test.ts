@@ -11,6 +11,7 @@ import type { RiskNodeType } from './types';
 import { VALID_ZK_NODE_TYPES } from '../../server/routes/zettelkastenNodeTypes';
 
 const CANONICAL_CLIMATE_NODE_TYPES = [
+  'climate-risk',
   'CLIMATE_RISK',
   'venturi-warning',
   'windload-warning',
@@ -143,7 +144,7 @@ describe('buildClimateRiskNodes', () => {
     for (const a of out) {
       expect([projects[0].id, projects[1].id]).toContain(a.projectId);
       expect(a.riskNodePayload.connections).toContain(a.projectId);
-      expect(a.riskNodePayload.type).toBe('CLIMATE_RISK');
+      expect(a.riskNodePayload.type).toBe('climate-risk');
       expect(a.riskNodePayload.title).toMatch(/Riesgo climático/);
     }
   });
@@ -384,5 +385,29 @@ describe('buildCanonicalClimateAssessments', () => {
     const run1 = buildCanonicalClimateAssessments(legacy, () => 'high');
     const run2 = buildCanonicalClimateAssessments(legacy, () => 'high');
     expect(run1).toEqual(run2);
+  });
+
+  it('accepts both canonical climate-risk and legacy CLIMATE_RISK inputs', () => {
+    const generated = buildClimateRiskNodes(
+      [
+        {
+          date: new Date('2026-05-04T00:00:00.000Z'),
+          conditionCode: 'extreme-heat',
+          temperatureC: 39,
+        },
+      ],
+      [project],
+    );
+    const legacyShape = generated.map((a) => ({
+      ...a,
+      riskNodePayload: {
+        ...a.riskNodePayload,
+        type: 'CLIMATE_RISK' as const,
+      },
+    }));
+    const fromCanonical = buildCanonicalClimateAssessments(generated, () => 'high');
+    const fromLegacy = buildCanonicalClimateAssessments(legacyShape, () => 'high');
+    expect(fromCanonical.map((c) => c.riskNodePayload.type)).toEqual(['heat-wave-window']);
+    expect(fromLegacy).toEqual(fromCanonical);
   });
 });

@@ -81,6 +81,7 @@ describe('safetyDocTypeForNodeType', () => {
 
   it('maps the emitted non-catalog kebab ids (CHAIN_TYPES)', () => {
     expect(safetyDocTypeForNodeType('incident-reported')).toBe('incident_report');
+    expect(safetyDocTypeForNodeType('investigation-opened')).toBe('incident_report');
     expect(safetyDocTypeForNodeType('root-cause-identified')).toBe('incident_report');
     expect(safetyDocTypeForNodeType('microtraining-assigned')).toBe('training_completion');
     expect(safetyDocTypeForNodeType('microtraining-completed')).toBe('training_completion');

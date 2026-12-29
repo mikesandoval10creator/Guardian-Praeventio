@@ -132,7 +132,7 @@ describe('buildEppInspectionNode', () => {
     locationLabel: 'Acceso Norte',
   };
 
-  it('genera node tipo epp_inspection con severity high si hay missing', async () => {
+  it('genera node tipo epp-inspection con severity high si hay missing', async () => {
     const det = new MockEppDetector([
       { class: 'casco', confidence: 0.95 },
     ]);
@@ -140,7 +140,7 @@ describe('buildEppInspectionNode', () => {
       requiredClasses: ['casco', 'chaleco_reflectivo', 'botas'],
     });
     const node = buildEppInspectionNode(result, ctx);
-    expect(node.type).toBe('epp_inspection');
+    expect(node.type).toBe('epp-inspection');
     expect(node.severity).toBe('high'); // chaleco + botas faltan
     expect(node.title).toContain('faltantes');
     // metadata.missingClasses ahora es CSV string (RiskNodePayload metadata es flat).

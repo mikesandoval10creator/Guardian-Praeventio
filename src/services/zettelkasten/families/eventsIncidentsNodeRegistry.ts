@@ -10,7 +10,7 @@ const ROW = (id: string, description: string, source: string, producer = 'src/se
 export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('man-down-event', 'Evento man-down detectado por beacon BLE.', 'internal', 'src/services/loneWorker/manDownTimer.ts'),
   ROW('man-down-cancelled-by-user', 'Man-down cancelado manualmente por el usuario.', 'internal', 'src/services/loneWorker/manDownTimer.ts'),
-  ROW('man-down-confirmed', 'Man-down confirmado tras ventana de gracia.', 'internal', 'src/services/loneWorker/manDownTimer.ts'),
+  ROW('man-down-confirmed', 'Man-down confirmado tras ventana de gracia.', 'internal', 'src/server/routes/maintenance.ts'),
   // Fase 3 (2026-12-27) — lone-worker escalation cron (el job no tiene projectId:
   // la emision va en el closure notifyForLevel de routes/maintenance.ts, que si
   // lo tiene, y ahi se cita el id).
@@ -63,7 +63,7 @@ export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('inspection-area', 'Inspeccion de area de trabajo.', 'DS-594', 'src/services/inspections/offlineInspectionService.ts'),
   ROW('permit-issued', 'Permiso emitido.', 'internal', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
   ROW('permit-revoked', 'Permiso revocado.', 'internal', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
-  ROW('permit-expired', 'Permiso expirado.', 'internal', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
+  ROW('permit-expired', 'Permiso expirado.', 'internal', 'src/server/routes/maintenance.ts'),
   // Fase 3 (2026-12-27) — brigade resource expiry reaper
   // (`checkExpiredBrigadeResources.ts`). Vencimiento de un recurso de emergencia
   // (extintor, DEA, botiquin, lavaojos, ducha, red humeda, kit antiderrame).
@@ -71,10 +71,10 @@ export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('stop-work-issued', 'Detencion de trabajo (Stop Work) emitida.', 'ISO-45001', 'src/server/routes/incidents.ts'),
   ROW('stop-work-lifted', 'Detencion de trabajo levantada.', 'ISO-45001', 'src/server/routes/incidents.ts'),
   ROW('sif-precursor', 'Precursor de lesion grave/fatalidad (SIF).', 'internal'),
-  ROW('lessons-learned-published', 'Leccion aprendida publicada.', 'ISO-45001'),
+  ROW('lessons-learned-published', 'Leccion aprendida publicada.', 'ISO-45001', 'src/services/zettelkasten/flows/incidentLessonTrainingFlow.ts'),
   ROW('safety-alert-broadcast', 'Alerta de seguridad difundida masivamente.', 'internal'),
-  ROW('incident-investigation-opened', 'Investigacion de incidente abierta.', 'Ley-16744'),
-  ROW('incident-investigation-closed', 'Investigacion de incidente cerrada.', 'Ley-16744'),
+  ROW('incident-investigation-opened', 'Investigacion de incidente abierta.', 'Ley-16744', 'src/services/zettelkasten/flows/incidentLessonTrainingFlow.ts'),
+  ROW('incident-investigation-closed', 'Investigacion de incidente cerrada.', 'Ley-16744', 'src/services/zettelkasten/flows/incidentLessonTrainingFlow.ts'),
   ROW('falling-objects', 'Objetos en caida desde altura (riesgo derivado).', 'OSHA-1926-451'),
   // PR 1C-2 — la cadena de incidente (CHAIN_TYPES, incidentFlow.ts:945) y horómetro
   ROW('incident-reported', 'Incidente reportado (antes de la investigacion).', 'Ley-16744', 'src/server/routes/incidentFlow.ts'),
