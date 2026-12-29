@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
-import { isValidGraphLayer, resolveGraphLayer } from './graphLayer';
+import {
+  isValidGraphLayer,
+  resolveGraphLayer,
+  mergeTwoLaneNodes,
+  isMissingIndexError,
+} from './graphLayer';
 
 describe('graphLayer (F6-6a)', () => {
   it('validates only structural and event values', () => {
@@ -40,5 +45,31 @@ describe('graphLayer (F6-6a)', () => {
     for (const type of ['Incidente', 'Hallazgo', 'Inspección', 'Auditoría', 'Asistencia', 'Emergencia', 'Tarea']) {
       expect(resolveGraphLayer({ type }), type).toBe('event');
     }
+  });
+});
+
+describe('graphLayer two-lane helpers (F6-6b)', () => {
+  it('merges old structural anchors with recent events, deduplicating with recent priority', () => {
+    const structural = [
+      { id: 'anchor-old', updatedAt: '2025-01-01T00:00:00.000Z', label: 'Norma DS 594' },
+      { id: 'shared', updatedAt: '2026-06-01T00:00:00.000Z', label: 'stale' },
+    ];
+    const recent = [
+      { id: 'shared', updatedAt: '2026-12-29T00:00:00.000Z', label: 'fresh' },
+      { id: 'event-new', updatedAt: '2026-12-28T00:00:00.000Z', label: 'Alerta calor' },
+      { id: 'no-ts', updatedAt: undefined, label: 'legacy' },
+    ];
+    const merged = mergeTwoLaneNodes(structural, recent);
+    expect(merged.map((n) => n.id)).toEqual(['shared', 'event-new', 'anchor-old', 'no-ts']);
+    expect(merged[0]?.label).toBe('fresh');
+  });
+
+  it('detects missing Firestore composite index errors only', () => {
+    expect(isMissingIndexError({ code: 'failed-precondition', message: 'boom' })).toBe(true);
+    expect(isMissingIndexError({ code: 'FAILED-PRECONDITION' })).toBe(true);
+    expect(isMissingIndexError(new Error('The query requires an index.'))).toBe(true);
+    expect(isMissingIndexError({ code: 'permission-denied', message: 'nope' })).toBe(false);
+    expect(isMissingIndexError(null)).toBe(false);
+    expect(isMissingIndexError(undefined)).toBe(false);
   });
 });
