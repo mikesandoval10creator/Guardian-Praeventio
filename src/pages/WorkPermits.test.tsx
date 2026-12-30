@@ -18,8 +18,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { WorkPermits } from './WorkPermits';
+import { WorkPermits, summarizeWorkPermitZkNodes } from './WorkPermits';
 import type { WorkPermit } from '../services/workPermits/workPermitEngine';
+import { NodeType, type RiskNode } from '../types';
 
 vi.mock('../services/firebase', () => ({
   auth: { currentUser: { uid: 'auth-user-123' } },
@@ -70,6 +71,10 @@ vi.mock('../contexts/ProjectContext', () => ({
 }));
 vi.mock('../hooks/useOnlineStatus', () => ({
   useOnlineStatus: () => mockIsOnline,
+}));
+let mockZkNodes: RiskNode[] = [];
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 vi.mock('../hooks/useWorkPermits', () => ({
   useWorkPermits: () => mockResp,
@@ -136,6 +141,7 @@ function makePermit(overrides: Partial<WorkPermit> = {}): WorkPermit {
 beforeEach(() => {
   mockSelectedProject = null;
   mockIsOnline = true;
+  mockZkNodes = [];
   mockResp = {
     data: null,
     loading: false,
@@ -381,5 +387,41 @@ describe('<WorkPermits /> page wrapper (Fase F.15)', () => {
     expect(payload).not.toHaveProperty('approverRole');
     // No pre-attested checklist or preconditions.
     expect(payload).not.toHaveProperty('preconditions');
+  });
+
+  it('summarizes F8-4 work permit ZK nodes isolated by projectId', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockResp = {
+      data: { permits: [] },
+      loading: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    const base: Omit<RiskNode, 'id' | 'metadata'> = {
+      type: NodeType.CONTROL,
+      title: 'Nodo permiso',
+      description: '',
+      tags: [],
+      connections: [],
+      projectId: 'p-1',
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    };
+    mockZkNodes = [
+      { ...base, id: 'z1', metadata: { canonicalKind: 'permit-issued' } },
+      { ...base, id: 'z2', metadata: { canonicalKind: 'permit-revoked' } },
+      { ...base, id: 'z3', metadata: { sourceType: 'permit-expired' } },
+      { ...base, id: 'z4', metadata: { canonicalKind: 'permit-trabajo-caliente' } },
+      { ...base, id: 'z5', metadata: { canonicalKind: 'worker-hot-work-permit' } },
+      { ...base, id: 'z-other', projectId: 'p-2', metadata: { canonicalKind: 'permit-issued' } },
+    ];
+
+    const summary = summarizeWorkPermitZkNodes(mockZkNodes, 'p-1');
+    expect(summary).toEqual({ issued: 1, revoked: 1, expired: 1, typed: 2, total: 5 });
+
+    render(<WorkPermits />);
+    expect(screen.getByTestId('work-permits-zk-summary')).toHaveTextContent(
+      'Trazabilidad ZK permisos: 1 emitidos · 1 revocados · 1 vencidos · 2 tipificados',
+    );
   });
 });

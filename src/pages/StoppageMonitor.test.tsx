@@ -23,8 +23,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { StoppageMonitor } from './StoppageMonitor';
+import { StoppageMonitor, summarizeStoppageZkNodes } from './StoppageMonitor';
 import type { Stoppage } from '../services/stoppage/stoppageEngine';
+import { NodeType, type RiskNode } from '../types';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -46,6 +47,10 @@ vi.mock('../contexts/FirebaseContext', () => ({
 let mockProject: { id: string; name: string } | null = { id: 'proj-1', name: 'Proyecto Alfa' };
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockProject }),
+}));
+let mockZkNodes: RiskNode[] = [];
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 
 vi.mock('../components/stoppage/StoppageSummaryCard', () => ({
@@ -112,6 +117,7 @@ function makeStoppage(over: Partial<Stoppage> = {}): Stoppage {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockZkNodes = [];
   mockUser = { uid: 'uid-caller' };
   mockUserRole = 'supervisor';
   mockProject = { id: 'proj-1', name: 'Proyecto Alfa' };
@@ -245,5 +251,32 @@ describe('<StoppageMonitor /> declare hardening', () => {
     const select = screen.getByTestId('stoppages.form.category') as HTMLSelectElement;
     expect(select.querySelectorAll('option').length).toBeGreaterThan(1);
     expect(screen.queryByText(/como trabajador podés declarar/i)).toBeNull();
+  });
+
+  it('summarizes F8-4 stoppage ZK nodes isolated by projectId', () => {
+    const base: Omit<RiskNode, 'id' | 'metadata'> = {
+      type: NodeType.EMERGENCY,
+      title: 'Paralización',
+      description: '',
+      tags: [],
+      connections: [],
+      projectId: 'proj-1',
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    };
+    mockZkNodes = [
+      { ...base, id: 's1', metadata: { canonicalKind: 'orden-paralizacion' } },
+      { ...base, id: 's2', metadata: { sourceType: 'stop-work-issued' } },
+      { ...base, id: 's3', metadata: { canonicalKind: 'levantamiento-paralizacion' } },
+      { ...base, id: 's-other', projectId: 'proj-2', metadata: { canonicalKind: 'orden-paralizacion' } },
+    ];
+
+    const summary = summarizeStoppageZkNodes(mockZkNodes, 'proj-1');
+    expect(summary).toEqual({ orders: 2, resumptions: 1, total: 3 });
+
+    render(<StoppageMonitor />);
+    expect(screen.getByTestId('stoppage-zk-summary')).toHaveTextContent(
+      'Trazabilidad ZK paralizaciones: 2 órdenes · 1 levantamientos',
+    );
   });
 });

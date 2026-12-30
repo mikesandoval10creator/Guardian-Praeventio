@@ -43,6 +43,60 @@ import {
 } from '../services/workPermits/workPermitEngine';
 import { logger } from '../utils/logger';
 import { humanErrorMessage } from '../lib/humanError';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
+
+export interface WorkPermitZkSummary {
+  issued: number;
+  revoked: number;
+  expired: number;
+  typed: number;
+  total: number;
+}
+
+export function summarizeWorkPermitZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): WorkPermitZkSummary {
+  let issued = 0;
+  let revoked = 0;
+  let expired = 0;
+  let typed = 0;
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const effective = resolveEffectiveCanonicalKind(
+      node.metadata?.canonicalKind,
+      node.metadata?.flowStage,
+    );
+    const rawKind = effective ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (resolved === 'permit-issued') issued += 1;
+    else if (resolved === 'permit-revoked') revoked += 1;
+    else if (resolved === 'permit-expired') expired += 1;
+    else if (
+      resolved === 'worker-hot-work-permit' ||
+      resolved === 'worker-hv-electrical-permit' ||
+      resolved.startsWith('permit-')
+    ) {
+      typed += 1;
+    }
+  }
+  return {
+    issued,
+    revoked,
+    expired,
+    typed,
+    total: issued + revoked + expired + typed,
+  };
+}
 
 
 const KIND_OPTIONS: ReadonlyArray<{ kind: WorkPermitKind; labelKey: string; labelFallback: string }> = [
@@ -86,6 +140,11 @@ export function WorkPermits() {
     status: statusFilter as WorkPermitStatus,
     kind: kindFilter ?? undefined,
   });
+  const { nodes: zkNodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeWorkPermitZkNodes(zkNodes, projectId),
+    [zkNodes, projectId],
+  );
 
   const loading = resp.loading;
   const error = resp.error;
@@ -283,6 +342,16 @@ export function WorkPermits() {
           aria-live="polite"
         >
           {humanErrorMessage(actionError)}
+        </div>
+      )}
+
+      {projectId && zkSummary.total > 0 && (
+        <div
+          data-testid="work-permits-zk-summary"
+          className="rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-bold text-primary-token">Trazabilidad ZK permisos:</span>{' '}
+          {zkSummary.issued} emitidos · {zkSummary.revoked} revocados · {zkSummary.expired} vencidos · {zkSummary.typed} tipificados
         </div>
       )}
 

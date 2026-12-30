@@ -54,6 +54,45 @@ import {
 } from '../hooks/useStoppage';
 import { logger } from '../utils/logger';
 import { humanErrorMessage } from '../lib/humanError';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
+
+export interface StoppageZkSummary {
+  orders: number;
+  resumptions: number;
+  total: number;
+}
+
+export function summarizeStoppageZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): StoppageZkSummary {
+  let orders = 0;
+  let resumptions = 0;
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const effective = resolveEffectiveCanonicalKind(
+      node.metadata?.canonicalKind,
+      node.metadata?.flowStage,
+    );
+    const rawKind = effective ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (resolved === 'orden-paralizacion' || resolved === 'stop-work-issued') {
+      orders += 1;
+    } else if (resolved === 'levantamiento-paralizacion' || resolved === 'stop-work-lifted') {
+      resumptions += 1;
+    }
+  }
+  return { orders, resumptions, total: orders + resumptions };
+}
 
 
 // Plan 2026-05-23 §Fase B.6 — i18n sweep. Strings derivados via t() con
@@ -88,6 +127,11 @@ export function StoppageMonitor() {
 
   const { user, userRole } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeStoppageZkNodes(zkNodes, selectedProject?.id ?? null),
+    [zkNodes, selectedProject?.id],
+  );
 
   const [stoppages, setStoppages] = useState<Stoppage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -280,6 +324,16 @@ export function StoppageMonitor() {
         ) : (
           <>
             <StoppageSummaryCard summary={summary} projectLabel={selectedProject.name} />
+
+            {zkSummary.total > 0 && (
+              <div
+                data-testid="stoppage-zk-summary"
+                className="rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
+              >
+                <span className="font-bold text-primary-token">Trazabilidad ZK paralizaciones:</span>{' '}
+                {zkSummary.orders} órdenes · {zkSummary.resumptions} levantamientos
+              </div>
+            )}
 
             {subError && (
               <div

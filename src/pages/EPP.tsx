@@ -32,6 +32,10 @@ import type { PendingOrder } from "../hooks/useEppFlow";
 import type { InventoryItem } from "../services/financialAnalytics/purchaseOrderSuggester";
 import { humanErrorMessage } from "../lib/humanError";
 import { logger } from "../utils/logger";
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from "../services/zettelkasten/canonicalKindAlias";
 
 /** Elevated roles allowed to manage catalog/assignments & sign suggested OC.
  *  Mirrors the server gate `EPP_SIGN_ROLES` in src/server/routes/eppFlow.ts. */
@@ -71,11 +75,19 @@ export function summarizeEppZkFlowNodes(
   const counts = new Map<string, number>();
   for (const node of nodes) {
     if (projectId && node.projectId !== projectId) continue;
-    const rawKind = node.metadata?.canonicalKind ?? node.metadata?.sourceType;
-    if (typeof rawKind !== "string" || !EPP_FLOW_STAGE_IDS.has(rawKind)) {
+    const effective = resolveEffectiveCanonicalKind(
+      node.metadata?.canonicalKind,
+      node.metadata?.flowStage,
+    );
+    const rawKind = effective ??
+      (typeof node.metadata?.sourceType === "string"
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved || !EPP_FLOW_STAGE_IDS.has(resolved)) {
       continue;
     }
-    counts.set(rawKind, (counts.get(rawKind) ?? 0) + 1);
+    counts.set(resolved, (counts.get(resolved) ?? 0) + 1);
   }
   const items = EPP_FLOW_ZK_STAGES.map((stage) => ({
     id: stage.id,

@@ -555,4 +555,38 @@ describe("<EPP /> — Audit-P21 (modal detalle, role-gate, errores humanizados y
     render(<EPP />);
     expect(screen.getByTestId("epp-zk-flow-summary")).toHaveTextContent("7/7 etapas activas · 7 nodos");
   });
+
+  it("resuelve etapas históricas pre-7-B con canonicalKind=safety-learning y flowStage", () => {
+    const base: Omit<RiskNode, "id" | "metadata"> = {
+      type: NodeType.DOCUMENT,
+      title: "Etapa histórica",
+      description: "",
+      tags: [],
+      connections: [],
+      projectId: "proj-1",
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    };
+    mockZkNodes = [
+      {
+        ...base,
+        id: "zk-hist",
+        metadata: {
+          canonicalKind: "safety-learning",
+          flowStage: "purchase-order-suggested",
+        },
+      },
+      {
+        ...base,
+        id: "zk-modern",
+        metadata: { canonicalKind: "epp-inspection-event" },
+      },
+    ];
+
+    const summary = summarizeEppZkFlowNodes(mockZkNodes, "proj-1");
+    expect(summary.activeStages).toBe(2);
+    expect(summary.totalCount).toBe(2);
+    expect(summary.items.find((i) => i.id === "purchase-order-suggested")?.count).toBe(1);
+    expect(summary.items.find((i) => i.id === "epp-inspection-event")?.count).toBe(1);
+  });
 });
