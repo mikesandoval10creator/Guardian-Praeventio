@@ -15,7 +15,7 @@ const ROW = (id: string, description: string, source: string, producer = 'src/pa
 
 export const PERSONAL_EPP_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('worker-profile', 'Perfil de trabajador con rol y faenas activas.', 'internal'),
-  ROW('worker-medical-clearance', 'Aptitud medica vigente del trabajador.', 'DS-594', 'src/pages/BioAnalysis.tsx', ['src/pages/Attendance.tsx', 'src/pages/RiskNetwork.tsx']),
+  ROW('worker-medical-clearance', 'Aptitud medica vigente del trabajador.', 'DS-594', 'src/pages/BioAnalysis.tsx', ['src/pages/Attendance.tsx', 'src/services/sync/safetyCriticalDocTypes.ts', 'src/pages/RiskNetwork.tsx']),
   ROW('worker-altitude-clearance', 'Aptitud medica para faena sobre 3000m.', 'DS-28', 'src/pages/BioAnalysis.tsx'),
   ROW('worker-confined-space-clearance', 'Aptitud para entrada a espacio confinado.', 'OSHA-1910-146', 'src/pages/BioAnalysis.tsx'),
   ROW('worker-hot-work-permit', 'Permiso vigente para trabajos en caliente.', 'NFPA-51B', 'src/services/workPermits/permitLifecycleAdvisor.ts'),
@@ -48,9 +48,9 @@ export const PERSONAL_EPP_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('exam-altura-geografica', 'Examen pre-ocupacional para altura geografica.', 'DS-28', 'src/pages/BioAnalysis.tsx'),
   ROW('exam-musculo-esqueletico', 'Examen musculoesqueletico (TMERT).', 'SUSESO', 'src/pages/BioAnalysis.tsx'),
   ROW('exam-psicosensometrico', 'Examen psicosensometrico.', 'SUSESO', 'src/pages/BioAnalysis.tsx'),
-  ROW('training-induccion', 'Capacitacion de induccion hombre nuevo.', 'DS-40', 'src/pages/Training.tsx'),
+  ROW('training-induccion', 'Capacitacion de induccion hombre nuevo.', 'DS-40', 'src/pages/Training.tsx', ['src/services/sync/safetyCriticalDocTypes.ts', 'src/pages/RiskNetwork.tsx']),
   ROW('training-charla-5min', 'Charla diaria de seguridad de 5 minutos.', 'internal', 'src/pages/Training.tsx'),
-  ROW('training-evacuacion', 'Capacitacion en plan de evacuacion.', 'DS-594', 'src/pages/Training.tsx'),
+  ROW('training-evacuacion', 'Capacitacion en plan de evacuacion.', 'DS-594', 'src/pages/Training.tsx', ['src/services/sync/safetyCriticalDocTypes.ts', 'src/pages/RiskNetwork.tsx']),
   ROW('fatigue-alert', 'Alerta de fatiga del trabajador.', 'SUSESO', 'src/services/zettelkasten/bernoulli/respiratorFatigue.ts'),
   ROW('biometric-anomaly', 'Anomalia biometrica (HR, SpO2, HRV).', 'internal', 'src/pages/BioAnalysis.tsx'),
   ROW('manual-handling-load', 'Carga de manipulacion manual sobre limite.', 'Ley-20949'),
