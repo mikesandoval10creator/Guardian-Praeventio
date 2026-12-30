@@ -59,6 +59,8 @@ import { attestComplianceEvidence } from '../services/complianceEvidenceAttestat
 
 import { getFirestore } from 'firebase-admin/firestore';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 
 
 const router = Router();
@@ -169,6 +171,7 @@ function sendSigningError(res: Parameters<typeof callerTenantOr403>[1], err: unk
 
 const createFormSchema = z.object({
   tenantId: z.string().min(1),
+  projectId: z.string().min(1).max(128).optional(),
   kind: z.enum(['DIAT', 'DIEP']),
   workerRut: z.string().min(1),
   workerFullName: z.string().min(1),
@@ -252,6 +255,39 @@ router.post('/form', verifyAuth, validate(createFormSchema), async (req, res) =>
         audit_event: 'suseso.form_created',
         folio: result.form.folio,
         tenantId: input.tenantId,
+      });
+    }
+    // PR F8-5 (Ola 4) — best-effort ZK node emission for DIAT/DIEP filing.
+    // STRICT PII / ADR-0012 INVARIANT: never include workerRut, workerFullName,
+    // witnesses, bodyPartsAffected, ds101Causal, ds110Causal, or narrative.
+    try {
+      const zkType = result.form.kind === 'DIEP' ? 'diep' : 'diat';
+      const formDocId = folioToDocId(result.form.folio);
+      const zkPayload: RiskNodePayload = {
+        title: `Formulario ${result.form.kind} generado (${result.form.folio})`,
+        description: `Registro documental ${result.form.kind} con folio ${result.form.folio} (${input.incidentClassification}, mutualidad ${input.mutualidad}).`,
+        type: zkType,
+        severity: 'medium',
+        metadata: {
+          formId: formDocId,
+          folio: result.form.folio,
+          kind: result.form.kind,
+          mutualidad: input.mutualidad,
+          incidentClassification: input.incidentClassification,
+        },
+        connections: [formDocId, result.form.folio],
+        references: ['Ley-16744', 'SUSESO'],
+      };
+      await serverWriteNodes(
+        [zkPayload],
+        { projectId: validated.projectId ?? tenantId },
+        { createdBy: req.user!.uid, createdByEmail: req.user!.email ?? null },
+      );
+    } catch (zkErr) {
+      logger.warn?.('suseso.form.zk_emit_failed', {
+        folio: result.form.folio,
+        tenantId: input.tenantId,
+        err: zkErr instanceof Error ? zkErr.message : String(zkErr),
       });
     }
     // Return only the metadata + base64-encoded PDF; client decides how to
@@ -468,6 +504,37 @@ router.post(
           audit_event: 'suseso.form.marked_submitted',
           tenantId,
           formId,
+        });
+      }
+      // PR F8-5 (Ola 4) — best-effort ZK node emission on manual mutualidad submission mark (no PII).
+      try {
+        const zkProjectId =
+          typeof req.body?.projectId === 'string' && req.body.projectId.length > 0
+            ? req.body.projectId
+            : tenantId;
+        const zkPayload: RiskNodePayload = {
+          title: `Denuncia a Mutual marcada como enviada (${formId})`,
+          description: `Formulario SUSESO ${formId} marcado manualmente como enviado al portal de la mutualidad.`,
+          type: 'denuncia-mutual',
+          severity: 'medium',
+          metadata: {
+            formId,
+            status: 'submitted_by_company',
+            markedAt: nowIso,
+          },
+          connections: [formId],
+          references: ['Ley-16744', 'SUSESO'],
+        };
+        await serverWriteNodes(
+          [zkPayload],
+          { projectId: zkProjectId },
+          { createdBy: req.user!.uid, createdByEmail: req.user!.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('suseso.mark_submitted.zk_emit_failed', {
+          formId,
+          tenantId,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
         });
       }
       return res.json({ ok: true, formId, submittedByCompanyAt: nowIso });

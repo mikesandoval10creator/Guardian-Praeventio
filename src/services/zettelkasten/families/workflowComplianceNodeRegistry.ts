@@ -15,8 +15,8 @@ const ROW = (id: string, description: string, source: string, producer = 'src/se
 });
 
 export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
-  ROW('diat', 'Declaracion individual de accidente del trabajo.', 'Ley-16744'),
-  ROW('diep', 'Declaracion individual de enfermedad profesional.', 'Ley-16744'),
+  ROW('diat', 'Declaracion individual de accidente del trabajo.', 'Ley-16744', 'src/server/routes/suseso.ts'),
+  ROW('diep', 'Declaracion individual de enfermedad profesional.', 'Ley-16744', 'src/server/routes/suseso.ts'),
   ROW('libro-obras-entry', 'Asiento del libro de obras.', 'DS-132'),
   ROW('acta-cphs', 'Acta de comite paritario de higiene y seguridad.', 'DS-54'),
   ROW('plan-evacuacion', 'Plan de evacuacion.', 'DS-594'),
@@ -52,12 +52,12 @@ export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('certificacion-iso-45001', 'Certificacion ISO 45001 vigente.', 'ISO-45001'),
   ROW('certificacion-ohsas-18001', 'Certificacion OHSAS 18001 (legacy).', 'OHSAS-18001'),
   ROW('mutual-rate-cotizacion', 'Tasa de cotizacion adicional Mutual (DS-110).', 'DS-110'),
-  ROW('denuncia-mutual', 'Denuncia de accidente a Mutual.', 'Ley-16744'),
+  ROW('denuncia-mutual', 'Denuncia de accidente a Mutual.', 'Ley-16744', 'src/server/routes/suseso.ts'),
   ROW('investigacion-causa-raiz', 'Investigacion de causa raiz (RCA).', 'Ley-16744'),
   ROW('plan-accion-correctivo', 'Plan de accion correctivo.', 'ISO-45001'),
   ROW('plan-accion-preventivo', 'Plan de accion preventivo.', 'ISO-45001'),
   ROW('verificacion-eficacia-accion', 'Verificacion de eficacia de accion.', 'ISO-45001'),
-  ROW('comunicado-cphs', 'Comunicado oficial del CPHS.', 'DS-54'),
+  ROW('comunicado-cphs', 'Comunicado oficial del CPHS.', 'DS-54', 'src/server/routes/safetyPosts.ts'),
   ROW('reglamento-interno', 'Reglamento interno de orden, higiene y seguridad (RIOHS).', 'Ley-16744'),
   ROW('mof-manual-organizacion-funciones', 'Manual de organizacion y funciones.', 'internal'),
   ROW('organigrama-prevencion', 'Organigrama del area de prevencion.', 'DS-40'),

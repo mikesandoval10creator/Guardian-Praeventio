@@ -34,6 +34,49 @@ import { evaluateProbes } from '../../services/predictiveAlerts/alertScheduler.j
 
 import { getFirestore } from 'firebase-admin/firestore';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type {
+  PredictiveAlertZkNodeType,
+  RiskNodePayload,
+} from '../../services/zettelkasten/types.js';
+
+export type PredictiveRecommendationZkType = Extract<
+  PredictiveAlertZkNodeType,
+  | 'ai-recommendation-stop-work'
+  | 'ai-recommendation-epp'
+  | 'ai-recommendation-training'
+  | 'ai-recommendation-route'
+  | 'ai-recommendation-control'
+>;
+
+export function classifyPredictiveRecommendationZkType(input: {
+  source: string;
+  title: string;
+  recommendedAction: string;
+}): PredictiveRecommendationZkType {
+  const combined = `${input.source} ${input.title} ${input.recommendedAction}`;
+  if (/\b(suspender|detener|stop|paralizar|evacuar)\b/i.test(combined)) {
+    return 'ai-recommendation-stop-work';
+  }
+  if (/\b(epp|casco|arn[eé]s|respirador|guantes?|protecci[oó]n\s+personal)\b/i.test(combined)) {
+    return 'ai-recommendation-epp';
+  }
+  if (/\b(capacit|charla|inducci|entrenamiento|microtraining)\b/i.test(combined)) {
+    return 'ai-recommendation-training';
+  }
+  if (/\b(ruta|desv[ií]o|camino|tr[aá]nsito|acceso\s+seguro)\b/i.test(combined)) {
+    return 'ai-recommendation-route';
+  }
+  return 'ai-recommendation-control';
+}
+
+export function classifyPredictiveAlertZkType(
+  source: string,
+): 'ai-alert-triggered' | 'ai-alert-escalated' {
+  return /escalat|critical|emergency|sos/i.test(source)
+    ? 'ai-alert-escalated'
+    : 'ai-alert-triggered';
+}
 
 
 const router = Router();
@@ -244,6 +287,55 @@ router.post(
           'predictiveAlerts.audit',
           { audit_event: 'predictive_alerts.recommendation_issued', projectId },
         );
+      }
+
+      // PR F8-5 (Ola 4) — best-effort ZK emission of AI recommendation + alert (no PII).
+      try {
+        const recType = classifyPredictiveRecommendationZkType({
+          source: body.source,
+          title: body.title,
+          recommendedAction: body.recommendedAction,
+        });
+        const alertType = classifyPredictiveAlertZkType(body.source);
+        const recPayload: RiskNodePayload = {
+          title: body.title,
+          description: body.recommendedAction.slice(0, 300),
+          type: recType,
+          severity: recType === 'ai-recommendation-stop-work' ? 'high' : 'medium',
+          metadata: {
+            notificationId: ref.id,
+            source: body.source,
+            metricKind: body.metric?.kind ?? null,
+            metricValue: body.metric?.value ?? null,
+            metricUnit: body.metric?.unit ?? null,
+          },
+          connections: [ref.id, projectId],
+          references: ['ISO-45001'],
+        };
+        const alertPayload: RiskNodePayload = {
+          title: `Alerta predictiva: ${body.title}`,
+          description: body.body.slice(0, 300),
+          type: alertType,
+          severity: alertType === 'ai-alert-escalated' ? 'critical' : 'high',
+          metadata: {
+            notificationId: ref.id,
+            source: body.source,
+            recommendationType: recType,
+          },
+          connections: [ref.id, projectId],
+          references: ['internal'],
+        };
+        await serverWriteNodes(
+          [recPayload, alertPayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('predictiveAlerts.issueRecommendation.zk_emit_failed', {
+          projectId,
+          notificationId: ref.id,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
       }
 
       return res.status(201).json({ notificationId: ref.id, issuedAt: nowIso });

@@ -706,4 +706,40 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(canonical.graphLayer, id).toBe('event');
     }
   });
+
+  it('F8-5: all 11 SUSESO, predictiveAlerts, and safetyPosts types have explicit mappings (no fallback) and graphLayer=event', () => {
+    const expected: Record<string, string> = {
+      'diat': 'Documento',
+      'diep': 'Documento',
+      'denuncia-mutual': 'Documento',
+      'comunicado-cphs': 'Documento',
+      'ai-recommendation-stop-work': 'Control',
+      'ai-recommendation-epp': 'EPP',
+      'ai-recommendation-training': 'Capacitación',
+      'ai-recommendation-route': 'Control',
+      'ai-recommendation-control': 'Control',
+      'ai-alert-triggered': 'Hallazgo',
+      'ai-alert-escalated': 'Emergencia',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'medium',
+          metadata: {},
+          connections: [],
+          references: ['Ley-16744'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+  });
 });

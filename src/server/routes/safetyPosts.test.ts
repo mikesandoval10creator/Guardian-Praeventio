@@ -227,4 +227,30 @@ describe('POST /:projectId/safety-posts', () => {
     const postsSnap = await db.collection(`projects/${PROJECT_ID}/safety_posts`).get();
     expect(postsSnap.docs[0]!.data()!.content).toBe('Contenido con espacios');
   });
+
+  it('PR F8-5: persists comunicado-cphs ZK node without leaking author name or photo', async () => {
+    const res = await request(buildApp())
+      .post(URL)
+      .set('x-test-uid', MEMBER_UID)
+      .send({
+        content: 'Revisión de extintores completada en sector norte',
+        type: 'Warning',
+      });
+
+    expect(res.status).toBe(201);
+    const zkNodes = Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    const node = zkNodes.find((n) => n.type === 'comunicado-cphs');
+    expect(node).toBeTruthy();
+    expect(node!.severity).toBe('high');
+    const payloadStr = JSON.stringify({
+      title: node!.title,
+      description: node!.description,
+      metadata: node!.metadata,
+      connections: node!.connections,
+    });
+    expect(payloadStr).not.toContain('Test Worker');
+    expect(payloadStr).not.toContain('photo.jpg');
+  });
 });

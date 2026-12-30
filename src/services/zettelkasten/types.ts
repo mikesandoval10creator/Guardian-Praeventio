@@ -178,6 +178,34 @@ export type StoppageZkNodeType =
   | 'orden-paralizacion'
   | 'levantamiento-paralizacion';
 
+/**
+ * PR F8-5 (Ola 4) — 3 canonical SUSESO filing IDs emitted by
+ * `src/server/routes/suseso.ts`.
+ */
+export type SusesoZkNodeType =
+  | 'diat'
+  | 'diep'
+  | 'denuncia-mutual';
+
+/**
+ * PR F8-5 (Ola 4) — 7 canonical predictive alert & AI recommendation IDs
+ * emitted by `src/server/routes/predictiveAlerts.ts`.
+ */
+export type PredictiveAlertZkNodeType =
+  | 'ai-recommendation-stop-work'
+  | 'ai-recommendation-epp'
+  | 'ai-recommendation-training'
+  | 'ai-recommendation-route'
+  | 'ai-recommendation-control'
+  | 'ai-alert-triggered'
+  | 'ai-alert-escalated';
+
+/**
+ * PR F8-5 (Ola 4) — 1 canonical safety-post/CPHS bulletin ID emitted by
+ * `src/server/routes/safetyPosts.ts`.
+ */
+export type SafetyPostZkNodeType = 'comunicado-cphs';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -186,6 +214,9 @@ export type RiskNodeType =
   | EmergencyProtocolZkNodeType
   | WorkPermitZkNodeType
   | StoppageZkNodeType
+  | SusesoZkNodeType
+  | PredictiveAlertZkNodeType
+  | SafetyPostZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
