@@ -14,6 +14,12 @@ import { Lock, Plus, Loader2, AlertTriangle, ShieldCheck } from 'lucide-react';
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { LotoStatusPanel } from '../components/loto/LotoStatusPanel';
 import {
   useLoto,
@@ -37,14 +43,55 @@ const ENERGY_LABELS: Record<EnergyType, string> = {
 };
 const ENERGY_TYPES = Object.keys(ENERGY_LABELS) as EnergyType[];
 
+export interface LotoZkSummary {
+  lotoPermits: number;
+  hvElectricalAuths: number;
+  total: number;
+}
+
+export function summarizeLotoZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): LotoZkSummary {
+  if (!projectId) {
+    return { lotoPermits: 0, hvElectricalAuths: 0, total: 0 };
+  }
+  let lotoPermits = 0;
+  let hvElectricalAuths = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (resolved === 'permit-aislamiento-loto') lotoPermits += 1;
+    else if (resolved === 'worker-hv-electrical-permit') hvElectricalAuths += 1;
+  }
+  return {
+    lotoPermits,
+    hvElectricalAuths,
+    total: lotoPermits + hvElectricalAuths,
+  };
+}
+
 export function Loto() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes } = useRiskEngine();
   const projectId = selectedProject?.id ?? null;
 
   const { data, loading, refetch } = useLoto(projectId);
   const applications = useMemo(() => data?.applications ?? [], [data]);
+  const zkSummary = useMemo(
+    () => summarizeLotoZkNodes(nodes, projectId),
+    [nodes, projectId],
+  );
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -196,6 +243,19 @@ export function Loto() {
               >
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{feedback}</span>
+              </div>
+            )}
+
+            {zkSummary.total > 0 && (
+              <div
+                data-testid="loto-zk-summary"
+                className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+              >
+                <span className="font-black uppercase tracking-wider text-primary-token">
+                  Grafo ZK LOTO:
+                </span>
+                <span>Permisos LOTO: {zkSummary.lotoPermits}</span>
+                <span>Autorizaciones AT/MT: {zkSummary.hvElectricalAuths}</span>
               </div>
             )}
 

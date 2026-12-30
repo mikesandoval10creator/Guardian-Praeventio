@@ -14,7 +14,7 @@ export const AI_ANALYTICS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('ai-prediction-fatigue', 'Prediccion AI de fatiga del trabajador.', 'SUSESO'),
   ROW('ai-prediction-non-compliance', 'Prediccion AI de no conformidad.', 'ISO-45001'),
   ROW('ai-recommendation-epp', 'Recomendacion AI de EPP.', 'DS-594', 'src/server/routes/predictiveAlerts.ts'),
-  ROW('ai-recommendation-stop-work', 'Recomendacion AI de stop-work.', 'ISO-45001', 'src/server/routes/predictiveAlerts.ts'),
+  ROW('ai-recommendation-stop-work', 'Recomendacion AI de stop-work.', 'ISO-45001', 'src/server/routes/predictiveAlerts.ts', ['src/pages/MuralDinamico.tsx', 'src/pages/RiskNetwork.tsx']),
   ROW('ai-recommendation-training', 'Recomendacion AI de capacitacion.', 'DS-44', 'src/server/routes/predictiveAlerts.ts'),
   ROW('ai-recommendation-route', 'Recomendacion AI de ruta segura.', 'internal', 'src/server/routes/predictiveAlerts.ts'),
   ROW('ai-recommendation-control', 'Recomendacion AI de control operacional.', 'ISO-45001', 'src/server/routes/predictiveAlerts.ts'),
