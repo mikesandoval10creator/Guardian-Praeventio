@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { MessageSquare, Image as ImageIcon, AlertTriangle, CheckCircle2, Send, Loader2, ThumbsUp, Share2, MoreVertical, Trash2, Award } from 'lucide-react';
@@ -12,6 +12,27 @@ import { updateDoc, doc, arrayUnion, arrayRemove, deleteDoc } from 'firebase/fir
 import { moderatePostContent } from '../utils/contentModeration';
 import { apiAuthHeaders } from '../lib/apiAuth';
 import { humanErrorMessage } from '../lib/humanError';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
+
+const TACTICAL_ZK_KINDS: ReadonlySet<string> = new Set([
+  'comunicado-cphs',
+  'lessons-learned-published',
+  'safety-alert-broadcast',
+  'ai-recommendation-stop-work',
+  'orden-paralizacion',
+  'levantamiento-paralizacion',
+]);
+
+function nodeSortTime(value: unknown): number {
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
 
 
 interface PostComment {
@@ -226,6 +247,34 @@ export function MuralDinamico() {
     return timeB - timeA;
   });
 
+  const zkSignals = useMemo(() => {
+    if (!selectedProject) return [];
+    return nodes
+      .filter((n) => n.projectId === selectedProject.id)
+      .map((n) => {
+        const effective = resolveEffectiveCanonicalKind(
+          n.metadata?.canonicalKind,
+          n.metadata?.flowStage,
+        );
+        const rawKind = effective ??
+          (typeof n.metadata?.sourceType === 'string' ? n.metadata.sourceType : undefined);
+        const canonicalKind = rawKind ? resolveCanonicalKind(rawKind) : null;
+        return { node: n, canonicalKind };
+      })
+      .filter(
+        ({ node, canonicalKind }) =>
+          (canonicalKind !== null && TACTICAL_ZK_KINDS.has(canonicalKind)) ||
+          node.type === NodeType.LESSON_LEARNED ||
+          node.type === NodeType.EMERGENCY,
+      )
+      .sort(
+        (a, b) =>
+          nodeSortTime(b.node.updatedAt ?? b.node.createdAt) -
+          nodeSortTime(a.node.updatedAt ?? a.node.createdAt),
+      )
+      .slice(0, 4);
+  }, [nodes, selectedProject]);
+
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6 sm:space-y-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
@@ -293,6 +342,39 @@ export function MuralDinamico() {
           </div>
         </div>
       </Card>
+
+      {/* Tactical ZK Signals */}
+      {zkSignals.length > 0 && (
+        <Card className="p-4 sm:p-5" data-testid="mural-zk-signals">
+          <div className="space-y-3">
+            <h2 className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-token">
+              Señales recientes del grafo preventivo
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {zkSignals.map(({ node, canonicalKind }) => (
+                <div
+                  key={node.id}
+                  className="p-3 rounded-xl border border-default-token bg-surface flex flex-col gap-1"
+                >
+                  <p className="text-xs font-bold text-primary-token line-clamp-1">
+                    {node.title}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-semibold text-muted-token">
+                      {node.type}
+                    </span>
+                    {canonicalKind && (
+                      <span className="px-1.5 py-0.5 rounded bg-elevated border border-default-token text-[9px] font-mono font-bold text-secondary-token">
+                        {canonicalKind}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </Card>
+      )}
 
       {/* Feed */}
       <div className="space-y-4">
