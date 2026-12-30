@@ -418,6 +418,18 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   'permit-aislamiento-loto': 'Control',
   'orden-paralizacion': 'Emergencia',
   'levantamiento-paralizacion': 'Control',
+  // PR F8-5 (Ola 4) — 3 SUSESO + 7 predictiveAlerts + 1 safetyPosts.
+  'diat': 'Documento',
+  'diep': 'Documento',
+  'denuncia-mutual': 'Documento',
+  'comunicado-cphs': 'Documento',
+  'ai-recommendation-stop-work': 'Control',
+  'ai-recommendation-epp': 'EPP',
+  'ai-recommendation-training': 'Capacitación',
+  'ai-recommendation-route': 'Control',
+  'ai-recommendation-control': 'Control',
+  'ai-alert-triggered': 'Hallazgo',
+  'ai-alert-escalated': 'Emergencia',
   // PR F8-1 (Ola 4) — Catálogo OHS & Normativa (80 tipos `norma-*`).
   // Evita que las normas sembradas caigan al fallback 'Riesgo'.
   ...Object.fromEntries(OHS_NORMATIVA_NODES.map((n) => [n.id, 'Normativa'])),

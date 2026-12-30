@@ -43,6 +43,10 @@ import { useTranslation } from 'react-i18next';
 import { SusesoFormBuilder } from '../components/suseso/SusesoFormBuilder';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { RegulatoryCitation } from '../components/shared/RegulatoryCitation';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 
 export function SusesoReports() {
   const { t } = useTranslation();
@@ -56,6 +60,14 @@ export function SusesoReports() {
   // Filter incidents for the current project
   const incidents = nodes.filter(n => n.type === NodeType.INCIDENT && (!selectedProject || n.projectId === selectedProject.id));
   const selectedIncident = incidents.find(i => i.id === selectedIncidentId);
+  const selectedRawKind = resolveEffectiveCanonicalKind(
+    selectedIncident?.metadata?.canonicalKind,
+    selectedIncident?.metadata?.flowStage,
+  ) ??
+    (typeof selectedIncident?.metadata?.sourceType === 'string'
+      ? selectedIncident.metadata.sourceType
+      : undefined);
+  const selectedCanonicalKind = selectedRawKind ? resolveCanonicalKind(selectedRawKind) : null;
 
   // Official DIAT/DIEP forms must never show a fabricated legal identifier — a
   // valid-format fake RUT on a submitted injury report identifies the WRONG
@@ -403,6 +415,14 @@ export function SusesoReports() {
                     <div className="text-right">
                       <p className="text-[10px] font-bold uppercase tracking-widest text-zinc-500">Folio Interno</p>
                       <p className="text-lg font-mono font-bold">{selectedIncident.id.substring(0, 8).toUpperCase()}</p>
+                      {selectedCanonicalKind && (
+                        <span
+                          data-testid="suseso-canonical-kind-badge"
+                          className="inline-block mt-1 px-2 py-0.5 rounded bg-zinc-100 border border-zinc-300 text-[9px] font-mono font-bold text-zinc-700"
+                        >
+                          {selectedCanonicalKind}
+                        </span>
+                      )}
                     </div>
                   </div>
 

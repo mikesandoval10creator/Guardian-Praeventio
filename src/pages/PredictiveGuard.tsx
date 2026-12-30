@@ -40,6 +40,10 @@ import { apiAuthHeaders } from '../lib/apiAuth';
 import { humanErrorFromResponse, humanErrorMessage } from '../lib/humanError';
 import { logger } from '../utils/logger';
 import { useTranslation } from 'react-i18next';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 
 export function PredictiveGuard() {
   const { t } = useTranslation();
@@ -162,7 +166,16 @@ export function PredictiveGuard() {
 
     try {
       const projectNodes = nodes.filter(n => n.projectId === selectedProject.id);
-      const context = projectNodes.map(n => `- [${n.type}] ${n.title}: ${n.description}`).join('\n');
+      const context = projectNodes.map((n) => {
+        const effective = resolveEffectiveCanonicalKind(
+          n.metadata?.canonicalKind,
+          n.metadata?.flowStage,
+        );
+        const rawKind = effective ??
+          (typeof n.metadata?.sourceType === 'string' ? n.metadata.sourceType : undefined);
+        const kind = rawKind ? resolveCanonicalKind(rawKind) : null;
+        return `- [${n.type}${kind ? ` / ${kind}` : ''}] ${n.title}: ${n.description}`;
+      }).join('\n');
       
       const weatherContext = environment?.weather && !environment.weather.unavailable ?
         `Temperatura: ${environment.weather.temp}°C, Viento: ${environment.weather.windSpeed || 0}km/h, Humedad: ${environment.weather.humidity}%, Condición: ${environment.weather.condition}` :

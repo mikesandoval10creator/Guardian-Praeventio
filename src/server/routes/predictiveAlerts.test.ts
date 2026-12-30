@@ -41,7 +41,10 @@ vi.mock('../middleware/captureRouteError.js', () => ({
   captureRouteError: vi.fn(),
 }));
 
-import predictiveAlertsRouter from './predictiveAlerts.js';
+import predictiveAlertsRouter, {
+  classifyPredictiveRecommendationZkType,
+  classifyPredictiveAlertZkType,
+} from './predictiveAlerts.js';
 import { createFakeFirestore } from '../../__tests__/helpers/fakeFirestore';
 
 function buildApp() {
@@ -311,5 +314,50 @@ describe('predictiveAlertsRouter — issue-recommendation', () => {
       `projects/${PROJECT_ID}/notifications/${res.body.notificationId}`
     ];
     expect(stored.issuedByUid).toBe(MEMBER_UID);
+  });
+
+  it('PR F8-5: classifies all 5 recommendation types and 2 alert types deterministically', () => {
+    expect(classifyPredictiveRecommendationZkType({
+      source: 'weather.wind',
+      title: 'Suspender trabajos en altura',
+      recommendedAction: 'Detener izaje',
+    })).toBe('ai-recommendation-stop-work');
+    expect(classifyPredictiveRecommendationZkType({
+      source: 'vision.ppe',
+      title: 'Uso obligatorio',
+      recommendedAction: 'Verificar casco y arnés',
+    })).toBe('ai-recommendation-epp');
+    expect(classifyPredictiveRecommendationZkType({
+      source: 'audit.gap',
+      title: 'Refuerzo',
+      recommendedAction: 'Programar charla de seguridad',
+    })).toBe('ai-recommendation-training');
+    expect(classifyPredictiveRecommendationZkType({
+      source: 'weather.flood',
+      title: 'Desvío peatonal',
+      recommendedAction: 'Usar ruta alternativa',
+    })).toBe('ai-recommendation-route');
+    expect(classifyPredictiveRecommendationZkType({
+      source: 'sensor.noise',
+      title: 'Ajuste operacional',
+      recommendedAction: 'Reducir exposición',
+    })).toBe('ai-recommendation-control');
+
+    expect(classifyPredictiveAlertZkType('weather.wind')).toBe('ai-alert-triggered');
+    expect(classifyPredictiveAlertZkType('sos.escalated.critical')).toBe('ai-alert-escalated');
+  });
+
+  it('PR F8-5: persists recommendation and alert ZK nodes on issue-recommendation', async () => {
+    const res = await request(buildApp())
+      .post(path)
+      .set('x-test-uid', MEMBER_UID)
+      .send(windRecommendation);
+    expect(res.status).toBe(201);
+
+    const zkNodes = Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    expect(zkNodes.map((n) => n.type)).toContain('ai-recommendation-stop-work');
+    expect(zkNodes.map((n) => n.type)).toContain('ai-alert-triggered');
   });
 });

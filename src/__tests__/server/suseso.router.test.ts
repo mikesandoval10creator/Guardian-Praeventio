@@ -1063,3 +1063,86 @@ describe('GET /api/suseso/verify/:folio', () => {
     expect(body.reason).toBe('verify_internal_error');
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// PR F8-5 (Ola 4) — Zettelkasten emission for DIAT, DIEP & denuncia-mutual
+// ═══════════════════════════════════════════════════════════════════════════
+describe('PR F8-5 — SUSESO Zettelkasten emission (zero PII / ADR-0012)', () => {
+  function zkNodes() {
+    return Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+  }
+
+  it('POST /form emits diat for DIAT and diep for DIEP without worker/witness PII', async () => {
+    const baseBody = {
+      tenantId: TENANT,
+      projectId: 'proj-suseso-1',
+      workerRut: '12.345.678-9',
+      workerFullName: 'Juan Trabajador',
+      companyRut: '76.543.210-K',
+      companyName: 'Empresa Minera S.A.',
+      mutualidad: 'achs',
+      incidentDate: '2026-05-31T08:00:00Z',
+      incidentDescription: 'Caída desde altura en nivel 3',
+      incidentLocation: 'Mina Norte, Nivel 3',
+      bodyPartsAffected: ['cabeza', 'hombro_derecho'],
+      incidentClassification: 'accidente_trabajo',
+      ds101Causal: 'falta_epp',
+      witnesses: [{ fullName: 'Pedro Testigo', rut: '11.111.111-1' }],
+      reportedBy: { uid: 'u1', rut: '13.333.333-3', fullName: 'María Supervisor' },
+    };
+
+    mockCreateSusesoForm.mockResolvedValueOnce({
+      form: { ...fakeForm, kind: 'DIAT', folio: 'DIAT-2026-t1000000-000101' },
+      pdfBytes: new Uint8Array([37, 80, 68, 70]),
+      payloadHashHex: '1'.repeat(64),
+      qrCodeUrl: '/api/suseso/verify/DIAT-2026-t1000000-000101',
+    });
+    const diatRes = await request(buildApp())
+      .post('/api/suseso/form')
+      .set('x-test-uid', 'u1')
+      .send({ ...baseBody, kind: 'DIAT' });
+    expect(diatRes.status).toBe(200);
+
+    mockCreateSusesoForm.mockResolvedValueOnce({
+      form: { ...fakeForm, kind: 'DIEP', folio: 'DIEP-2026-t1000000-000102' },
+      pdfBytes: new Uint8Array([37, 80, 68, 70]),
+      payloadHashHex: '2'.repeat(64),
+      qrCodeUrl: '/api/suseso/verify/DIEP-2026-t1000000-000102',
+    });
+    const diepRes = await request(buildApp())
+      .post('/api/suseso/form')
+      .set('x-test-uid', 'u1')
+      .send({ ...baseBody, kind: 'DIEP', incidentClassification: 'enfermedad_profesional' });
+    expect(diepRes.status).toBe(200);
+
+    const nodes = zkNodes();
+    expect(nodes.map((n) => n.type)).toContain('diat');
+    expect(nodes.map((n) => n.type)).toContain('diep');
+    const serialized = JSON.stringify(nodes);
+    expect(serialized).not.toContain('12.345.678-9');
+    expect(serialized).not.toContain('Juan Trabajador');
+    expect(serialized).not.toContain('Pedro Testigo');
+    expect(serialized).not.toContain('11.111.111-1');
+    expect(serialized).not.toContain('cabeza');
+    expect(serialized).not.toContain('falta_epp');
+  });
+
+  it('POST /forms/:formId/mark-submitted emits denuncia-mutual', async () => {
+    H.db!._seed(`tenants/${TENANT}/suseso_forms/${FORM_ID}`, {
+      ...fakeForm,
+      status: 'signed',
+    });
+    const res = await request(buildApp())
+      .post(`/api/suseso/forms/${FORM_ID}/mark-submitted`)
+      .set('x-test-uid', 'u1')
+      .set('x-test-role', 'supervisor')
+      .send({ tenantId: TENANT, projectId: 'proj-suseso-1' });
+    expect(res.status).toBe(200);
+
+    const node = zkNodes().find((n) => n.type === 'denuncia-mutual');
+    expect(node).toBeTruthy();
+    expect(node!.projectId).toBe('proj-suseso-1');
+  });
+});

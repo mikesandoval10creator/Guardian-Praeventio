@@ -38,6 +38,8 @@ import { moderatePostContent } from '../../utils/contentModeration.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 
 
 const router = Router();
@@ -139,6 +141,35 @@ router.post(
       } catch (auditErr) {
         logger.error?.('safetyPosts.create.audit_failed', auditErr);
         captureRouteError(auditErr, 'safetyPosts.create.audit', { callerUid, projectId });
+      }
+
+      // PR F8-5 (Ola 4) — best-effort ZK emission as comunicado-cphs (zero PII:
+      // never copy userName, userPhoto, or callerEmail into payload fields).
+      try {
+        const zkPayload: RiskNodePayload = {
+          title: `Comunicado de seguridad (${body.type})`,
+          description: body.content.trim().slice(0, 300),
+          type: 'comunicado-cphs',
+          severity: body.type === 'Warning' ? 'high' : 'info',
+          metadata: {
+            postId: docRef.id,
+            postType: body.type,
+            hasImage: Boolean(body.imageUrl),
+          },
+          connections: [docRef.id, projectId],
+          references: ['DS-44', 'DS-54'],
+        };
+        await serverWriteNodes(
+          [zkPayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: callerEmail },
+        );
+      } catch (zkErr) {
+        logger.warn?.('safetyPosts.create.zk_emit_failed', {
+          projectId,
+          postId: docRef.id,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
       }
 
       return res.status(201).json({
