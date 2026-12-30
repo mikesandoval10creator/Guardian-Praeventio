@@ -2,11 +2,6 @@
   "_doc": "Exclusiones del ratchet ZK (scripts/zk-connectivity-ratchet.ts). Cada entrada declara por QUE un archivo no debe contarse como hueco. GUARDA BIDIRECCIONAL: si un archivo marcado privacy_adr0012 / karin_anonymity / pre_auth / billing importa useRiskEngine, writeNode o serverWriteNodes, el ratchet FALLA EN ROJO (no lo ignora).",
   "exclusions": [
     {
-      "path": "src/services/zettelkasten/precedesProjector.ts",
-      "reason": "wired_next",
-      "note": "PR F2-4: proyector puro del emisor temporal `precedes` (cadena de incidente por timestamp real), con su test. Nace sin consumidor productivo hasta conectar el proyector temporal al pipeline de incidentFlow/consolidacion. Mismo patron que F2-2 instanceOfProjector."
-    },
-    {
       "path": "src/services/zettelkasten/edges.ts",
       "reason": "public_api",
       "note": "API publica del kernel ZK: EDGE_TYPES, EDGE_INVERSES, createEdge, buildEdge. No es un hueco, es el contrato."
