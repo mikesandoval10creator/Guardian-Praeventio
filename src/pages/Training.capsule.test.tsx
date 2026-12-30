@@ -3,14 +3,21 @@
 import React from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { Training } from './Training';
+import { NodeType, type RiskNode } from '../types';
+import { Training, summarizeTrainingZkNodes } from './Training';
 
 // Animation timing is outside this DTO regression; keep real DOM and handlers.
 vi.mock('framer-motion', () => ({
   AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
   motion: { div: ({ initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props }: React.HTMLAttributes<HTMLDivElement> & Record<string, unknown>) => <div {...props} /> },
 }));
-const mocks = vi.hoisted(() => ({ addDoc: vi.fn(), addNode: vi.fn(), fetch: vi.fn(), project: { id: 'project-a' } }));
+const mocks = vi.hoisted(() => ({
+  addDoc: vi.fn(),
+  addNode: vi.fn(),
+  fetch: vi.fn(),
+  project: { id: 'project-a' },
+  zkNodes: [] as RiskNode[],
+}));
 vi.mock('../services/firebase', () => ({ db: {}, auth: { currentUser: null } }));
 vi.mock('../lib/apiAuth', () => ({ apiAuthHeaders: async () => ({}) }));
 vi.mock('firebase/firestore', () => ({
@@ -20,7 +27,9 @@ vi.mock('firebase/firestore', () => ({
 }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mocks.project }) }));
 vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: { uid: 'worker-a', displayName: 'Ana' } }) }));
-vi.mock('../contexts/UniversalKnowledgeContext', () => ({ useUniversalKnowledge: () => ({ nodes: [], loading: false }) }));
+vi.mock('../contexts/UniversalKnowledgeContext', () => ({
+  useUniversalKnowledge: () => ({ nodes: mocks.zkNodes, loading: false }),
+}));
 vi.mock('../hooks/useFirestoreCollection', () => ({ useFirestoreCollection: () => ({ data: [], loading: false }) }));
 vi.mock('../hooks/useRiskEngine', () => ({ useRiskEngine: () => ({ addNode: mocks.addNode }) }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => true }));
@@ -42,9 +51,30 @@ vi.mock('../utils/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn(), inf
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : _key }) }));
 
 const response = { title: 'Revisa tu entorno', content: 'Observa antes de comenzar.', keyTip: 'Mantén libre la ruta.', duration: '1 minuto' };
+function makeTrainingZkNode(
+  id: string,
+  projectId: string,
+  canonicalKind: string,
+  useSourceType = false,
+): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.TRAINING,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.project = { id: 'project-a' };
+  mocks.zkNodes = [];
   mocks.addDoc.mockResolvedValue({ id: 'capsule-storage-id' });
   mocks.addNode.mockResolvedValue('node-id');
   mocks.fetch.mockResolvedValue(new Response(JSON.stringify({ result: response }), { status: 200 }));
@@ -136,5 +166,47 @@ describe('Training capsule contract', () => {
     expect(screen.queryByText(response.content)).toBeNull();
     expect(mocks.addDoc).not.toHaveBeenCalled();
     expect(mocks.addNode).not.toHaveBeenCalled();
+  });
+});
+
+describe('<Training /> ZK summary receiver', () => {
+  it('hides training-zk-summary when there are no matching ZK nodes', () => {
+    mocks.zkNodes = [makeTrainingZkNode('n-other', 'project-a', 'near-miss')];
+    render(<Training />);
+    expect(screen.queryByTestId('training-zk-summary')).toBeNull();
+  });
+
+  it('renders training-zk-summary with alias resolution, prefix matching and project isolation', () => {
+    mocks.zkNodes = [
+      makeTrainingZkNode('m1', 'project-a', 'microtraining-completed'),
+      makeTrainingZkNode('l1', 'project-a', 'lesson-published', true),
+      makeTrainingZkNode('p1', 'project-a', 'training-induccion'),
+      makeTrainingZkNode('p2', 'project-a', 'capacitacion-evidencia'),
+      makeTrainingZkNode('x1', 'project-b', 'microtraining-assigned'),
+    ];
+    render(<Training />);
+    const strip = screen.getByTestId('training-zk-summary');
+    expect(strip.textContent).toContain('Micro-cápsulas: 1');
+    expect(strip.textContent).toContain('Lecciones aprendidas: 1');
+    expect(strip.textContent).toContain('Programas/Inducciones: 2');
+  });
+
+  it('summarizeTrainingZkNodes returns zeros without projectId and ignores unrelated kinds', () => {
+    const nodes = [
+      makeTrainingZkNode('m1', 'project-a', 'microtraining-assigned'),
+      makeTrainingZkNode('u1', 'project-a', 'permit-issued'),
+    ];
+    expect(summarizeTrainingZkNodes(nodes, null)).toEqual({
+      microtrainings: 0,
+      lessons: 0,
+      programs: 0,
+      total: 0,
+    });
+    expect(summarizeTrainingZkNodes(nodes, 'project-a')).toEqual({
+      microtrainings: 1,
+      lessons: 0,
+      programs: 0,
+      total: 1,
+    });
   });
 });
