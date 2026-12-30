@@ -44,7 +44,7 @@ export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('procedimiento-trabajo-seguro', 'Procedimiento de trabajo seguro (PTS).', 'ISO-45001'),
   ROW('instructivo-tarea', 'Instructivo de tarea especifica.', 'ISO-45001'),
   ROW('estandar-operacional', 'Estandar operacional.', 'ISO-45001'),
-  ROW('check-list-pre-uso', 'Check list pre-uso de equipo.', 'NCh-432'),
+  ROW('check-list-pre-uso', 'Check list pre-uso de equipo.', 'NCh-432', 'src/server/routes/equipmentQr.ts'),
   ROW('check-list-cinco-pasos', 'Check list de 5 pasos pre-tarea.', 'internal'),
   ROW('ats-analisis-trabajo-seguro', 'ATS — Analisis de Trabajo Seguro.', 'ISO-45001'),
   ROW('auditoria-interna', 'Auditoria interna SGI.', 'ISO-45001', 'src/pages/Audits.tsx', ['src/services/audit/expressBundlePayload.ts', 'src/pages/Audits.tsx', 'src/pages/RiskNetwork.tsx']),

@@ -52,7 +52,10 @@ vi.mock('../../services/auth/projectMembership.js', async (orig) => {
   return { ...actual, assertProjectMember: vi.fn(async () => undefined) };
 });
 
-import equipmentQrRouter from '../../server/routes/equipmentQr.js';
+import equipmentQrRouter, {
+  EQUIPMENT_ZK_ASSET_TYPES,
+  classifyEquipmentZkAssetType,
+} from '../../server/routes/equipmentQr.js';
 import equipmentRouter from '../../server/routes/equipment.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 import { assertProjectMember } from '../../services/auth/projectMembership.js';
@@ -265,5 +268,68 @@ describe('GET /equipment-qr/:qrId/history', () => {
     expect(res.status).toBe(200);
     expect(Array.isArray(res.body.history)).toBe(true);
     expect(res.body.history.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('PR F8-6a — Zettelkasten emission for typed assets & pre-use checklists', () => {
+  it('classifyEquipmentZkAssetType resolves all 48 canonical IDs, standard aliases, and null for unknown types', () => {
+    expect(EQUIPMENT_ZK_ASSET_TYPES).toHaveLength(48);
+    for (const id of EQUIPMENT_ZK_ASSET_TYPES) {
+      expect(classifyEquipmentZkAssetType(id), id).toBe(id);
+    }
+    expect(classifyEquipmentZkAssetType('compresor')).toBe('asset-compresor-aire');
+    expect(classifyEquipmentZkAssetType('maquina_soldar')).toBe('asset-soldadora-arc');
+    expect(classifyEquipmentZkAssetType('andamio')).toBe('asset-andamio-tubular');
+    expect(classifyEquipmentZkAssetType('gruahorquilla')).toBe('asset-grua-movil');
+    expect(classifyEquipmentZkAssetType('tipo-inexistente-xyz')).toBeNull();
+  });
+
+  it('POST /equipment-qr/register persists asset-compresor-aire with graphLayer=structural', async () => {
+    await registerEquipment({ type: 'compresor', criticality: 'high', code: 'CMP-01' });
+    const dump = H.db!._dump();
+    const zkNodes = Object.entries(dump)
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    expect(zkNodes.map((n) => n.type)).toContain('asset-compresor-aire');
+
+    const canonicalNodes = Object.entries(dump)
+      .filter(([k]) => k.startsWith('nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    const compNode = canonicalNodes.find(
+      (n) => (n.metadata as Record<string, unknown> | undefined)?.canonicalKind === 'asset-compresor-aire',
+    );
+    expect(compNode).toBeTruthy();
+    expect(compNode!.graphLayer).toBe('structural');
+  });
+
+  it('POST /equipment-qr/:qrId/preuse persists check-list-pre-uso (no workerUid PII) and an inspects edge', async () => {
+    const qrId = await registerEquipment({ type: 'compresor', criticality: 'low' });
+    const res = await request(buildApp())
+      .post(`${BASE}/${qrId}/preuse`)
+      .set('x-test-uid', 'secret-worker-uid-7')
+      .send({ responses: COMPRESOR_PASS });
+    expect(res.status).toBe(201);
+
+    const dump = H.db!._dump();
+    const preUseNode = Object.entries(dump)
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>)
+      .find((n) => n.type === 'check-list-pre-uso');
+    expect(preUseNode).toBeTruthy();
+    expect(
+      JSON.stringify({
+        title: preUseNode!.title,
+        description: preUseNode!.description,
+        metadata: preUseNode!.metadata,
+        connections: preUseNode!.connections,
+      }),
+    ).not.toContain('secret-worker-uid-7');
+
+    const inspectsEdge = Object.entries(dump)
+      .filter(([k]) => k.startsWith('tenants/t1/zettelkasten_edges/'))
+      .map(([, v]) => v as Record<string, unknown>)
+      .find((e) => e.type === 'inspects' && e.toNodeId === qrId);
+    expect(inspectsEdge).toBeTruthy();
+    expect(inspectsEdge!.inverseType).toBe('inspected_by');
   });
 });
