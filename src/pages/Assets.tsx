@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Truck, Boxes, ScanLine
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { MaquinariaManager } from '../components/projects/MaquinariaManager';
 import { EquipmentAdminPanel } from '../components/equipment/EquipmentAdminPanel';
 import { EquipmentQRScannerEntry } from '../components/equipment/EquipmentQRScannerEntry';
@@ -21,12 +27,58 @@ import { useEquipment } from '../hooks/useEquipment';
 // scan loop. Surfaced here as the "Inspección QR" tab (life-safety, FREE).
 type AssetTab = 'maquinaria' | 'equipos' | 'inspeccion';
 
+export interface AssetZkSummary {
+  assets: number;
+  beacons: number;
+  preUseChecks: number;
+  total: number;
+}
+
+export function summarizeAssetZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): AssetZkSummary {
+  if (!projectId) {
+    return { assets: 0, beacons: 0, preUseChecks: 0, total: 0 };
+  }
+  let assets = 0;
+  let beacons = 0;
+  let preUseChecks = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (resolved === 'check-list-pre-uso') preUseChecks += 1;
+    else if (resolved.startsWith('asset-')) assets += 1;
+    else if (resolved.startsWith('beacon-ble-')) beacons += 1;
+  }
+  return {
+    assets,
+    beacons,
+    preUseChecks,
+    total: assets + beacons + preUseChecks,
+  };
+}
+
 export function Assets() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes } = useRiskEngine();
   const [tab, setTab] = useState<AssetTab>('maquinaria');
   const { data: equipmentData } = useEquipment(selectedProject?.id ?? null);
   const firstEquipment = equipmentData?.equipment?.[0];
+  const zkSummary = useMemo(
+    () => summarizeAssetZkNodes(nodes, selectedProject?.id ?? null),
+    [nodes, selectedProject?.id],
+  );
 
   const tabs = [
     { id: 'maquinaria' as const, label: t('assets.tabs.maquinaria', 'Maquinaria'), icon: Truck },
@@ -50,6 +102,20 @@ export function Assets() {
 
       {selectedProject ? (
         <>
+          {zkSummary.total > 0 && (
+            <div
+              data-testid="assets-zk-summary"
+              className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+            >
+              <span className="font-black uppercase tracking-wider text-primary-token">
+                Grafo ZK de activos:
+              </span>
+              <span>Activos: {zkSummary.assets}</span>
+              <span>Beacons BLE: {zkSummary.beacons}</span>
+              <span>Checklists pre-uso: {zkSummary.preUseChecks}</span>
+            </div>
+          )}
+
           {/* Tabs */}
           <div className="flex flex-wrap gap-2">
             {tabs.map(({ id, label, icon: Icon }) => (

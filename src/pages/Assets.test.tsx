@@ -8,11 +8,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { NodeType, type RiskNode } from '../types';
 
 let selected: { id: string; name: string } | null = { id: 'proj-1', name: 'Faena Norte' };
+let riskNodes: RiskNode[] = [];
 
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: selected }),
+}));
+
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: riskNodes }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -45,11 +51,27 @@ vi.mock('../components/equipment/EquipmentAdminPanel', () => ({
   ),
 }));
 
-import { Assets } from './Assets';
+import { Assets, summarizeAssetZkNodes } from './Assets';
+
+function makeZkNode(id: string, projectId: string, canonicalKind: string, useSourceType = false): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.ASSET,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
 
 beforeEach(() => {
   cleanup();
   selected = { id: 'proj-1', name: 'Faena Norte' };
+  riskNodes = [];
 });
 
 describe('<Assets /> — orphan EquipmentAdminPanel wiring', () => {
@@ -84,5 +106,54 @@ describe('<Assets /> — orphan EquipmentAdminPanel wiring', () => {
     render(<Assets />);
     expect(screen.queryByRole('button', { name: /Equipos/i })).toBeNull();
     expect(screen.getByText(/Selecciona un Proyecto/i)).toBeTruthy();
+  });
+
+  it('hides assets-zk-summary when there are no matching ZK nodes', () => {
+    riskNodes = [makeZkNode('n-other', 'proj-1', 'near-miss')];
+    render(<Assets />);
+    expect(screen.queryByTestId('assets-zk-summary')).toBeNull();
+  });
+
+  it('renders assets-zk-summary with counts isolated to the selected project', () => {
+    riskNodes = [
+      makeZkNode('a1', 'proj-1', 'asset-grua-horquilla'),
+      makeZkNode('a2', 'proj-1', 'asset-excavadora', true),
+      makeZkNode('b1', 'proj-1', 'beacon-ble-fixed'),
+      makeZkNode('c1', 'proj-1', 'check-list-pre-uso'),
+      makeZkNode('a-other', 'proj-2', 'asset-camion-tolva'),
+    ];
+    render(<Assets />);
+    const strip = screen.getByTestId('assets-zk-summary');
+    expect(strip.textContent).toContain('Activos: 2');
+    expect(strip.textContent).toContain('Beacons BLE: 1');
+    expect(strip.textContent).toContain('Checklists pre-uso: 1');
+  });
+});
+
+describe('summarizeAssetZkNodes', () => {
+  it('returns zeros when projectId is missing', () => {
+    const nodes = [makeZkNode('a1', 'proj-1', 'asset-excavadora')];
+    expect(summarizeAssetZkNodes(nodes, null)).toEqual({
+      assets: 0,
+      beacons: 0,
+      preUseChecks: 0,
+      total: 0,
+    });
+  });
+
+  it('counts asset-*, beacon-ble-* and check-list-pre-uso per project and ignores unrelated kinds', () => {
+    const nodes = [
+      makeZkNode('a1', 'proj-1', 'asset-excavadora'),
+      makeZkNode('b1', 'proj-1', 'beacon-ble-worker'),
+      makeZkNode('c1', 'proj-1', 'check-list-pre-uso', true),
+      makeZkNode('u1', 'proj-1', 'permit-issued'),
+      makeZkNode('x1', 'proj-2', 'check-list-pre-uso'),
+    ];
+    expect(summarizeAssetZkNodes(nodes, 'proj-1')).toEqual({
+      assets: 1,
+      beacons: 1,
+      preUseChecks: 1,
+      total: 3,
+    });
   });
 });
