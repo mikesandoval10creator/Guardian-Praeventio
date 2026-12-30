@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -14,11 +14,12 @@ import { useDeepLinkProjectSync } from "../hooks/useDeepLinkProjectSync";
 import { useFirebase } from "../contexts/FirebaseContext";
 import { useSeismicMonitor, Earthquake } from "../hooks/useSeismicMonitor";
 import { useFirestoreCollection } from "../hooks/useFirestoreCollection";
+import { useRiskEngine } from "../hooks/useRiskEngine";
 import {
   db, serverTimestamp, collection, addDoc,
   doc, setDoc, onSnapshot, query, orderBy, limit, where,
 } from "../services/firebase";
-import { Worker } from "../types";
+import { Worker, type RiskNode } from "../types";
 import { isSupervisorRole } from "../types/roles";
 import { ConfirmDialog } from "../components/shared/ConfirmDialog";
 import { Tooltip } from "../components/shared/Tooltip";
@@ -32,6 +33,78 @@ import {
 } from '../services/emergency/emergencyDeliveryOutbox';
 import { writeNodesDebounced } from '../services/zettelkasten/persistence/writeNode';
 import type { EmergencyProtocolZkNodeType, RiskNodePayload } from '../services/zettelkasten/types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
+
+export const EMERGENCY_PROTOCOL_ZK_KINDS = new Set([
+  'evacuation-triggered',
+  'evacuation-completed',
+  'shelter-in-place-triggered',
+  'lockdown-triggered',
+  'rescue-team-dispatched',
+  'medevac-dispatched',
+]);
+
+export const EMERGENCY_PLUME_ZK_KINDS = new Set([
+  'gas-dispersion-plume',
+  'plume-zone-red',
+  'plume-zone-orange',
+  'plume-zone-yellow',
+]);
+
+export const EMERGENCY_NATURAL_HAZARD_ZK_KINDS = new Set([
+  'seismic-event',
+  'volcanic-ash-fallout',
+  'tsunami-warning',
+  'wildfire-proximity',
+  'river-flood-stage',
+  'storm-surge',
+  'avalanche-corridor',
+  'lahar-corridor',
+]);
+
+export interface EmergencyZkSummary {
+  protocols: number;
+  plumes: number;
+  naturalHazards: number;
+  total: number;
+}
+
+export function summarizeEmergencyZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): EmergencyZkSummary {
+  if (!projectId) {
+    return { protocols: 0, plumes: 0, naturalHazards: 0, total: 0 };
+  }
+  let protocols = 0;
+  let plumes = 0;
+  let naturalHazards = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (EMERGENCY_PROTOCOL_ZK_KINDS.has(resolved)) protocols += 1;
+    else if (EMERGENCY_PLUME_ZK_KINDS.has(resolved)) plumes += 1;
+    else if (EMERGENCY_NATURAL_HAZARD_ZK_KINDS.has(resolved)) naturalHazards += 1;
+  }
+  return {
+    protocols,
+    plumes,
+    naturalHazards,
+    total: protocols + plumes + naturalHazards,
+  };
+}
 
 
 interface EmergencyEvent {
@@ -90,6 +163,11 @@ export function EmergenciaAvanzada() {
     (deepLinkStatus === 'aligned' &&
       (!targetProjectId || selectedProject?.id === targetProjectId));
   const projectForData = deepLinkReady ? selectedProject : null;
+  const { nodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeEmergencyZkNodes(nodes, projectForData?.id ?? null),
+    [nodes, projectForData?.id],
+  );
   const [searchParams] = useSearchParams();
   // The specific SOS this notification was about (deep link ?alertId=...).
   const focusedAlertId = searchParams.get('alertId');
@@ -590,6 +668,20 @@ export function EmergenciaAvanzada() {
             : null
         }
       />
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="emergencia-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK de emergencia:
+          </span>
+          <span>Protocolos: {zkSummary.protocols}</span>
+          <span>Plumas/Hazmat: {zkSummary.plumes}</span>
+          <span>Amenazas naturales: {zkSummary.naturalHazards}</span>
+        </div>
+      )}
 
       {/* Active emergency banner */}
       <AnimatePresence>
