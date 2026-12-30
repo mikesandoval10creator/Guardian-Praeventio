@@ -124,6 +124,9 @@ vi.mock('../../services/zettelkasten/persistence/writeNode.js', () => ({
     const ids = nodes.map((_, i) => `fake-node-id-${i}`);
     return { ok: true, ids };
   }),
+  nodeIdFor: vi.fn(async (node: { type?: string }, projectId: string) => (
+    `id-${projectId}-${node?.type ?? 'unknown'}`
+  )),
 }));
 
 // ────────────────────────────────────────────────────────────────────────
@@ -186,6 +189,9 @@ vi.mock('../../services/financialAnalytics/purchaseOrderSuggester.js', () => ({
 
 import eppFlowRouter, {
   __resetPendingOrdersForTests,
+  EPP_CATALOG_ZK_TYPES,
+  classifyEppCatalogZkType,
+  buildTypedEppCatalogZkPayloads,
 } from '../../server/routes/eppFlow.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
 
@@ -1496,5 +1502,124 @@ describe('GET /:projectId/epp-flow/order-pdf/:orderId', () => {
       expect.objectContaining({ tenantId: TENANT_ID, createdBy: MEMBER_UID }),
       { projectId: PROJECT_ID },
     );
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────
+// PR F8-6b (Ola 4) — Typed EPP catalog & inspects edge emission
+// ────────────────────────────────────────────────────────────────────────
+
+describe('PR F8-6b — typed EPP catalog ZK emission', () => {
+  it('classifyEppCatalogZkType resolves all 16 canonical IDs (incl. case-sensitive epp-gloves-cut-A), aliases, and null', () => {
+    expect(EPP_CATALOG_ZK_TYPES).toHaveLength(16);
+    for (const id of EPP_CATALOG_ZK_TYPES) {
+      expect(classifyEppCatalogZkType(id), id).toBe(id);
+    }
+    expect(classifyEppCatalogZkType('epp-gloves-cut-a')).toBe('epp-gloves-cut-A');
+    expect(classifyEppCatalogZkType('casco')).toBe('epp-helmet');
+    expect(classifyEppCatalogZkType('arnes')).toBe('epp-harness');
+    expect(classifyEppCatalogZkType('respirador')).toBe('epp-respirator-half');
+    expect(classifyEppCatalogZkType('guantes')).toBe('epp-gloves-cut-A');
+    expect(classifyEppCatalogZkType('botas_dielectricas')).toBe('epp-boots-dielectric');
+    expect(classifyEppCatalogZkType('articulo-desconocido-xyz')).toBeNull();
+  });
+
+  it('buildTypedEppCatalogZkPayloads emits typed items, pairing, fit-test (respirator), and stockout warning without PII', () => {
+    const payloads = buildTypedEppCatalogZkPayloads({
+      inspectionId: 'insp-typed-1',
+      siteId: 'site-A',
+      items: [
+        { itemId: 'i1', kind: 'casco', status: 'ok' },
+        { itemId: 'i2', kind: 'respirador', status: 'failed', failureReason: 'damaged' },
+      ],
+      inventoryByKind: {
+        respirador: { currentStock: 2, reorderThreshold: 2 },
+      },
+      hasSuggestedOrder: false,
+    });
+    const types = payloads.map((p) => p.type);
+    expect(types).toContain('epp-helmet');
+    expect(types).toContain('epp-respirator-half');
+    expect(types).toContain('epp-exposure-pairing');
+    expect(types).toContain('epp-fit-test');
+    expect(types).toContain('epp-stockout-warning');
+    expect(payloads.find((p) => p.type === 'epp-respirator-half')?.severity).toBe('high');
+    expect(payloads.find((p) => p.type === 'epp-helmet')?.severity).toBe('low');
+  });
+
+  it('POST /:projectId/epp-flow/inspection persists typed EPP nodes (no workerUid PII) and inspects edges', async () => {
+    flowMock.inspectionResult = {
+      ok: true,
+      nodes: [{ metadata: { sourceType: 'epp-inspection-event' } }],
+      nodeIds: ['root-insp-node-1'],
+      edges: [],
+      suggestedOrder: null,
+      notes: [],
+    };
+    const res = await request(buildApp())
+      .post(`/api/sprint-k/${PROJECT_ID}/epp-flow/inspection`)
+      .set('x-test-uid', MEMBER_UID)
+      .send({
+        tenantId: TENANT_ID,
+        inspection: {
+          inspectionId: 'insp-f8-6b',
+          siteId: 'site-norte',
+          workerUid: 'secret-worker-uid-42',
+          inspectedAt: '2026-12-30T10:00:00.000Z',
+          items: [
+            {
+              itemId: 'item-1',
+              kind: 'casco',
+              status: 'ok',
+              reportedByUid: 'secret-reporter-uid-99',
+            },
+            {
+              itemId: 'item-2',
+              kind: 'respirador',
+              status: 'failed',
+              failureReason: 'expired',
+              reportedByUid: 'secret-reporter-uid-99',
+            },
+          ],
+        },
+        inventoryByKind: {
+          respirador: {
+            kind: 'respirador',
+            currentStock: 3,
+            reorderThreshold: 2,
+            expectedConsumptionPerMonth: 5,
+          },
+        },
+        supplierCatalog: [],
+        leadTimeDaysBySupplier: {},
+      });
+
+    expect(res.status).toBe(200);
+    const dump = H.db!._dump();
+    const zkNodes = Object.entries(dump)
+      .filter(([k]) => k.startsWith('zettelkasten_nodes/'))
+      .map(([, v]) => v as Record<string, unknown>);
+    const types = zkNodes.map((n) => n.type);
+    expect(types).toContain('epp-helmet');
+    expect(types).toContain('epp-respirator-half');
+    expect(types).toContain('epp-exposure-pairing');
+    expect(types).toContain('epp-fit-test');
+    expect(types).toContain('epp-stockout-warning');
+
+    const payloadJson = JSON.stringify(zkNodes.map((n) => ({
+      title: n.title,
+      description: n.description,
+      metadata: n.metadata,
+      connections: n.connections,
+    })));
+    expect(payloadJson).not.toContain('secret-worker-uid-42');
+    expect(payloadJson).not.toContain('secret-reporter-uid-99');
+
+    const inspectsEdges = Object.entries(dump)
+      .filter(([k]) => k.startsWith(`tenants/${TENANT_ID}/zettelkasten_edges/`))
+      .map(([, v]) => v as Record<string, unknown>)
+      .filter((e) => e.type === 'inspects' && e.fromNodeId === 'root-insp-node-1');
+    expect(inspectsEdges.length).toBe(2);
+    expect(inspectsEdges[0]!.inverseType).toBe('inspected_by');
   });
 });
