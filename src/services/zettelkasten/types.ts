@@ -266,6 +266,37 @@ export type EquipmentAssetZkNodeType =
  */
 export type EquipmentPreUseZkNodeType = 'check-list-pre-uso';
 
+/**
+ * PR F8-6b (Ola 4) — 16 typed EPP catalog items emitted by
+ * `src/server/routes/eppFlow.ts`.
+ */
+export type EppCatalogItemZkNodeType =
+  | 'epp-helmet'
+  | 'epp-harness'
+  | 'epp-respirator-half'
+  | 'epp-respirator-full'
+  | 'epp-respirator-papr'
+  | 'epp-eye-protection'
+  | 'epp-hearing-double'
+  | 'epp-hearing-single'
+  | 'epp-gloves-cut-A'
+  | 'epp-gloves-chemical'
+  | 'epp-boots-dielectric'
+  | 'epp-boots-steel'
+  | 'epp-flame-retardant'
+  | 'epp-arc-flash'
+  | 'epp-hi-vis'
+  | 'epp-fall-arrest';
+
+/**
+ * PR F8-6b (Ola 4) — 3 EPP compliance/stockout signals emitted by
+ * `src/server/routes/eppFlow.ts`.
+ */
+export type EppComplianceZkNodeType =
+  | 'epp-exposure-pairing'
+  | 'epp-fit-test'
+  | 'epp-stockout-warning';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -279,6 +310,8 @@ export type RiskNodeType =
   | SafetyPostZkNodeType
   | EquipmentAssetZkNodeType
   | EquipmentPreUseZkNodeType
+  | EppCatalogItemZkNodeType
+  | EppComplianceZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

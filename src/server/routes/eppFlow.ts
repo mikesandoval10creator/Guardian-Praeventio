@@ -45,8 +45,14 @@ import {
 import {
   makeServerCreateNodeOnce,
   makeServerWriteNodes,
+  serverWriteNodes,
 } from '../services/serverZkNodeWriter.js';
+import { createEdge } from '../../services/zettelkasten/edges.js';
 import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import type {
+  EppCatalogItemZkNodeType,
+  RiskNodePayload,
+} from '../../services/zettelkasten/types.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import {
@@ -56,6 +62,217 @@ import {
   type PurchaseOrderDraft,
 } from '../../services/financialAnalytics/purchaseOrderSuggester.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+
+/**
+ * PR F8-6b (Ola 4) — 16 canonical typed EPP catalog IDs emitted best-effort
+ * during `POST /:projectId/epp-flow/inspection`.
+ */
+export const EPP_CATALOG_ZK_TYPES: readonly EppCatalogItemZkNodeType[] = [
+  'epp-helmet',
+  'epp-harness',
+  'epp-respirator-half',
+  'epp-respirator-full',
+  'epp-respirator-papr',
+  'epp-eye-protection',
+  'epp-hearing-double',
+  'epp-hearing-single',
+  'epp-gloves-cut-A',
+  'epp-gloves-chemical',
+  'epp-boots-dielectric',
+  'epp-boots-steel',
+  'epp-flame-retardant',
+  'epp-arc-flash',
+  'epp-hi-vis',
+  'epp-fall-arrest',
+];
+
+const EPP_CATALOG_ZK_TYPE_SET: ReadonlySet<string> = new Set(EPP_CATALOG_ZK_TYPES);
+
+const EPP_CATALOG_BY_LOWER: ReadonlyMap<string, EppCatalogItemZkNodeType> = new Map(
+  EPP_CATALOG_ZK_TYPES.map((id) => [id.toLowerCase(), id]),
+);
+
+const RESPIRATOR_ZK_TYPES: ReadonlySet<EppCatalogItemZkNodeType> = new Set([
+  'epp-respirator-half',
+  'epp-respirator-full',
+  'epp-respirator-papr',
+]);
+
+const EPP_KIND_ALIASES: Readonly<Record<string, EppCatalogItemZkNodeType>> = {
+  casco: 'epp-helmet',
+  helmet: 'epp-helmet',
+  arnes: 'epp-harness',
+  'arnés': 'epp-harness',
+  harness: 'epp-harness',
+  linea_vida: 'epp-fall-arrest',
+  fall_arrest: 'epp-fall-arrest',
+  detencion_caidas: 'epp-fall-arrest',
+  respirador_media_cara: 'epp-respirator-half',
+  respirador: 'epp-respirator-half',
+  respirator: 'epp-respirator-half',
+  mascarilla: 'epp-respirator-half',
+  respirador_cara_completa: 'epp-respirator-full',
+  full_face: 'epp-respirator-full',
+  papr: 'epp-respirator-papr',
+  respirador_papr: 'epp-respirator-papr',
+  lentes: 'epp-eye-protection',
+  goggles: 'epp-eye-protection',
+  antiparras: 'epp-eye-protection',
+  eye_protection: 'epp-eye-protection',
+  protector_ocular: 'epp-eye-protection',
+  protector_auditivo_doble: 'epp-hearing-double',
+  hearing_double: 'epp-hearing-double',
+  protector_auditivo: 'epp-hearing-single',
+  tapones: 'epp-hearing-single',
+  orejeras: 'epp-hearing-single',
+  hearing: 'epp-hearing-single',
+  guante_anticorte: 'epp-gloves-cut-A',
+  guantes_anticorte: 'epp-gloves-cut-A',
+  guante: 'epp-gloves-cut-A',
+  guantes: 'epp-gloves-cut-A',
+  gloves: 'epp-gloves-cut-A',
+  guante_quimico: 'epp-gloves-chemical',
+  guantes_quimicos: 'epp-gloves-chemical',
+  gloves_chemical: 'epp-gloves-chemical',
+  botas_dielectricas: 'epp-boots-dielectric',
+  calzado_dielectrico: 'epp-boots-dielectric',
+  boots_dielectric: 'epp-boots-dielectric',
+  botas: 'epp-boots-steel',
+  calzado: 'epp-boots-steel',
+  zapatos_seguridad: 'epp-boots-steel',
+  boots: 'epp-boots-steel',
+  ignifugo: 'epp-flame-retardant',
+  flame_retardant: 'epp-flame-retardant',
+  vestuario_fr: 'epp-flame-retardant',
+  arco_electrico: 'epp-arc-flash',
+  arc_flash: 'epp-arc-flash',
+  alta_visibilidad: 'epp-hi-vis',
+  chaleco: 'epp-hi-vis',
+  hi_vis: 'epp-hi-vis',
+};
+
+/**
+ * Pure deterministic mapping from an EPP `kind` string to a canonical
+ * `EPP_CATALOG_ZK_TYPES` ID (preserving exact case such as `epp-gloves-cut-A`).
+ */
+export function classifyEppCatalogZkType(rawKind: string): EppCatalogItemZkNodeType | null {
+  const trimmed = rawKind.trim();
+  if (!trimmed) return null;
+  const exact = EPP_CATALOG_BY_LOWER.get(trimmed.toLowerCase());
+  if (exact) return exact;
+  const aliasKey = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
+  return Object.hasOwn(EPP_KIND_ALIASES, aliasKey) ? EPP_KIND_ALIASES[aliasKey] : null;
+}
+
+/**
+ * Pure builder for typed EPP catalog + compliance/stockout ZK nodes.
+ * Zero PII: never copies `workerUid` or `reportedByUid`.
+ */
+export function buildTypedEppCatalogZkPayloads(input: {
+  inspectionId: string;
+  siteId?: string;
+  items: ReadonlyArray<{ itemId: string; kind: string; status: string; failureReason?: string }>;
+  inventoryByKind: Readonly<Record<string, { currentStock: number; reorderThreshold: number }>>;
+  hasSuggestedOrder: boolean;
+}): RiskNodePayload[] {
+  const connections = [input.inspectionId, ...(input.siteId ? [input.siteId] : [])];
+  const byType = new Map<EppCatalogItemZkNodeType, { count: number; failedCount: number }>();
+  const failedByRawKind = new Map<string, number>();
+
+  for (const item of input.items) {
+    const failed = item.status === 'failed';
+    if (failed) {
+      failedByRawKind.set(item.kind, (failedByRawKind.get(item.kind) ?? 0) + 1);
+    }
+    const zkType = classifyEppCatalogZkType(item.kind);
+    if (!zkType) continue;
+    const prev = byType.get(zkType) ?? { count: 0, failedCount: 0 };
+    byType.set(zkType, {
+      count: prev.count + 1,
+      failedCount: prev.failedCount + (failed ? 1 : 0),
+    });
+  }
+
+  const payloads: RiskNodePayload[] = [];
+  let hasRespirator = false;
+
+  for (const [zkType, stats] of byType.entries()) {
+    if (RESPIRATOR_ZK_TYPES.has(zkType)) hasRespirator = true;
+    payloads.push({
+      title: `EPP inspeccionado: ${zkType}`,
+      description: `Inspección ${input.inspectionId} — ${stats.count} unidad(es) ${zkType} (${stats.failedCount} con falla).`,
+      type: zkType,
+      severity: stats.failedCount > 0 ? 'high' : 'low',
+      metadata: {
+        inspectionId: input.inspectionId,
+        siteId: input.siteId ?? null,
+        itemCount: stats.count,
+        failedCount: stats.failedCount,
+      },
+      connections,
+      references: ['DS-594'],
+    });
+  }
+
+  if (byType.size > 0) {
+    payloads.push({
+      title: `Pareo EPP-exposición (${input.inspectionId})`,
+      description: `Verificación de pareo para ${byType.size} tipo(s) de EPP en inspección ${input.inspectionId}.`,
+      type: 'epp-exposure-pairing',
+      severity: 'info',
+      metadata: {
+        inspectionId: input.inspectionId,
+        typedKindCount: byType.size,
+      },
+      connections,
+      references: ['DS-594'],
+    });
+  }
+
+  if (hasRespirator) {
+    payloads.push({
+      title: `Fit-test requerido/revisado (${input.inspectionId})`,
+      description: `Control de ajuste respiratorio asociado a inspección ${input.inspectionId}.`,
+      type: 'epp-fit-test',
+      severity: 'low',
+      metadata: {
+        inspectionId: input.inspectionId,
+      },
+      connections,
+      references: ['NIOSH-42-CFR-84'],
+    });
+  }
+
+  const stockoutKinds: string[] = [];
+  for (const [rawKind, failedCount] of failedByRawKind.entries()) {
+    const inv = input.inventoryByKind[rawKind];
+    if (!inv) continue;
+    const projected = Math.max(0, inv.currentStock - failedCount);
+    if (projected <= inv.reorderThreshold) {
+      stockoutKinds.push(rawKind);
+    }
+  }
+
+  if (input.hasSuggestedOrder || stockoutKinds.length > 0) {
+    payloads.push({
+      title: `Alerta de stock EPP (${input.inspectionId})`,
+      description: stockoutKinds.length > 0
+        ? `Riesgo de quiebre de stock proyectado para: ${stockoutKinds.join(', ')}.`
+        : `Orden de compra sugerida tras inspección ${input.inspectionId}.`,
+      type: 'epp-stockout-warning',
+      severity: 'high',
+      metadata: {
+        inspectionId: input.inspectionId,
+        hasSuggestedOrder: input.hasSuggestedOrder,
+        stockoutKindCount: stockoutKinds.length,
+      },
+      connections,
+      references: ['internal'],
+    });
+  }
+
+  return payloads;
+}
 
 
 const router = Router();
@@ -644,6 +861,45 @@ router.post(
       }
 
       await auditServerEvent(req, 'eppFlow.inspection', 'eppFlow', { projectId, inspectionId: body.inspection.inspectionId }, { projectId });
+      // PR F8-6b (Ola 4) — best-effort typed EPP catalog + pairing/fit-test/stockout
+      // nodes and `inspects` edges (zero PII: never leaks workerUid/reportedByUid).
+      try {
+        const typedPayloads = buildTypedEppCatalogZkPayloads({
+          inspectionId: body.inspection.inspectionId,
+          siteId: body.inspection.siteId,
+          items: body.inspection.items,
+          inventoryByKind: body.inventoryByKind,
+          hasSuggestedOrder: Boolean(result.suggestedOrder),
+        });
+        if (typedPayloads.length > 0) {
+          const written = await serverWriteNodes(
+            typedPayloads,
+            { projectId },
+            { createdBy: callerUid, createdByEmail: req.user?.email ?? null },
+          );
+          const inspectionNodeId = result.nodeIds[0] ?? body.inspection.inspectionId;
+          const edgeStore = buildEdgeStore(getFirestore());
+          for (let i = 0; i < typedPayloads.length; i += 1) {
+            const payload = typedPayloads[i];
+            const nodeId = written.ids?.[i];
+            if (!payload || !nodeId || !EPP_CATALOG_ZK_TYPE_SET.has(payload.type)) continue;
+            await createEdge(edgeStore, {
+              fromNodeId: inspectionNodeId,
+              toNodeId: nodeId,
+              type: 'inspects',
+              tenantId,
+              projectId,
+              createdBy: callerUid,
+            });
+          }
+        }
+      } catch (zkErr) {
+        logger.warn?.('eppFlow.inspection.typed_zk_emit_failed', {
+          projectId,
+          inspectionId: body.inspection.inspectionId,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
+      }
       return res.json({
         ok: result.ok,
         nodeCount: result.nodes.length,

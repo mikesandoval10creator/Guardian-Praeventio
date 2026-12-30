@@ -820,4 +820,48 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
     expect(preUse.type).toBe('Inspección');
     expect(preUse.graphLayer).toBe('event');
   });
+
+  it('F8-6b: all 16 typed EPP items and 3 compliance/stockout signals map explicitly with graphLayer=event', () => {
+    const expected: Record<string, string> = {
+      'epp-helmet': 'EPP',
+      'epp-harness': 'EPP',
+      'epp-respirator-half': 'EPP',
+      'epp-respirator-full': 'EPP',
+      'epp-respirator-papr': 'EPP',
+      'epp-eye-protection': 'EPP',
+      'epp-hearing-double': 'EPP',
+      'epp-hearing-single': 'EPP',
+      'epp-gloves-cut-A': 'EPP',
+      'epp-gloves-chemical': 'EPP',
+      'epp-boots-dielectric': 'EPP',
+      'epp-boots-steel': 'EPP',
+      'epp-flame-retardant': 'EPP',
+      'epp-arc-flash': 'EPP',
+      'epp-hi-vis': 'EPP',
+      'epp-fall-arrest': 'EPP',
+      'epp-exposure-pairing': 'Control',
+      'epp-fit-test': 'Inspección',
+      'epp-stockout-warning': 'Hallazgo',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'low',
+          metadata: {},
+          connections: [],
+          references: ['DS-594'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+  });
 });
