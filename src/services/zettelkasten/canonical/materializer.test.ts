@@ -742,4 +742,82 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(canonical.graphLayer, id).toBe('event');
     }
   });
+
+  it('F8-6a: all 46 asset-* (structural), 2 beacon-ble-* (event), and check-list-pre-uso (event) map explicitly', () => {
+    const assetIds = [
+      'asset-grua-torre', 'asset-grua-movil', 'asset-grua-pluma', 'asset-grua-puente',
+      'asset-andamio-tubular', 'asset-andamio-colgante', 'asset-andamio-multidireccional',
+      'asset-plataforma-elevadora', 'asset-tijera', 'asset-brazo-articulado',
+      'asset-hidrante', 'asset-bie', 'asset-rociador', 'asset-extintor',
+      'asset-tanque-hazmat', 'asset-tanque-combustible', 'asset-tanque-glp',
+      'asset-cilindro-gas', 'asset-bombona-soldadura',
+      'asset-tuberia-proceso', 'asset-tuberia-incendio', 'asset-ducto-ventilacion',
+      'asset-bomba-centrifuga', 'asset-compresor-aire', 'asset-generador',
+      'asset-tablero-electrico-bt', 'asset-tablero-electrico-mt', 'asset-tablero-electrico-at',
+      'asset-transformador', 'asset-ups', 'asset-banco-baterias',
+      'asset-camion-tolva', 'asset-camion-cisterna', 'asset-camion-pluma',
+      'asset-cargador-frontal', 'asset-bulldozer', 'asset-excavadora',
+      'asset-perforadora', 'asset-jumbo', 'asset-lhd',
+      'asset-soldadora-arc', 'asset-soldadora-mig', 'asset-soldadora-tig',
+      'asset-radial', 'asset-taladro-percutor', 'asset-sierra-circular',
+    ];
+    for (const id of assetIds) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe('Activo');
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'low',
+          metadata: {},
+          connections: [],
+          references: ['NCh-432'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe('Activo');
+      expect(canonical.graphLayer, id).toBe('structural');
+    }
+
+    for (const id of ['beacon-ble-mandown', 'beacon-ble-geofence'] as const) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id,
+          severity: 'low',
+          metadata: {},
+          connections: [],
+          references: ['internal'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe('Activo');
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+
+    expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, 'check-list-pre-uso')).toBe(true);
+    const preUse = materializeNode({
+      zkNodeId: 'zk-preuse',
+      payload: {
+        title: 'Pre-uso',
+        description: 'Checklist pre-uso',
+        type: 'check-list-pre-uso',
+        severity: 'low',
+        metadata: {},
+        connections: [],
+        references: ['NCh-432'],
+      },
+      projectId: 'p1',
+      now: NOW,
+    });
+    expect(preUse.type).toBe('Inspección');
+    expect(preUse.graphLayer).toBe('event');
+  });
 });

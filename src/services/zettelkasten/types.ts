@@ -206,6 +206,66 @@ export type PredictiveAlertZkNodeType =
  */
 export type SafetyPostZkNodeType = 'comunicado-cphs';
 
+/**
+ * PR F8-6a (Ola 4) — 46 `asset-*` + 2 `beacon-ble-*` canonical IDs from
+ * `ASSETS_FAENA_NODES` emitted by `src/server/routes/equipmentQr.ts`.
+ */
+export type EquipmentAssetZkNodeType =
+  | 'asset-grua-torre'
+  | 'asset-grua-movil'
+  | 'asset-grua-pluma'
+  | 'asset-grua-puente'
+  | 'asset-andamio-tubular'
+  | 'asset-andamio-colgante'
+  | 'asset-andamio-multidireccional'
+  | 'asset-plataforma-elevadora'
+  | 'asset-tijera'
+  | 'asset-brazo-articulado'
+  | 'asset-hidrante'
+  | 'asset-bie'
+  | 'asset-rociador'
+  | 'asset-extintor'
+  | 'asset-tanque-hazmat'
+  | 'asset-tanque-combustible'
+  | 'asset-tanque-glp'
+  | 'asset-cilindro-gas'
+  | 'asset-bombona-soldadura'
+  | 'asset-tuberia-proceso'
+  | 'asset-tuberia-incendio'
+  | 'asset-ducto-ventilacion'
+  | 'asset-bomba-centrifuga'
+  | 'asset-compresor-aire'
+  | 'asset-generador'
+  | 'asset-tablero-electrico-bt'
+  | 'asset-tablero-electrico-mt'
+  | 'asset-tablero-electrico-at'
+  | 'asset-transformador'
+  | 'asset-ups'
+  | 'asset-banco-baterias'
+  | 'asset-camion-tolva'
+  | 'asset-camion-cisterna'
+  | 'asset-camion-pluma'
+  | 'asset-cargador-frontal'
+  | 'asset-bulldozer'
+  | 'asset-excavadora'
+  | 'asset-perforadora'
+  | 'asset-jumbo'
+  | 'asset-lhd'
+  | 'asset-soldadora-arc'
+  | 'asset-soldadora-mig'
+  | 'asset-soldadora-tig'
+  | 'asset-radial'
+  | 'asset-taladro-percutor'
+  | 'asset-sierra-circular'
+  | 'beacon-ble-mandown'
+  | 'beacon-ble-geofence';
+
+/**
+ * PR F8-6a (Ola 4) — equipment pre-use checklist ID emitted by
+ * `src/server/routes/equipmentQr.ts`.
+ */
+export type EquipmentPreUseZkNodeType = 'check-list-pre-uso';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -217,6 +277,8 @@ export type RiskNodeType =
   | SusesoZkNodeType
   | PredictiveAlertZkNodeType
   | SafetyPostZkNodeType
+  | EquipmentAssetZkNodeType
+  | EquipmentPreUseZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

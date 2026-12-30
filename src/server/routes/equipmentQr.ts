@@ -55,6 +55,132 @@ import {
   type PreUseResponse,
 } from '../../services/equipment/equipmentQrService.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import { createEdge } from '../../services/zettelkasten/edges.js';
+import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
+import type {
+  EquipmentAssetZkNodeType,
+  RiskNodePayload,
+} from '../../services/zettelkasten/types.js';
+
+/**
+ * PR F8-6a (Ola 4) — 46 canonical `asset-*` + 2 `beacon-ble-*` catalog IDs
+ * emitted best-effort on equipment registration.
+ */
+export const EQUIPMENT_ZK_ASSET_TYPES: readonly EquipmentAssetZkNodeType[] = [
+  'asset-grua-torre',
+  'asset-grua-movil',
+  'asset-grua-pluma',
+  'asset-grua-puente',
+  'asset-andamio-tubular',
+  'asset-andamio-colgante',
+  'asset-andamio-multidireccional',
+  'asset-plataforma-elevadora',
+  'asset-tijera',
+  'asset-brazo-articulado',
+  'asset-hidrante',
+  'asset-bie',
+  'asset-rociador',
+  'asset-extintor',
+  'asset-tanque-hazmat',
+  'asset-tanque-combustible',
+  'asset-tanque-glp',
+  'asset-cilindro-gas',
+  'asset-bombona-soldadura',
+  'asset-tuberia-proceso',
+  'asset-tuberia-incendio',
+  'asset-ducto-ventilacion',
+  'asset-bomba-centrifuga',
+  'asset-compresor-aire',
+  'asset-generador',
+  'asset-tablero-electrico-bt',
+  'asset-tablero-electrico-mt',
+  'asset-tablero-electrico-at',
+  'asset-transformador',
+  'asset-ups',
+  'asset-banco-baterias',
+  'asset-camion-tolva',
+  'asset-camion-cisterna',
+  'asset-camion-pluma',
+  'asset-cargador-frontal',
+  'asset-bulldozer',
+  'asset-excavadora',
+  'asset-perforadora',
+  'asset-jumbo',
+  'asset-lhd',
+  'asset-soldadora-arc',
+  'asset-soldadora-mig',
+  'asset-soldadora-tig',
+  'asset-radial',
+  'asset-taladro-percutor',
+  'asset-sierra-circular',
+  'beacon-ble-mandown',
+  'beacon-ble-geofence',
+];
+
+const EQUIPMENT_ZK_ASSET_TYPE_SET: ReadonlySet<string> = new Set(EQUIPMENT_ZK_ASSET_TYPES);
+
+const EQUIPMENT_TYPE_ALIASES: Readonly<Record<string, EquipmentAssetZkNodeType>> = {
+  compresor: 'asset-compresor-aire',
+  maquina_soldar: 'asset-soldadora-arc',
+  soldadora: 'asset-soldadora-arc',
+  soldadora_arc: 'asset-soldadora-arc',
+  soldadora_mig: 'asset-soldadora-mig',
+  soldadora_tig: 'asset-soldadora-tig',
+  andamio: 'asset-andamio-tubular',
+  andamio_tubular: 'asset-andamio-tubular',
+  andamio_colgante: 'asset-andamio-colgante',
+  andamio_multidireccional: 'asset-andamio-multidireccional',
+  gruahorquilla: 'asset-grua-movil',
+  grua_movil: 'asset-grua-movil',
+  grua: 'asset-grua-movil',
+  grua_torre: 'asset-grua-torre',
+  grua_pluma: 'asset-grua-pluma',
+  grua_puente: 'asset-grua-puente',
+  extintor: 'asset-extintor',
+  hidrante: 'asset-hidrante',
+  generador: 'asset-generador',
+  excavadora: 'asset-excavadora',
+  cargador: 'asset-cargador-frontal',
+  cargador_frontal: 'asset-cargador-frontal',
+  bulldozer: 'asset-bulldozer',
+  camion_tolva: 'asset-camion-tolva',
+  camion_cisterna: 'asset-camion-cisterna',
+  camion_pluma: 'asset-camion-pluma',
+  tablero: 'asset-tablero-electrico-bt',
+  transformador: 'asset-transformador',
+  ups: 'asset-ups',
+  plataforma: 'asset-plataforma-elevadora',
+  tijera: 'asset-tijera',
+  bomba: 'asset-bomba-centrifuga',
+  perforadora: 'asset-perforadora',
+  jumbo: 'asset-jumbo',
+  lhd: 'asset-lhd',
+  radial: 'asset-radial',
+  esmeril: 'asset-radial',
+  taladro: 'asset-taladro-percutor',
+  sierra: 'asset-sierra-circular',
+  beacon_mandown: 'beacon-ble-mandown',
+  beacon_geofence: 'beacon-ble-geofence',
+};
+
+/**
+ * Pure deterministic mapping from an equipment `type` string to a canonical
+ * `EQUIPMENT_ZK_ASSET_TYPES` ID. Returns `null` for unknown types instead of
+ * silently misclassifying.
+ */
+export function classifyEquipmentZkAssetType(rawType: string): EquipmentAssetZkNodeType | null {
+  const norm = rawType.trim().toLowerCase();
+  if (!norm) return null;
+  if (EQUIPMENT_ZK_ASSET_TYPE_SET.has(norm)) {
+    return norm as EquipmentAssetZkNodeType;
+  }
+  const normalizedAlias = norm.replace(/[\s-]+/g, '_');
+  if (Object.hasOwn(EQUIPMENT_TYPE_ALIASES, normalizedAlias)) {
+    return EQUIPMENT_TYPE_ALIASES[normalizedAlias];
+  }
+  return null;
+}
 
 
 const router = Router();
@@ -217,6 +343,43 @@ router.post(
         code: body.code,
         type: body.type,
       }, { projectId });
+      // PR F8-6a (Ola 4) — best-effort ZK node emission for typed assets (zero PII).
+      const assetZkType = classifyEquipmentZkAssetType(body.type);
+      if (assetZkType !== null) {
+        try {
+          const zkPayload: RiskNodePayload = {
+            title: `Equipo registrado: ${body.code} (${body.type})`,
+            description: `Activo ${body.code} clasificado como ${assetZkType} con criticidad ${body.criticality}.`,
+            type: assetZkType,
+            severity:
+              body.criticality === 'critical'
+                ? 'high'
+                : body.criticality === 'high'
+                  ? 'medium'
+                  : 'low',
+            metadata: {
+              equipmentId: qrId,
+              code: body.code,
+              equipmentType: body.type,
+              criticality: body.criticality,
+              status: 'operativo',
+            },
+            connections: [qrId, projectId],
+            references: ['NCh-432'],
+          };
+          await serverWriteNodes(
+            [zkPayload],
+            { projectId },
+            { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+          );
+        } catch (zkErr) {
+          logger.warn?.('equipmentQr.register.zk_emit_failed', {
+            projectId,
+            equipmentId: qrId,
+            err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+          });
+        }
+      }
       // QR payload is `equipment:{id}` — small, stable, and parseable by
       // the scanner. The PNG render is done client-side via qrcode.react.
       const qrPayload = `equipment:${qrId}`;
@@ -404,6 +567,47 @@ router.post(
         passed: validation.passed,
         appliedStatus,
       }, { projectId });
+      // PR F8-6a (Ola 4) — best-effort check-list-pre-uso node + `inspects` edge (zero PII).
+      try {
+        const preUsePayload: RiskNodePayload = {
+          title: `Check list pre-uso: ${equipment.code}`,
+          description: validation.passed
+            ? `Inspección pre-uso aprobada para equipo ${equipment.code} (${equipment.type}).`
+            : `Inspección pre-uso con ${validation.failedItems.length} ítem(s) fallido(s) en equipo ${equipment.code} (${equipment.type}).`,
+          type: 'check-list-pre-uso',
+          severity: validation.passed ? 'low' : 'high',
+          metadata: {
+            equipmentId: equipment.id,
+            validationId: validation.id,
+            passed: validation.passed,
+            appliedStatus,
+            failedCount: validation.failedItems.length,
+          },
+          connections: [validation.id, equipment.id],
+          references: ['NCh-432'],
+        };
+        const writeRes = await serverWriteNodes(
+          [preUsePayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+        const fromNodeId = writeRes.ids?.[0] ?? validation.id;
+        await createEdge(buildEdgeStore(getFirestore()), {
+          fromNodeId,
+          toNodeId: equipment.id,
+          type: 'inspects',
+          tenantId: g.tenantId,
+          projectId,
+          createdBy: callerUid,
+        });
+      } catch (zkErr) {
+        logger.warn?.('equipmentQr.preuse.zk_emit_failed', {
+          projectId,
+          equipmentId: equipment.id,
+          validationId: validation.id,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
+      }
       // Recommendation copy — the UI uses this verbatim. Note the
       // language: "RECOMENDAMOS" not "BLOQUEAMOS".
       let recommendation: PreUseRecommendation;
