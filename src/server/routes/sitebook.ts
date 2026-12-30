@@ -20,9 +20,13 @@ import {
 } from '../../services/auth/projectMembership.js';
 import {
   SiteBookValidationError,
+  buildSiteBookZkNodes,
   type SiteBookEntryKind,
 } from '../../services/siteBook/siteBookService.js';
 import { SiteBookAdapter } from '../../services/siteBook/siteBookFirestoreAdapter.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import { createEdge } from '../../services/zettelkasten/edges.js';
+import { buildEdgeStore } from '../../services/zettelkasten/edgeStoreFirestore.js';
 import { logger } from '../../utils/logger.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
 
@@ -190,6 +194,32 @@ router.post(
         { projectId, folio: entry.folio, entryId: entry.id, correctsEntryFolio: entry.correctsEntryFolio },
         { projectId },
       );
+      try {
+        const [sitePayload, entryPayload] = buildSiteBookZkNodes(entry);
+        const writeRes = await serverWriteNodes(
+          [sitePayload, entryPayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+        const siteNodeId = writeRes.ids?.[0];
+        const entryNodeId = writeRes.ids?.[1];
+        if (siteNodeId && entryNodeId) {
+          await createEdge(buildEdgeStore(getFirestore()), {
+            fromNodeId: entryNodeId,
+            toNodeId: siteNodeId,
+            type: 'located_in',
+            tenantId,
+            projectId,
+            createdBy: callerUid,
+          });
+        }
+      } catch (zkErr) {
+        logger.warn?.('sitebook.create.zk_emit_failed', {
+          projectId,
+          folio: entry.folio,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
+      }
       return res.status(201).json(entry);
     } catch (err) {
       if (err instanceof SiteBookValidationError) {

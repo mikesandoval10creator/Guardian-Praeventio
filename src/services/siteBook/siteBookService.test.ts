@@ -215,10 +215,65 @@ describe('summarizeSiteBook', () => {
 // WebAuthn sign routes read projects/{pid}/site_book_entries: signing could
 // NEVER find the entry the user just created. Both sides now import this
 // constant so the coupling is by code, not convention.
-import { SITE_BOOK_COLLECTION } from './siteBookService.js';
+import {
+  SITE_BOOK_COLLECTION,
+  classifySiteLocationZkType,
+  buildSiteBookZkNodes,
+} from './siteBookService.js';
 
 describe('SITE_BOOK_COLLECTION', () => {
   it('is the canonical signing subcollection', () => {
     expect(SITE_BOOK_COLLECTION).toBe('site_book_entries');
+  });
+});
+
+describe('classifySiteLocationZkType & buildSiteBookZkNodes (PR F9-1)', () => {
+  it('classifies all 16 canonical site-* topology types deterministically', () => {
+    expect(classifySiteLocationZkType('Zona ATEX planta')).toBe('site-zona-explosion-atex');
+    expect(classifySiteLocationZkType('Espacio confinado estanque 2')).toBe('site-zona-confinada-declarada');
+    expect(classifySiteLocationZkType('Zona restringida voladura')).toBe('site-zona-restringida');
+    expect(classifySiteLocationZkType('Helipuerto norte')).toBe('site-helipuerto');
+    expect(classifySiteLocationZkType('Punto de encuentro PEE-1')).toBe('site-punto-encuentro');
+    expect(classifySiteLocationZkType('Vía de evacuación sur')).toBe('site-via-evacuacion');
+    expect(classifySiteLocationZkType('Zona segura campamento')).toBe('site-zona-segura');
+    expect(classifySiteLocationZkType('Enfermería faena')).toBe('site-enfermeria');
+    expect(classifySiteLocationZkType('Sala de mando central')).toBe('site-sala-mando');
+    expect(classifySiteLocationZkType('Bodega de materiales')).toBe('site-bodega');
+    expect(classifySiteLocationZkType('Comedor principal')).toBe('site-comedor');
+    expect(classifySiteLocationZkType('Baños químicos sector A')).toBe('site-banos');
+    expect(classifySiteLocationZkType('Acceso portal norte')).toBe('site-acceso');
+    expect(classifySiteLocationZkType('Frente de trabajo 4')).toBe('site-frente-trabajo');
+    expect(classifySiteLocationZkType('Sector nivel 3')).toBe('site-zona');
+    expect(classifySiteLocationZkType(undefined)).toBe('site-faena');
+  });
+
+  it('builds [site-*, libro-obras-entry] without leaking any user UID / PII', () => {
+    const entry = signEntry(
+      createEntry(
+        input({
+          kind: 'stoppage',
+          location: 'Zona ATEX Estanque Norte',
+          recordedByUid: 'uid-recorder-secret',
+          involvedWorkerUids: ['uid-worker-secret-1', 'uid-worker-secret-2'],
+        }),
+      ),
+      {
+        signerUid: 'uid-signer-secret',
+        signedAt: NOW.toISOString(),
+        algorithm: 'webauthn-ecdsa-p256',
+        payloadHashHex: 'deadbeef',
+      },
+    );
+    const [sitePayload, entryPayload] = buildSiteBookZkNodes(entry);
+    expect(sitePayload.type).toBe('site-zona-explosion-atex');
+    expect(entryPayload.type).toBe('libro-obras-entry');
+    expect(entryPayload.severity).toBe('high');
+    expect(entryPayload.metadata.hasSignature).toBe(true);
+
+    const serialized = JSON.stringify([sitePayload, entryPayload]);
+    expect(serialized).not.toContain('uid-recorder-secret');
+    expect(serialized).not.toContain('uid-worker-secret-1');
+    expect(serialized).not.toContain('uid-worker-secret-2');
+    expect(serialized).not.toContain('uid-signer-secret');
   });
 });

@@ -297,6 +297,34 @@ export type EppComplianceZkNodeType =
   | 'epp-fit-test'
   | 'epp-stockout-warning';
 
+/**
+ * PR F9-1 (Ola 5) — 16 structural site topology anchors emitted by
+ * `src/services/siteBook/siteBookService.ts` via `src/server/routes/sitebook.ts`.
+ */
+export type SiteTopologyZkNodeType =
+  | 'site-faena'
+  | 'site-zona'
+  | 'site-frente-trabajo'
+  | 'site-acceso'
+  | 'site-bodega'
+  | 'site-comedor'
+  | 'site-banos'
+  | 'site-enfermeria'
+  | 'site-sala-mando'
+  | 'site-helipuerto'
+  | 'site-punto-encuentro'
+  | 'site-via-evacuacion'
+  | 'site-zona-segura'
+  | 'site-zona-restringida'
+  | 'site-zona-explosion-atex'
+  | 'site-zona-confinada-declarada';
+
+/**
+ * PR F9-1 (Ola 5) — legal site-book entry ID emitted by
+ * `src/services/siteBook/siteBookService.ts` via `src/server/routes/sitebook.ts`.
+ */
+export type SiteBookEntryZkNodeType = 'libro-obras-entry';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -312,6 +340,8 @@ export type RiskNodeType =
   | EquipmentPreUseZkNodeType
   | EppCatalogItemZkNodeType
   | EppComplianceZkNodeType
+  | SiteTopologyZkNodeType
+  | SiteBookEntryZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
