@@ -27,8 +27,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { MatrizIper } from './MatrizIper';
+import { MatrizIper, summarizeMatrizIperZkNodes } from './MatrizIper';
 import type { RiskMatrixNode } from '../components/riskMatrix/RiskMatrix5x5';
+import { NodeType, type RiskNode } from '../types';
 import { calculateIper, type IperInput, type IperResult } from '../services/protocols/iper';
 
 vi.mock('react-i18next', () => ({
@@ -86,10 +87,36 @@ vi.mock('../hooks/useSafetyMetrics', () => ({
   useIperMatrix: () => mockHook,
 }));
 
+let mockZkNodes: RiskNode[] = [];
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
+}));
+
+function makeIperZkNode(
+  id: string,
+  projectId: string,
+  canonicalKind: string,
+  useSourceType = false,
+): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.RISK,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
+
 beforeEach(() => {
   mockSelectedProject = null;
   mockUser = { uid: 'u1', email: 'u1@test.com' };
   mockHook = { nodes: [], loading: false, error: null, refetch: vi.fn() };
+  mockZkNodes = [];
   mockMatrixSpy.mockClear();
   cardPropsSpy.mockClear();
   recordMock.mockReset();
@@ -224,5 +251,50 @@ describe('<MatrizIper /> guardar evaluación (B.4)', () => {
     expect(screen.queryByTestId('iper-save-success')).not.toBeInTheDocument();
     expect(mockHook.refetch).not.toHaveBeenCalled();
     expect(screen.getByTestId('matriz-iper-page')).toBeInTheDocument();
+  });
+});
+
+describe('<MatrizIper /> ZK summary receiver', () => {
+  it('hides matriz-iper-zk-summary when there are no matching ZK nodes', () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockZkNodes = [makeIperZkNode('n-other', 'p1', 'permit-issued')];
+    render(<MatrizIper />);
+    expect(screen.queryByTestId('matriz-iper-zk-summary')).toBeNull();
+  });
+
+  it('renders matriz-iper-zk-summary isolated to the selected project', () => {
+    mockSelectedProject = { id: 'p1', name: 'Faena Norte' };
+    mockZkNodes = [
+      makeIperZkNode('i1', 'p1', 'matriz-iper'),
+      makeIperZkNode('i2', 'p1', 'iper-finding', true),
+      makeIperZkNode('c1', 'p1', 'engineering-control'),
+      makeIperZkNode('n1', 'p1', 'norma-ISO-45001'),
+      makeIperZkNode('x1', 'p2', 'bowtie-analysis'),
+    ];
+    render(<MatrizIper />);
+    const strip = screen.getByTestId('matriz-iper-zk-summary');
+    expect(strip.textContent).toContain('Evaluaciones/Hallazgos: 2');
+    expect(strip.textContent).toContain('Controles/Bowtie: 1');
+    expect(strip.textContent).toContain('Normativas: 1');
+  });
+
+  it('summarizeMatrizIperZkNodes returns zeros without projectId and ignores unrelated kinds', () => {
+    const nodes = [
+      makeIperZkNode('i1', 'p1', 'iper-finding-closed'),
+      makeIperZkNode('n1', 'p1', 'norma-DS-594', true),
+      makeIperZkNode('u1', 'p1', 'near-miss'),
+    ];
+    expect(summarizeMatrizIperZkNodes(nodes, null)).toEqual({
+      iperNodes: 0,
+      controls: 0,
+      normatives: 0,
+      total: 0,
+    });
+    expect(summarizeMatrizIperZkNodes(nodes, 'p1')).toEqual({
+      iperNodes: 1,
+      controls: 0,
+      normatives: 1,
+      total: 2,
+    });
   });
 });

@@ -18,18 +18,89 @@
 // DIRECTIVE: this is GUIDANCE, never an operational block — it estimates risk;
 // the supervisor/team decides.
 
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Grid3x3, Loader2, Save } from 'lucide-react';
 import { IperMatrixCard } from '../components/protocols/IperMatrixCard';
 import { RiskMatrix5x5Lazy } from '../components/riskMatrix/RiskMatrix5x5Lazy';
 import { useIperMatrix } from '../hooks/useSafetyMetrics';
+import { useRiskEngine } from '../hooks/useRiskEngine';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirebase } from '../contexts/FirebaseContext';
+import type { RiskNode } from '../types';
 import { calculateIper, type IperInput, type IperResult } from '../services/protocols/iper';
 import { recordIperAssessment } from '../services/safety/iperAssessments';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { logger } from '../utils/logger';
 import { humanErrorMessage } from '../lib/humanError';
+
+export const IPER_ZK_KINDS = new Set([
+  'matriz-iper',
+  'iper-finding',
+  'iper-finding-closed',
+  'iper-corrective-action-overdue',
+]);
+
+export const IPER_CONTROL_ZK_KINDS = new Set([
+  'engineering-control',
+  'bowtie-analysis',
+]);
+
+export const IPER_CORE_NORMATIVE_ZK_KINDS = new Set([
+  'norma-ISO-45001',
+  'norma-DS-40',
+  'norma-DS-54',
+  'norma-DS-76',
+  'norma-DS-132',
+  'norma-DS-594',
+  'norma-Ley-16744',
+]);
+
+export interface MatrizIperZkSummary {
+  iperNodes: number;
+  controls: number;
+  normatives: number;
+  total: number;
+}
+
+export function summarizeMatrizIperZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): MatrizIperZkSummary {
+  if (!projectId) {
+    return { iperNodes: 0, controls: 0, normatives: 0, total: 0 };
+  }
+  let iperNodes = 0;
+  let controls = 0;
+  let normatives = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (IPER_ZK_KINDS.has(resolved)) iperNodes += 1;
+    else if (IPER_CONTROL_ZK_KINDS.has(resolved)) controls += 1;
+    else if (IPER_CORE_NORMATIVE_ZK_KINDS.has(resolved) || resolved.startsWith('norma-')) {
+      normatives += 1;
+    }
+  }
+  return {
+    iperNodes,
+    controls,
+    normatives,
+    total: iperNodes + controls + normatives,
+  };
+}
 
 
 const INITIAL_INPUT: IperInput = { probability: 3, severity: 3 };
@@ -40,6 +111,11 @@ export function MatrizIper() {
   const { user } = useFirebase();
   const projectId = selectedProject?.id ?? null;
   const { nodes, loading, error, refetch } = useIperMatrix(projectId);
+  const { nodes: zkNodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeMatrizIperZkNodes(zkNodes, projectId),
+    [zkNodes, projectId],
+  );
 
   // B.4 — mirror of the card's live input/result (via its onChange) so
   // "Guardar evaluación" persists EXACTLY what the user is seeing. Seeded
@@ -140,6 +216,20 @@ export function MatrizIper() {
           </p>
         </div>
       </header>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="matriz-iper-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK IPER:
+          </span>
+          <span>Evaluaciones/Hallazgos: {zkSummary.iperNodes}</span>
+          <span>Controles/Bowtie: {zkSummary.controls}</span>
+          <span>Normativas: {zkSummary.normatives}</span>
+        </div>
+      )}
 
       <IperMatrixCard onChange={handleCardChange} />
 
