@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { 
   BarChart3, 
@@ -32,7 +32,11 @@ import {
   Legend
 } from 'recharts';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useProject } from '../contexts/ProjectContext';
 import { useSubscription } from '../contexts/SubscriptionContext';
 import { generateExecutiveSummary } from '../services/geminiService';
@@ -55,6 +59,102 @@ import type { MonthlyInputs } from '../services/clientReporting/monthlyClientRep
 import type { ReportTemplate, ReportData } from '../services/reportsAutomation/reportsAutomation';
 import type { ExplainedRecommendation } from '../services/explainability/recommendationExplainer';
 
+const ANALYTICS_PREDICTION_FORECAST_KINDS = new Set([
+  'ai-prediction-accident',
+  'ai-prediction-equipment-failure',
+  'ai-prediction-weather',
+  'ai-prediction-fatigue',
+  'ai-prediction-non-compliance',
+  'forecast-accident-risk-7d',
+  'forecast-fatigue-rolling-72h',
+  'forecast-weather-coupled-risk',
+  'forecast-seismic-aftershock',
+]);
+
+const ANALYTICS_RECOMMENDATION_ALERT_KINDS = new Set([
+  'ai-recommendation-epp',
+  'ai-recommendation-training',
+  'ai-recommendation-route',
+  'ai-recommendation-control',
+  'ai-alert-triggered',
+  'ai-alert-acknowledged',
+  'ai-alert-dismissed',
+  'ai-alert-escalated',
+  'ai-alert-false-positive-flag',
+]);
+
+const ANALYTICS_ANOMALY_CLUSTER_KINDS = new Set([
+  'anomaly-detection-sensor',
+  'anomaly-detection-behavior',
+  'anomaly-detection-shift',
+  'cluster-similar-incidents',
+  'cluster-similar-near-misses',
+]);
+
+const ANALYTICS_CLIMATE_GEOHAZARD_KINDS = new Set([
+  'climate-risk',
+  'seismic-aftershock-window',
+  'uv-extreme-window',
+  'flood-watch',
+  'hail-event',
+  'wind-funnel-topographic',
+  'glacier-retreat-marker',
+  'tide-extreme',
+  'dust-storm-event',
+  'sandstorm-event',
+  'ozone-depletion-local',
+]);
+
+export interface AnalyticsZkSummary {
+  total: number;
+  predictionsAndForecasts: number;
+  recommendationsAndAlerts: number;
+  anomaliesAndClusters: number;
+  climateAndGeohazards: number;
+}
+
+export function summarizeAnalyticsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): AnalyticsZkSummary {
+  let predictionsAndForecasts = 0;
+  let recommendationsAndAlerts = 0;
+  let anomaliesAndClusters = 0;
+  let climateAndGeohazards = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (ANALYTICS_PREDICTION_FORECAST_KINDS.has(kind)) {
+      predictionsAndForecasts += 1;
+    } else if (ANALYTICS_RECOMMENDATION_ALERT_KINDS.has(kind)) {
+      recommendationsAndAlerts += 1;
+    } else if (ANALYTICS_ANOMALY_CLUSTER_KINDS.has(kind)) {
+      anomaliesAndClusters += 1;
+    } else if (ANALYTICS_CLIMATE_GEOHAZARD_KINDS.has(kind)) {
+      climateAndGeohazards += 1;
+    }
+  }
+
+  return {
+    total:
+      predictionsAndForecasts +
+      recommendationsAndAlerts +
+      anomaliesAndClusters +
+      climateAndGeohazards,
+    predictionsAndForecasts,
+    recommendationsAndAlerts,
+    anomaliesAndClusters,
+    climateAndGeohazards,
+  };
+}
+
 export function Analytics() {
   const { t } = useTranslation();
   const { nodes } = useRiskEngine();
@@ -68,6 +168,10 @@ export function Analytics() {
 
   // Filter nodes by project
   const projectNodes = nodes.filter(n => !selectedProject || n.projectId === selectedProject.id);
+  const analyticsZkSummary = useMemo(
+    () => summarizeAnalyticsZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
 
   // Industry compliance score
   const { calculateComplianceScore } = useIndustryIntegration();
@@ -416,6 +520,37 @@ export function Analytics() {
 
       {/* Project Health Check */}
       <ProjectHealthCheck />
+
+      {analyticsZkSummary.total > 0 && (
+        <div
+          data-testid="analytics-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Señales predictivas y climáticas en grafo ({analyticsZkSummary.total})
+          </span>
+          {analyticsZkSummary.predictionsAndForecasts > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Predicciones/Forecasts: {analyticsZkSummary.predictionsAndForecasts}
+            </span>
+          )}
+          {analyticsZkSummary.recommendationsAndAlerts > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Alertas/Recomendaciones IA: {analyticsZkSummary.recommendationsAndAlerts}
+            </span>
+          )}
+          {analyticsZkSummary.anomaliesAndClusters > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Anomalías/Clusters: {analyticsZkSummary.anomaliesAndClusters}
+            </span>
+          )}
+          {analyticsZkSummary.climateAndGeohazards > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Clima/Geohazards: {analyticsZkSummary.climateAndGeohazards}
+            </span>
+          )}
+        </div>
+      )}
 
       {projectNodes.length === 0 ? (
         <div className="bg-white dark:bg-zinc-900/50 border border-dashed border-default-token rounded-2xl sm:rounded-3xl shadow-sm">
