@@ -9,6 +9,9 @@ import { NodeType, RiskNode } from '../../types';
 import { effectiveWeight, type EdgeType, type ZkEdge } from '../../services/zettelkasten/edges';
 import {
   extractNeighborhood,
+  extractCausalChains,
+  CAUSAL_EDGE_TYPES,
+  CAUSAL_EDGE_TYPE_SET,
   DEFAULT_NEIGHBORHOOD_MAX_DEPTH,
   DEFAULT_NEIGHBORHOOD_MAX_NODES,
 } from '../../services/zettelkasten/path';
@@ -279,6 +282,7 @@ export function KnowledgeGraph({
   const [isZenMode, setIsZenMode] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [focusDepth, setFocusDepth] = useState<1 | 2 | 3>(DEFAULT_NEIGHBORHOOD_MAX_DEPTH as 1 | 2 | 3);
+  const [causalOnly, setCausalOnly] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const [filter, setFilter] = useState<NodeType | 'all' | 'orphan'>('all');
   const [canonicalKindFilter, setCanonicalKindFilter] = useState<string>('all');
@@ -386,13 +390,36 @@ export function KnowledgeGraph({
     const links = baseGraph.links.map((l) => ({
       source: linkEndpointId(l.source as string | RFGNode),
       target: linkEndpointId(l.target as string | RFGNode),
+      type: l.type,
     }));
     return extractNeighborhood(nodeIds, links, focusCenterId, {
       maxDepth: focusDepth,
       maxNodes: DEFAULT_NEIGHBORHOOD_MAX_NODES,
       direction: 'both',
+      ...(causalOnly ? { edgeTypes: CAUSAL_EDGE_TYPES } : {}),
     });
-  }, [baseGraph, focusCenterId, focusDepth]);
+  }, [baseGraph, focusCenterId, focusDepth, causalOnly]);
+
+  const causalChains = useMemo(() => {
+    if (!neighborhoodSlice || !focusCenterId) return [];
+    const links = baseGraph.links.map((l) => ({
+      source: linkEndpointId(l.source as string | RFGNode),
+      target: linkEndpointId(l.target as string | RFGNode),
+      type: l.type,
+    }));
+    return extractCausalChains(neighborhoodSlice.nodeIds, links, focusCenterId, {
+      maxDepth: focusDepth,
+      maxNodes: DEFAULT_NEIGHBORHOOD_MAX_NODES,
+      direction: 'both',
+      edgeTypes: CAUSAL_EDGE_TYPES,
+    });
+  }, [baseGraph, focusCenterId, focusDepth, neighborhoodSlice]);
+
+  const topCausalChainTitle = useMemo(() => {
+    if (causalChains.length === 0) return undefined;
+    const titlesById = new Map(baseGraph.nodes.map((n) => [n.id, n.title || n.id]));
+    return causalChains[0].nodeIds.map((id) => titlesById.get(id) ?? id).join(' → ');
+  }, [baseGraph.nodes, causalChains]);
 
   const graphData = useMemo(() => {
     let filteredNodes = baseGraph.nodes;
@@ -430,13 +457,19 @@ export function KnowledgeGraph({
     }
     
     const nodeIds = new Set(filteredNodes.map(n => n.id));
-    const filteredLinks = baseGraph.links.filter(l =>
-      nodeIds.has(linkEndpointId(l.source as string | RFGNode)) &&
-      nodeIds.has(linkEndpointId(l.target as string | RFGNode))
-    );
+    const filteredLinks = baseGraph.links.filter(l => {
+      const inNodes =
+        nodeIds.has(linkEndpointId(l.source as string | RFGNode)) &&
+        nodeIds.has(linkEndpointId(l.target as string | RFGNode));
+      if (!inNodes) return false;
+      if (neighborhoodSlice && causalOnly) {
+        return Boolean(l.type && CAUSAL_EDGE_TYPE_SET.has(l.type));
+      }
+      return true;
+    });
 
     return { nodes: filteredNodes, links: filteredLinks };
-  }, [baseGraph, filter, canonicalKindFilter, debouncedSearchQuery, neighborhoodSlice]);
+  }, [baseGraph, filter, canonicalKindFilter, debouncedSearchQuery, neighborhoodSlice, causalOnly]);
 
   // Stop simulation after 3 seconds to save battery
   useEffect(() => {
@@ -906,6 +939,28 @@ export function KnowledgeGraph({
                   {depth === 1 ? '1 salto' : `${depth} saltos`}
                 </button>
               ))}
+              <button
+                type="button"
+                data-testid="kg-causal-only-toggle"
+                aria-pressed={causalOnly}
+                onClick={() => setCausalOnly((v) => !v)}
+                className={`px-2 py-1 rounded-lg text-[9px] sm:text-[10px] font-black uppercase tracking-wider transition-all ${
+                  causalOnly
+                    ? 'bg-rose-500 text-white'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-100 dark:hover:bg-white/5'
+                }`}
+              >
+                Cadena causal
+              </button>
+              {causalChains.length > 0 && (
+                <span
+                  data-testid="kg-causal-chain-count"
+                  title={topCausalChainTitle}
+                  className="px-1.5 py-0.5 rounded-md text-[8px] sm:text-[9px] font-black uppercase tracking-wider bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                >
+                  {causalChains.length} cadena(s) causal(es)
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => setFocusMode(false)}
