@@ -27,8 +27,9 @@
  *      tenants.
  *   4. Llama `startStdioMcpServer({ zk })`.
  *
- * Read-only por contrato — los MCP_TOOLS solo declaran getNode /
- * listNodes / expandSubgraph (sin write).
+ * Read-only por contrato — 3 tools base (`zk.getNode`, `zk.listNodes`,
+ * `zk.expandSubgraph`) más 3 opcionales (`legal.searchNormative`,
+ * `zk.listEdges`, `zk.analyzeProject`), todas sin escritura.
  *
  * Esta línea ejecutable se mantiene MUY chica para que sea
  * auditable de un vistazo. Toda la lógica vive en módulos
@@ -121,6 +122,21 @@ async function main() {
     readEdges: typedEdgesOptIn(process.env.PRAEVENTIO_MCP_TYPED_EDGES)
       ? createTypedEdgesReader({ firestore, accessibleTenants: tenants, allowedProjects: samplingProjects })
       : undefined,
+    onToolAudit: async (event) => {
+      try {
+        await firestore.collection('audit_logs').add({
+          action: 'mcp.stdio.tool_call',
+          module: 'mcp',
+          details: event,
+          userId: null,
+          userEmail: null,
+          projectId: event.projectId ?? null,
+          timestamp: event.timestamp,
+        });
+      } catch (err) {
+        console.error('mcp-server: audit_logs write failed', err);
+      }
+    },
   });
 
   // Log a stderr para no contaminar el stdio transport (stdout).
