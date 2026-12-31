@@ -23,6 +23,12 @@ import {
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { DailyTalkSuggestion } from '../components/safetyTalks/DailyTalkSuggestion';
 import {
   type ContextSignals,
@@ -44,11 +50,78 @@ const DEFAULT_SIGNALS: ContextSignals = {
   weather: { uvIndex: 5, temperatureC: 18, windSpeedKmh: 20, rainProbabilityPercent: 10 },
 };
 
+const TALKS_SESSION_KINDS = new Set([
+  'training-charla-5min',
+  'training-induccion',
+  'training-evacuacion',
+  'kpi-cumplimiento-charlas',
+]);
+
+const TALKS_LEARNING_KINDS = new Set([
+  'lessons-learned-published',
+  'microtraining-assigned',
+  'microtraining-completed',
+]);
+
+const TALKS_TRIGGER_KINDS = new Set([
+  'near-miss',
+  'sif-precursor',
+  'epp-non-compliance-detected',
+  'heat-wave-window',
+  'uv-extreme-window',
+]);
+
+export interface SafetyTalksZkSummary {
+  total: number;
+  sessions: number;
+  lessonsAndMicrotraining: number;
+  riskTriggers: number;
+}
+
+export function summarizeSafetyTalksZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): SafetyTalksZkSummary {
+  let sessions = 0;
+  let lessonsAndMicrotraining = 0;
+  let riskTriggers = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (TALKS_SESSION_KINDS.has(kind)) {
+      sessions += 1;
+    } else if (TALKS_LEARNING_KINDS.has(kind)) {
+      lessonsAndMicrotraining += 1;
+    } else if (TALKS_TRIGGER_KINDS.has(kind)) {
+      riskTriggers += 1;
+    }
+  }
+
+  return {
+    total: sessions + lessonsAndMicrotraining + riskTriggers,
+    sessions,
+    lessonsAndMicrotraining,
+    riskTriggers,
+  };
+}
+
 // Plan 2026-05-24 §Fase B.6 batch4 — i18n sweep SafetyTalks.
 export function SafetyTalks() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const talksZkSummary = useMemo(
+    () => summarizeSafetyTalksZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
 
   const [talks, setTalks] = useState<SafetyTalkRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -176,6 +249,32 @@ export function SafetyTalks() {
             )}
           </p>
         </header>
+
+        {talksZkSummary.total > 0 && (
+          <div
+            data-testid="safety-talks-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-elevated px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Señales ZK para charlas ({talksZkSummary.total})
+            </span>
+            {talksZkSummary.sessions > 0 && (
+              <span className="rounded-full bg-surface px-2.5 py-0.5 text-muted-token">
+                Charlas/Inducciones: {talksZkSummary.sessions}
+              </span>
+            )}
+            {talksZkSummary.lessonsAndMicrotraining > 0 && (
+              <span className="rounded-full bg-surface px-2.5 py-0.5 text-muted-token">
+                Lecciones/Microcapacitaciones: {talksZkSummary.lessonsAndMicrotraining}
+              </span>
+            )}
+            {talksZkSummary.riskTriggers > 0 && (
+              <span className="rounded-full bg-surface px-2.5 py-0.5 text-muted-token">
+                Disparadores de riesgo: {talksZkSummary.riskTriggers}
+              </span>
+            )}
+          </div>
+        )}
 
         {!selectedProject ? (
           <div className="rounded-2xl border border-default-token bg-elevated p-6 text-center text-sm text-zinc-500">

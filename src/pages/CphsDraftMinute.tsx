@@ -21,6 +21,7 @@
 // y la empresa lo entrega. Este page es solo "borrador legible";
 // la firma vive en el módulo CPHS principal.
 
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { humanErrorMessage } from '../lib/humanError';
 import { Link } from 'react-router-dom';
@@ -32,15 +33,89 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useCphsDraftMinute } from '../hooks/useCphsMinute';
 import { logger } from '../utils/logger';
+
+const CPHS_MINUTE_KINDS = new Set([
+  'acta-cphs',
+  'comunicado-cphs',
+  'reporte-mensual-cphs',
+  'comite-paritario-eleccion',
+  'comite-paritario-capacitacion',
+]);
+
+const CPHS_GOVERNANCE_KINDS = new Set([
+  'norma-DS-54',
+  'norma-DS-54-Art-1',
+  'norma-DS-54-Art-24',
+  'norma-Ley-16744-Art-66',
+]);
+
+const CPHS_EVENT_KINDS = new Set([
+  'incident-reported',
+  'iper-finding',
+  'audit-finding',
+  'annual-sgi-review',
+]);
+
+export interface CphsDraftZkSummary {
+  total: number;
+  cphsMinutes: number;
+  ds44Anchors: number;
+  operationalInputs: number;
+}
+
+export function summarizeCphsDraftZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): CphsDraftZkSummary {
+  let cphsMinutes = 0;
+  let ds44Anchors = 0;
+  let operationalInputs = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (CPHS_MINUTE_KINDS.has(kind)) {
+      cphsMinutes += 1;
+    } else if (CPHS_GOVERNANCE_KINDS.has(kind)) {
+      ds44Anchors += 1;
+    } else if (CPHS_EVENT_KINDS.has(kind)) {
+      operationalInputs += 1;
+    }
+  }
+
+  return {
+    total: cphsMinutes + ds44Anchors + operationalInputs,
+    cphsMinutes,
+    ds44Anchors,
+    operationalInputs,
+  };
+}
 
 export function CphsDraftMinute() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const cphsZkSummary = useMemo(
+    () => summarizeCphsDraftZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const { data, loading, error } = useCphsDraftMinute(projectId);
 
@@ -142,6 +217,32 @@ export function CphsDraftMinute() {
           </span>
         )}
       </header>
+
+      {cphsZkSummary.total > 0 && (
+        <div
+          data-testid="cphs-draft-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK CPHS ({cphsZkSummary.total})
+          </span>
+          {cphsZkSummary.cphsMinutes > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Actas/Comunicados: {cphsZkSummary.cphsMinutes}
+            </span>
+          )}
+          {cphsZkSummary.ds44Anchors > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Anclas DS 44/2024: {cphsZkSummary.ds44Anchors}
+            </span>
+          )}
+          {cphsZkSummary.operationalInputs > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Insumos incidentes/auditorías: {cphsZkSummary.operationalInputs}
+            </span>
+          )}
+        </div>
+      )}
 
       {loading && (
         <div

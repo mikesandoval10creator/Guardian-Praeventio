@@ -12,12 +12,18 @@
 // un Blob y dispara una descarga del cliente — sin endpoint adicional.
 // La generación PDF se queda para sub-PR (depende `pdfkit`).
 
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { humanErrorMessage } from '../lib/humanError';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Folder, WifiOff, FileQuestion } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useDeepLinkProjectSync } from '../hooks/useDeepLinkProjectSync';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useIncidentBundle } from '../hooks/useIncidentBundle';
@@ -33,9 +39,74 @@ import { PhotoEvidenceUploader } from '../components/photoEvidence/PhotoEvidence
 import { Camera } from 'lucide-react';
 import { logger } from '../utils/logger';
 
+const BUNDLE_CHAIN_KINDS = new Set([
+  'incident-reported',
+  'incident-investigation-opened',
+  'root-cause-identified',
+  'incident-investigation-closed',
+  'lessons-learned-published',
+]);
+
+const BUNDLE_STATUTORY_KINDS = new Set([
+  'diat',
+  'diep',
+  'denuncia-mutual',
+  'investigacion-causa-raiz',
+]);
+
+const BUNDLE_ACTION_KINDS = new Set([
+  'plan-accion-correctivo',
+  'plan-accion-preventivo',
+  'verificacion-eficacia-accion',
+  'microtraining-assigned',
+  'microtraining-completed',
+]);
+
+export interface IncidentBundleZkSummary {
+  total: number;
+  pdcaChain: number;
+  statutoryFilings: number;
+  correctiveActions: number;
+}
+
+export function summarizeIncidentBundleZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): IncidentBundleZkSummary {
+  let pdcaChain = 0;
+  let statutoryFilings = 0;
+  let correctiveActions = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (BUNDLE_CHAIN_KINDS.has(kind)) {
+      pdcaChain += 1;
+    } else if (BUNDLE_STATUTORY_KINDS.has(kind)) {
+      statutoryFilings += 1;
+    } else if (BUNDLE_ACTION_KINDS.has(kind)) {
+      correctiveActions += 1;
+    }
+  }
+
+  return {
+    total: pdcaChain + statutoryFilings + correctiveActions,
+    pdcaChain,
+    statutoryFilings,
+    correctiveActions,
+  };
+}
+
 export function IncidentBundle() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
   // [P1][VIDA] When reached from a push notification for another project,
   // realign the active project BEFORE querying the bundle — otherwise the
   // bundle is fetched against the wrong project and never found.
@@ -43,6 +114,10 @@ export function IncidentBundle() {
   const isOnline = useOnlineStatus();
   const { incidentId } = useParams<{ incidentId: string }>();
   const projectId = selectedProject?.id ?? null;
+  const bundleZkSummary = useMemo(
+    () => summarizeIncidentBundleZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const { data, loading, error } = useIncidentBundle(
     projectId,
@@ -187,6 +262,32 @@ export function IncidentBundle() {
           </span>
         )}
       </header>
+
+      {bundleZkSummary.total > 0 && (
+        <div
+          data-testid="incident-bundle-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Cadena ZK del expediente ({bundleZkSummary.total})
+          </span>
+          {bundleZkSummary.pdcaChain > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Cadena PDCA: {bundleZkSummary.pdcaChain}
+            </span>
+          )}
+          {bundleZkSummary.statutoryFilings > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              DIAT/DIEP/Mutual: {bundleZkSummary.statutoryFilings}
+            </span>
+          )}
+          {bundleZkSummary.correctiveActions > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Acciones/Microcapacitaciones: {bundleZkSummary.correctiveActions}
+            </span>
+          )}
+        </div>
+      )}
 
       {loading && (
         <div

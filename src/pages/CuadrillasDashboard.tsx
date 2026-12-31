@@ -19,6 +19,12 @@ import { Users, Plus, ListChecks, Trophy, Hammer, Eye, ShieldCheck, FileSpreadsh
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import type { Crew, Process } from '../types/organic';
 import { StartProcessModal } from '../components/processes/StartProcessModal';
 import { ProcessDetailModal } from '../components/processes/ProcessDetailModal';
@@ -29,10 +35,78 @@ import { CsvImportExportModal } from '../components/etl/CsvImportExportModal';
 import { ProcessClosePreviewCard } from '../components/organic/ProcessClosePreviewCard';
 import { useProjectProcesses } from '../hooks/useProjectProcesses';
 
+const CUADRILLAS_SHIFT_FATIGUE_KINDS = new Set([
+  'worker-shift-pattern',
+  'worker-overtime-alert',
+  'fatigue-alert',
+  'circadian-alertness-assessment',
+]);
+
+const CUADRILLAS_LONE_GEOFENCE_KINDS = new Set([
+  'man-down-event',
+  'man-down-confirmed',
+  'lone-worker-escalated',
+  'geofence-breach-entry',
+  'geofence-restricted-zone-violation',
+]);
+
+const CUADRILLAS_FIELD_EXEC_KINDS = new Set([
+  'inspection-pre-task',
+  'check-list-cinco-pasos',
+  'stop-work-issued',
+  'bbs-observation',
+]);
+
+export interface CuadrillasZkSummary {
+  total: number;
+  shiftAndFatigue: number;
+  loneWorkerAndGeofence: number;
+  fieldExecution: number;
+}
+
+export function summarizeCuadrillasZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): CuadrillasZkSummary {
+  let shiftAndFatigue = 0;
+  let loneWorkerAndGeofence = 0;
+  let fieldExecution = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (CUADRILLAS_SHIFT_FATIGUE_KINDS.has(kind)) {
+      shiftAndFatigue += 1;
+    } else if (CUADRILLAS_LONE_GEOFENCE_KINDS.has(kind)) {
+      loneWorkerAndGeofence += 1;
+    } else if (CUADRILLAS_FIELD_EXEC_KINDS.has(kind)) {
+      fieldExecution += 1;
+    }
+  }
+
+  return {
+    total: shiftAndFatigue + loneWorkerAndGeofence + fieldExecution,
+    shiftAndFatigue,
+    loneWorkerAndGeofence,
+    fieldExecution,
+  };
+}
+
 export function CuadrillasDashboard() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const projectId = selectedProject?.id ?? '';
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const cuadrillasZkSummary = useMemo(
+    () => summarizeCuadrillasZkNodes(zkNodes, projectId || undefined),
+    [zkNodes, projectId],
+  );
 
   const [crews, setCrews] = useState<Crew[]>([]);
   const [processes, setProcesses] = useState<Process[]>([]);
@@ -160,6 +234,32 @@ export function CuadrillasDashboard() {
           </button>
         </div>
       </header>
+
+      {cuadrillasZkSummary.total > 0 && (
+        <div
+          data-testid="cuadrillas-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Señales ZK de cuadrillas ({cuadrillasZkSummary.total})
+          </span>
+          {cuadrillasZkSummary.shiftAndFatigue > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Turnos/Fatiga: {cuadrillasZkSummary.shiftAndFatigue}
+            </span>
+          )}
+          {cuadrillasZkSummary.loneWorkerAndGeofence > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Trabajador solo/Geocercas: {cuadrillasZkSummary.loneWorkerAndGeofence}
+            </span>
+          )}
+          {cuadrillasZkSummary.fieldExecution > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Ejecución en terreno: {cuadrillasZkSummary.fieldExecution}
+            </span>
+          )}
+        </div>
+      )}
 
       <CsvImportExportModal
         isOpen={showCsvModal !== null}
