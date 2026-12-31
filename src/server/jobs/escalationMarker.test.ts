@@ -83,17 +83,59 @@ describe("claimEscalationMarker", () => {
     expect(outcome).toBe("already-delivered");
   });
 
-  it("treats an intentionally skipped marker as final", async () => {
+  it("V5: backs off deliverySkipped marker within retry window instead of permanently suppressing", async () => {
     const store = new Map<string, Record<string, unknown>>();
     const ref = fakeRef();
-    store.set(ref.path, { notified: false, deliverySkipped: true });
+    store.set(ref.path, {
+      notified: false,
+      deliverySkipped: true,
+      skippedAtIso: new Date(NOW.getTime() - 60_000).toISOString(),
+    });
     const outcome = await claimEscalationMarker({
       db: fakeDb(store) as never,
       markerRef: ref as never,
       payload: { eventId: "e" },
       now: NOW,
     });
-    expect(outcome).toBe("already-delivered");
+    expect(outcome).toBe("in-flight");
+  });
+
+  it("V5: re-claims deliverySkipped marker once retry window elapses", async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    const ref = fakeRef();
+    store.set(ref.path, {
+      notified: false,
+      deliverySkipped: true,
+      skippedAtIso: new Date(NOW.getTime() - 6 * 60_000).toISOString(),
+    });
+    const outcome = await claimEscalationMarker({
+      db: fakeDb(store) as never,
+      markerRef: ref as never,
+      payload: { eventId: "e" },
+      now: NOW,
+    });
+    expect(outcome).toBe("claimed");
+    expect(store.get(ref.path)?.deliverySkipped).toBe(false);
+    expect(store.get(ref.path)?.notified).toBe(false);
+  });
+
+  it("V5: re-claims deliverySkipped marker immediately when retrySkipped=true (notifier restored)", async () => {
+    const store = new Map<string, Record<string, unknown>>();
+    const ref = fakeRef();
+    store.set(ref.path, {
+      notified: false,
+      deliverySkipped: true,
+      skippedAtIso: new Date(NOW.getTime() - 5_000).toISOString(),
+    });
+    const outcome = await claimEscalationMarker({
+      db: fakeDb(store) as never,
+      markerRef: ref as never,
+      payload: { eventId: "e" },
+      now: NOW,
+      retrySkipped: true,
+    });
+    expect(outcome).toBe("claimed");
+    expect(store.get(ref.path)?.deliverySkipped).toBe(false);
   });
 
   it("keeps a recent in-flight claim", async () => {

@@ -118,6 +118,15 @@ export async function runLoneWorkerEscalationCron(
         lastKnownLocation: decision.lastKnownLocation ?? null,
       };
 
+      // Resolve the notifier before claiming so V5 can immediately reclaim
+      // markers that were previously skipped when no notifier was configured.
+      const notifyHook =
+        decision.level === 'supervisor'
+          ? deps.notifySupervisor
+          : decision.level === 'brigade'
+            ? deps.notifyBrigade
+            : deps.notifyEmergency;
+
       // [P0][VIDA] Claim BEFORE the external notification. The previous
       // read-then-write let two overlapping sweeps both notify before either
       // wrote the marker, paging the same supervisor/brigade twice for one
@@ -130,6 +139,7 @@ export async function runLoneWorkerEscalationCron(
           markerRef: escalationDocRef,
           payload: markerPayload,
           now: evalNow,
+          retrySkipped: Boolean(notifyHook),
         });
       } catch (e) {
         logger.warn?.('lone_worker_cron.marker_claim_failed', {
@@ -144,14 +154,6 @@ export async function runLoneWorkerEscalationCron(
         result.escalationsSkippedIdempotent += 1;
         continue;
       }
-
-      // Emit notifications based on level.
-      const notifyHook =
-        decision.level === 'supervisor'
-          ? deps.notifySupervisor
-          : decision.level === 'brigade'
-            ? deps.notifyBrigade
-            : deps.notifyEmergency;
 
       // PR #482 codex P1 (round 2): if notify fails, leave the claim
       // un-delivered. Vidas dependen: the next run (every 5 min, or after

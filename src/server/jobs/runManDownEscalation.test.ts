@@ -487,4 +487,37 @@ describe('runManDownEscalationCron', () => {
     expect(totalEmitted).toBe(1);
     expect(totalSkipped).toBe(1);
   });
+
+  it('V5: recovers a deliverySkipped ManDown escalation once notify hook is configured', async () => {
+    const { db, markerExistence } = buildDb({ events: [activeEvent({ elapsedSec: 120 })] });
+    const config = {
+      ...DEFAULT_MAN_DOWN_CONFIG,
+      level1ToLevel2Sec: 3_600,
+      level2ToLevel3Sec: 3_600,
+    };
+    const key = `mandown_events/evt1/escalations/evt1_supervisor_${DAY}`;
+
+    // Sweep 1: misconfigured deployment without notify hook marks deliverySkipped: true.
+    const r1 = await runManDownEscalationCron({
+      db,
+      now: () => new Date('2026-05-12T12:00:00Z'),
+      config,
+    });
+    expect(r1.escalationsEmitted).toBe(1);
+    expect((markerExistence.get(key) as { deliverySkipped?: boolean; notified?: boolean })?.deliverySkipped).toBe(true);
+    expect((markerExistence.get(key) as { deliverySkipped?: boolean; notified?: boolean })?.notified).toBe(false);
+
+    // Sweep 2 (+10s): notifier restored → re-claims immediately and delivers!
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const r2 = await runManDownEscalationCron({
+      db,
+      now: () => new Date('2026-05-12T12:00:10Z'),
+      config,
+      notify,
+    });
+    expect(notify).toHaveBeenCalledOnce();
+    expect(r2.escalationsEmitted).toBe(1);
+    expect((markerExistence.get(key) as { deliverySkipped?: boolean; notified?: boolean })?.notified).toBe(true);
+    expect((markerExistence.get(key) as { deliverySkipped?: boolean; notified?: boolean })?.deliverySkipped).toBe(false);
+  });
 });
