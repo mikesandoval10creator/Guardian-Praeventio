@@ -8,7 +8,7 @@ const ROW = (id: string, description: string, source: string, producer = 'src/se
 });
 
 const SENSOR = (id: string, description: string, source: string): FamilyNodeSpec =>
-  ROW(id, description, source, 'src/services/sensorBus/publishSensorEvent.ts', ['src/services/zettelkasten/climateRiskCoupling.ts', 'src/pages/RiskNetwork.tsx']);
+  ROW(id, description, source, 'src/services/sensorBus/publishSensorEvent.ts', ['src/pages/Telemetry.tsx', 'src/services/zettelkasten/climateRiskCoupling.ts', 'src/pages/RiskNetwork.tsx']);
 
 const SITE = (id: string, description: string, source: string): FamilyNodeSpec =>
   ROW(id, description, source, 'src/services/siteBook/siteBookService.ts', ['src/pages/EmergenciaAvanzada.tsx', 'src/pages/RiskNetwork.tsx']);

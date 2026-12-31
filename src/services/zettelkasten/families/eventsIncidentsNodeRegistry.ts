@@ -42,7 +42,7 @@ export const EVENTS_INCIDENTS_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('burn-chemical', 'Quemadura quimica.', 'EN-374'),
   ROW('burn-electrical', 'Quemadura electrica.', 'NFPA-70E'),
   ROW('gas-release-event', 'Liberacion no controlada de gas.', 'DS-66'),
-  ROW('lel-proximity-warning', 'Cercania a LEL detectada por sensor.', 'OSHA-1910-146', 'src/services/sensorBus/publishSensorEvent.ts'),
+  ROW('lel-proximity-warning', 'Cercania a LEL detectada por sensor.', 'OSHA-1910-146', 'src/services/sensorBus/publishSensorEvent.ts', ['src/pages/Telemetry.tsx', 'src/pages/RiskNetwork.tsx']),
   ROW('odor-anomaly-report', 'Reporte ciudadano de olor anomalo.', 'internal'),
   ROW('noise-overexposure-event', 'Sobreexposicion a ruido (PREXOR).', 'SUSESO'),
   ROW('vibration-overexposure-event', 'Sobreexposicion a vibracion mano-brazo o cuerpo entero.', 'DS-594'),
