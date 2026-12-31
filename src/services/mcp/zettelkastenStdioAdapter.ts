@@ -34,6 +34,15 @@ import { ACTION_PROMPTS, LEGAL_SEARCH_TOOL, prepareActionPrompt, searchNormative
 import type { NormativeRetriever } from '../rag/nativeNormativeContext.js';
 import { TYPED_EDGES_TOOL, typedEdgesInput, type TypedEdgesReader } from './typedEdges.js';
 
+export interface StdioToolAuditEvent {
+  tool: string;
+  tenantId?: string;
+  projectId?: string;
+  outcome: 'ok' | 'error' | 'rate_limited';
+  errorCode?: string;
+  timestamp: string;
+}
+
 export interface StdioAdapterConfig {
   serverName?: string;
   serverVersion?: string;
@@ -45,6 +54,10 @@ export interface StdioAdapterConfig {
   retrieveNormative?: NormativeRetriever;
   /** Explicit operator opt-in, read-only typed relations. Hidden when absent. */
   readEdges?: TypedEdgesReader;
+  /** Best-effort structured audit sink invoked for every tools/call invocation. */
+  onToolAudit?: (event: StdioToolAuditEvent) => void | Promise<void>;
+  /** Session-local ceiling for context/read tool calls per 60s window. Default 6. */
+  contextBudgetMaxCalls?: number;
 }
 
 /**
@@ -80,17 +93,35 @@ export function createZettelkastenMcpServer(config: StdioAdapterConfig): Server 
   let windowCalls = 0;
 
   // Prepared prompts do not require client sampling. Context sharing still
-  // requires the same explicit operator project opt-in. Public retrieval has
-  // a separate session-local read ceiling shared with prompts/get.
+  // requires the same explicit operator project opt-in. Public retrieval and
+  // the 3 base ZK tools share this session-local read ceiling.
+  const maxContextCalls =
+    typeof config.contextBudgetMaxCalls === 'number' &&
+    Number.isFinite(config.contextBudgetMaxCalls) &&
+    config.contextBudgetMaxCalls > 0
+      ? Math.trunc(config.contextBudgetMaxCalls)
+      : 6;
   let contextBusy = false;
   let contextWindow = Date.now();
   let contextCalls = 0;
   async function withContextBudget<T>(fn: () => Promise<T>): Promise<T> {
     if (Date.now() - contextWindow >= 60_000) { contextWindow = Date.now(); contextCalls = 0; }
-    if (contextBusy || contextCalls >= 6) throw new Error('mcp_prompt_rate_limited');
+    if (contextBusy || contextCalls >= maxContextCalls) throw new Error('mcp_prompt_rate_limited');
     contextBusy = true; contextCalls++;
     try { return await fn(); } finally { contextBusy = false; }
   }
+  const emitAudit = async (event: StdioToolAuditEvent): Promise<void> => {
+    if (!config.onToolAudit) return;
+    try {
+      await config.onToolAudit(event);
+    } catch {
+      // Audit sink must never break or leak details into the MCP response.
+    }
+  };
+  const extractScopeArgs = (args: Record<string, unknown> | undefined): { tenantId?: string; projectId?: string } => ({
+    ...(typeof args?.tenantId === 'string' ? { tenantId: args.tenantId } : {}),
+    ...(typeof args?.projectId === 'string' ? { projectId: args.projectId } : {}),
+  });
   const promptDeps = () => ({ zk: config.zk, allowedProjects: config.samplingProjects ?? [],
     retrieveNormative: config.retrieveNormative });
   const safeContextError = (error: unknown) => error instanceof Error
@@ -129,11 +160,16 @@ export function createZettelkastenMcpServer(config: StdioAdapterConfig): Server 
 
   // ── tools/call ─────────────────────────────────────────────────────────
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    if (request.params.name === TYPED_EDGES_TOOL.name) {
+    const toolName = request.params.name;
+    const rawArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
+    const scope = extractScopeArgs(rawArgs);
+    const ts = () => new Date().toISOString();
+
+    if (toolName === TYPED_EDGES_TOOL.name) {
       try {
         if (!edgeReader || !edgeProjects.length) throw new Error('mcp_edges_not_enabled');
         const result = await withContextBudget(async () => {
-          const input = typedEdgesInput.safeParse(request.params.arguments ?? {});
+          const input = typedEdgesInput.safeParse(rawArgs);
           if (!input.success) throw new Error('mcp_edges_invalid_arguments');
           const { tenantId, projectId } = input.data;
           if (!(await getAllowedTenants()).has(tenantId)
@@ -142,28 +178,63 @@ export function createZettelkastenMcpServer(config: StdioAdapterConfig): Server 
           }
           return edgeReader(input.data);
         });
+        await emitAudit({ tool: toolName, ...scope, outcome: 'ok', timestamp: ts() });
         return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: false };
       } catch (error) {
         const message = error instanceof Error && /^mcp_(?:edges|prompt)_[a-z_]+$/.test(error.message)
           ? error.message : 'mcp_edges_unavailable';
+        await emitAudit({
+          tool: toolName,
+          ...scope,
+          outcome: message === 'mcp_prompt_rate_limited' ? 'rate_limited' : 'error',
+          errorCode: message,
+          timestamp: ts(),
+        });
         return { content: [{ type: 'text' as const, text: message }], isError: true };
       }
     }
-    if (request.params.name === LEGAL_SEARCH_TOOL.name) {
+    if (toolName === LEGAL_SEARCH_TOOL.name) {
       try {
-        const result = await withContextBudget(() => searchNormativeForMcp(request.params.arguments ?? {}, promptDeps()));
-        return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: result.reason === 'store_unavailable' };
-      } catch (error) { return { content: [{ type: 'text' as const, text: safeContextError(error) }], isError: true }; }
+        const result = await withContextBudget(() => searchNormativeForMcp(rawArgs, promptDeps()));
+        const isError = result.reason === 'store_unavailable';
+        await emitAudit({
+          tool: toolName,
+          ...scope,
+          outcome: isError ? 'error' : 'ok',
+          ...(isError ? { errorCode: 'store_unavailable' } : {}),
+          timestamp: ts(),
+        });
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError };
+      } catch (error) {
+        const code = safeContextError(error);
+        await emitAudit({
+          tool: toolName,
+          ...scope,
+          outcome: code === 'mcp_prompt_rate_limited' ? 'rate_limited' : 'error',
+          errorCode: code,
+          timestamp: ts(),
+        });
+        return { content: [{ type: 'text' as const, text: code }], isError: true };
+      }
     }
-    if (request.params.name === PROJECT_ANALYSIS_TOOL.name) {
-      const failure = (code: string) => ({ content: [{ type: 'text' as const, text: code }], isError: true });
+    if (toolName === PROJECT_ANALYSIS_TOOL.name) {
+      const failure = async (code: string) => {
+        await emitAudit({
+          tool: toolName,
+          ...scope,
+          outcome: code === 'mcp_sampling_rate_limited' ? 'rate_limited' : 'error',
+          errorCode: code,
+          timestamp: ts(),
+        });
+        return { content: [{ type: 'text' as const, text: code }], isError: true };
+      };
       if (!samplingEnabled()) return failure('mcp_sampling_not_enabled');
       if (Date.now() - windowStartedAt >= 60_000) { windowStartedAt = Date.now(); windowCalls = 0; }
       if (samplingBusy || windowCalls >= 6) return failure('mcp_sampling_rate_limited');
       samplingBusy = true;
       windowCalls++;
       try {
-        const result = await analyzeProjectWithClient(request.params.arguments ?? {}, {
+        const result = await analyzeProjectWithClient(rawArgs, {
           zk: config.zk,
           allowedProjects: config.samplingProjects ?? [],
           readEdges: edgeReader,
@@ -175,6 +246,7 @@ export function createZettelkastenMcpServer(config: StdioAdapterConfig): Server 
             return server.createMessage(params, { timeout: 30_000, signal: extra.signal });
           },
         });
+        await emitAudit({ tool: toolName, ...scope, outcome: 'ok', timestamp: ts() });
         return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], isError: false };
       } catch (error) {
         // Never echo a DB/SDK/provider error, context, keys or client response.
@@ -185,21 +257,49 @@ export function createZettelkastenMcpServer(config: StdioAdapterConfig): Server 
         samplingBusy = false;
       }
     }
-    const allowedTenantIds = await getAllowedTenants();
-    const response = await handleMcpRequest(
-      {
-        jsonrpc: '2.0',
-        id: 0,
-        method: 'tools/call',
-        params: {
-          name: request.params.name,
-          arguments: request.params.arguments ?? {},
-        },
-      },
-      { allowedTenantIds, adapter: config.zk },
-    );
+
+    // A4: base ZK tools (zk.getNode, zk.listNodes, zk.expandSubgraph) share
+    // the same session-local read ceiling and structured audit trail.
+    let response: Awaited<ReturnType<typeof handleMcpRequest>>;
+    try {
+      response = await withContextBudget(async () => {
+        const allowedTenantIds = await getAllowedTenants();
+        return handleMcpRequest(
+          {
+            jsonrpc: '2.0',
+            id: 0,
+            method: 'tools/call',
+            params: {
+              name: toolName,
+              arguments: rawArgs,
+            },
+          },
+          { allowedTenantIds, adapter: config.zk },
+        );
+      });
+    } catch (error) {
+      const code = safeContextError(error);
+      await emitAudit({
+        tool: toolName,
+        ...scope,
+        outcome: code === 'mcp_prompt_rate_limited' ? 'rate_limited' : 'error',
+        errorCode: code,
+        timestamp: ts(),
+      });
+      return {
+        content: [{ type: 'text' as const, text: code }],
+        isError: true,
+      };
+    }
 
     if (response.error) {
+      await emitAudit({
+        tool: toolName,
+        ...scope,
+        outcome: 'error',
+        errorCode: String(response.error.code),
+        timestamp: ts(),
+      });
       return {
         content: [{ type: 'text', text: response.error.message }],
         isError: true,
@@ -216,12 +316,19 @@ export function createZettelkastenMcpServer(config: StdioAdapterConfig): Server 
       | { content: Array<{ type: string; text?: string }>; isError?: boolean }
       | undefined;
     if (result && Array.isArray(result.content)) {
+      await emitAudit({
+        tool: toolName,
+        ...scope,
+        outcome: result.isError ? 'error' : 'ok',
+        timestamp: ts(),
+      });
       return {
         content: result.content,
         isError: result.isError ?? false,
       };
     }
 
+    await emitAudit({ tool: toolName, ...scope, outcome: 'ok', timestamp: ts() });
     // Fallback defensivo (no debería darse con el core actual, pero si una
     // futura versión cambia el shape, evitamos crash silencioso).
     return {
