@@ -49,6 +49,14 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+export function stripComments(src: string): string {
+  return src.replace(
+    /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (match) => (match.startsWith('//') || match.startsWith('/*') ? '' : match),
+  );
+}
+
+function runCli(): void {
 const files = walk(SRC).map((abs) => ({
   abs,
   rel: abs.replace(REPO_ROOT, '').replace(/\\/g, '/').replace(/^\//, ''),
@@ -62,10 +70,6 @@ const familyNodes = ALL_FAMILY_NODES as ReadonlyArray<{
 }>;
 const ids = familyNodes.map((n) => n.id);
 const catalogTotal = ids.length;
-
-function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-}
 
 // ── 1. nodeIdsCited: ids del catalogo citados FUERA de families/ ─────────
 const outside = files.filter((f) => !f.rel.includes('/families/'));
@@ -328,3 +332,12 @@ console.log(
     `${measured.orphanZkServices} servicio(s) huerfano(s), ` +
     `canonicalKind en ${measured.canonicalKindCoverage} archivo(s).`,
 );
+}
+
+const isDirectRun =
+  typeof process.argv[1] === 'string' &&
+  resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+
+if (isDirectRun) {
+  runCli();
+}
