@@ -20,7 +20,11 @@ import {
 import { useProject } from '../contexts/ProjectContext';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { AddMedicineModal } from '../components/medicine/AddMedicineModal';
 import { HumanBodyViewer, BodyRegion } from '../components/occupational-health/HumanBodyViewer';
 import { SymptomDocumenter } from '../components/occupational-health/SymptomDocumenter';
@@ -36,11 +40,66 @@ import { OccupationalContextBundleCard } from '../components/health/Occupational
 import { OCCUPATIONAL_BUNDLE_DISCLAIMER } from '../services/health/occupationalContextClient';
 import { FileCheck } from 'lucide-react';
 
+// ADR 0012: solo conteos agregados de nodos ZK ocupacionales/emergencia no clínicos.
+export const MEDICINE_OCCUPATIONAL_ZK_KINDS = new Set([
+  'circadian-alertness-assessment',
+  'altitude-hypoxia-risk',
+  'altitude-resp-alert',
+  'respirator-alert',
+]);
+
+export const MEDICINE_INCIDENT_CARE_ZK_KINDS = new Set([
+  'first-aid-event',
+  'medical-treatment-injury',
+  'medevac-dispatched',
+]);
+
+export interface MedicineZkSummary {
+  occupationalSignals: number;
+  incidentCareSignals: number;
+  total: number;
+}
+
+export function summarizeMedicineZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): MedicineZkSummary {
+  if (!projectId) {
+    return { occupationalSignals: 0, incidentCareSignals: 0, total: 0 };
+  }
+  let occupationalSignals = 0;
+  let incidentCareSignals = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (MEDICINE_OCCUPATIONAL_ZK_KINDS.has(resolved)) occupationalSignals += 1;
+    else if (MEDICINE_INCIDENT_CARE_ZK_KINDS.has(resolved)) incidentCareSignals += 1;
+  }
+  return {
+    occupationalSignals,
+    incidentCareSignals,
+    total: occupationalSignals + incidentCareSignals,
+  };
+}
+
 export function Medicine() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const { nodes, loading } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeMedicineZkNodes(nodes, selectedProject?.id ?? null),
+    [nodes, selectedProject?.id],
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [ds109Open, setDs109Open] = useState(false);
@@ -113,6 +172,19 @@ export function Medicine() {
           </button>
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="medicine-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-300"
+        >
+          <span className="font-black uppercase tracking-wider text-zinc-900 dark:text-white">
+            Grafo ZK ocupacional (informativo):
+          </span>
+          <span>Señales fatiga/altura: {zkSummary.occupationalSignals}</span>
+          <span>Primeros auxilios/Medevac: {zkSummary.incidentCareSignals}</span>
+        </div>
+      )}
 
       {/* Doctor's Workstation — tabbed AI tools */}
       <section className="space-y-4">

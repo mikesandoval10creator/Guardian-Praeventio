@@ -27,7 +27,11 @@ import { useRiskEngine } from '../hooks/useRiskEngine';
 import { calculateDynamicEvacuationRoute, generateEmergencyPlan } from '../services/geminiService';
 import { db, collection, addDoc, serverTimestamp, query, orderBy, limit, where } from '../services/firebase';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { WifiOff } from 'lucide-react';
 import { useEmergency } from '../contexts/EmergencyContext';
@@ -178,11 +182,74 @@ export function normalizeDynamicEvacuationRoute(raw: unknown): NormalizedEvacuat
   };
 }
 
+export const EVACUATION_PROTOCOL_ZK_KINDS = new Set([
+  'evacuation-triggered',
+  'evacuation-completed',
+  'shelter-in-place-triggered',
+  'lockdown-triggered',
+]);
+
+export const EVACUATION_DISPATCH_ZK_KINDS = new Set([
+  'rescue-team-dispatched',
+  'medevac-dispatched',
+]);
+
+export const EVACUATION_SAFE_SITE_ZK_KINDS = new Set([
+  'site-punto-encuentro',
+  'site-via-evacuacion',
+  'site-zona-segura',
+]);
+
+export interface EvacuationZkSummary {
+  protocols: number;
+  dispatches: number;
+  safeSites: number;
+  total: number;
+}
+
+export function summarizeEvacuationZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): EvacuationZkSummary {
+  if (!projectId) {
+    return { protocols: 0, dispatches: 0, safeSites: 0, total: 0 };
+  }
+  let protocols = 0;
+  let dispatches = 0;
+  let safeSites = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (EVACUATION_PROTOCOL_ZK_KINDS.has(resolved)) protocols += 1;
+    else if (EVACUATION_DISPATCH_ZK_KINDS.has(resolved)) dispatches += 1;
+    else if (EVACUATION_SAFE_SITE_ZK_KINDS.has(resolved)) safeSites += 1;
+  }
+  return {
+    protocols,
+    dispatches,
+    safeSites,
+    total: protocols + dispatches + safeSites,
+  };
+}
+
 export function Evacuation() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { nodes, loading: nodesLoading } = useUniversalKnowledge();
   const { addNode } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeEvacuationZkNodes(nodes ?? [], selectedProject?.id ?? null),
+    [nodes, selectedProject?.id],
+  );
 
   const { isLoaded } = useJsApiLoader(getMapLoaderConfig());
 
@@ -572,6 +639,20 @@ export function Evacuation() {
           </button>
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="evacuation-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK de evacuación:
+          </span>
+          <span>Protocolos: {zkSummary.protocols}</span>
+          <span>Despachos rescate/Medevac: {zkSummary.dispatches}</span>
+          <span>Puntos/Vías seguras: {zkSummary.safeSites}</span>
+        </div>
+      )}
 
       {alarmError && (
         <div

@@ -7,6 +7,7 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import type { EmergencyDeliveryStatus } from '../services/emergency/emergencyDeliveryOutbox';
+import { NodeType, type RiskNode } from '../types';
 
 const mocks = vi.hoisted(() => ({
   selectedProject: {
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => ({
     industry?: string;
     coordinates?: { lat: number; lng: number };
   } | null,
-  nodes: [] as Array<{ id: string; type: string; title: string; description: string; metadata?: Record<string, unknown> }>,
+  nodes: [] as Array<{ id: string; projectId?: string; type: string; title: string; description: string; metadata?: Record<string, unknown> }>,
   isOnline: true,
   calculateDynamicEvacuationRoute: vi.fn(),
   generateEmergencyPlan: vi.fn(),
@@ -369,6 +370,69 @@ describe('Evacuation — route shape guard (P136) + Audit-P23', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('evacuation-plan-error')).toBeInTheDocument();
+    });
+  });
+});
+
+describe('<Evacuation /> ZK summary receiver', () => {
+  const makeNode = (
+    id: string,
+    projectId: string,
+    canonicalKind: string,
+    useSourceType = false,
+  ): RiskNode => ({
+    id,
+    projectId,
+    type: NodeType.EMERGENCY,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  });
+
+  it('hides evacuation-zk-summary when there are no matching ZK nodes', async () => {
+    const { Evacuation } = await import('./Evacuation');
+    mocks.nodes = [makeNode('n-other', 'proj-1', 'permit-issued')];
+    render(<Evacuation />);
+    expect(screen.queryByTestId('evacuation-zk-summary')).toBeNull();
+  });
+
+  it('renders evacuation-zk-summary isolated to the selected project', async () => {
+    const { Evacuation } = await import('./Evacuation');
+    mocks.nodes = [
+      makeNode('p1', 'proj-1', 'evacuation-triggered'),
+      makeNode('d1', 'proj-1', 'medevac-dispatched', true),
+      makeNode('s1', 'proj-1', 'site-punto-encuentro'),
+      makeNode('s2', 'proj-1', 'site-via-evacuacion'),
+      makeNode('x1', 'proj-2', 'lockdown-triggered'),
+    ];
+    render(<Evacuation />);
+    const strip = screen.getByTestId('evacuation-zk-summary');
+    expect(strip.textContent).toContain('Protocolos: 1');
+    expect(strip.textContent).toContain('Despachos rescate/Medevac: 1');
+    expect(strip.textContent).toContain('Puntos/Vías seguras: 2');
+  });
+
+  it('summarizeEvacuationZkNodes returns zeros without projectId and ignores unrelated kinds', async () => {
+    const { summarizeEvacuationZkNodes } = await import('./Evacuation');
+    const nodes = [
+      makeNode('p1', 'proj-1', 'evacuation-completed'),
+      makeNode('u1', 'proj-1', 'near-miss'),
+    ];
+    expect(summarizeEvacuationZkNodes(nodes, null)).toEqual({
+      protocols: 0,
+      dispatches: 0,
+      safeSites: 0,
+      total: 0,
+    });
+    expect(summarizeEvacuationZkNodes(nodes, 'proj-1')).toEqual({
+      protocols: 1,
+      dispatches: 0,
+      safeSites: 0,
+      total: 1,
     });
   });
 });
