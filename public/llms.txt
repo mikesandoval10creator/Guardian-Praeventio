@@ -1,0 +1,40 @@
+# Guardian Praeventio
+
+> Offline-first occupational safety and risk prevention (SST) platform for Chile and Latin America, built around a deterministic regulatory engine and a causal Zettelkasten safety knowledge graph.
+
+## Product Overview
+
+Guardian Praeventio helps safety managers (prevencionistas), joint health and safety committees (CPHS), supervisors, and field workers manage inspections, permits to work, critical controls, PPE/emergency brigade readiness, incident investigations (PDCA/RCA), and emergency response — even with intermittent or zero connectivity in mines, construction sites, and remote operations.
+
+- **Architecture:** React/Vite SPA, Express 5 API on Cloud Run (`southamerica-west1`), Firestore, offline-first local storage, embedded SLM fallback, and Rust/WASM modules for deterministic performance-critical tasks.
+- **Knowledge Graph (Zettelkasten):** 541 cataloged node types linking norms, risks, critical controls, inspections, incidents, corrective actions, and lessons learned through typed causal edges.
+- **Deterministic Regulatory Calculations:** Occupational hygiene, ergonomics, and compliance calculators (e.g., IPER, REBA, RULA, PREXOR, TMERT, PLANESI, DS 67) run deterministically — never delegated to generative LLM guesswork.
+
+## Regulatory Coverage (Chile)
+
+- **DS 44/2024:** Workplace risk prevention management and CPHS/ODI compliance (superseding DS 40/1969, repealed 2025-02-01).
+- **DS 594:** Basic sanitary and environmental workplace conditions.
+- **Ley 16.744:** Social insurance against workplace accidents and occupational diseases.
+- **Ley 21.643 (Ley Karin):** Prevention, investigation, and protection against workplace harassment and violence.
+- **Ley 21.719:** Personal data protection and data-subject rights (readiness for full enforcement).
+
+## Public API & Developer Surface
+
+- **B2D API:** `/api/b2d/v1` (API-key authenticated, rate-limited, tenant-scoped).
+- **OpenAPI Specification:** Exposed by the backend OpenAPI router for programmatic discovery and integration.
+- **MCP Integration:** Currently read-only (`zk.getNode`, `zk.listNodes`, `zk.expandSubgraph`, `zk.listEdges`, `legal.searchNormative`, `zk.analyzeProject`) with strict tenant/project isolation and auditability.
+
+## Inviolable Architecture & Safety Boundaries
+
+- **ADR-0012 (Health Data Sovereignty & No Clinical Diagnosis):** Workers hold sovereignty over their personal HealthVault (`users/{uid}/health_vault`). Guardian Praeventio is NOT a medical device and NEVER provides clinical diagnosis, medical triage, or occupational disease qualification.
+- **ADR-0021 (Life-Safety Features Free & Resilient):** Emergency flows (SOS, Man-Down, evacuation, brigade alerts) remain free, offline-capable, and isolated from commercial or AI quota exhaustion.
+- **ADR-0022 (No Automatic Push to State Agencies):** The platform does NOT automatically push submissions or webhooks to government agencies or mutualidades (e.g., SUSESO, SISESAT, MINSAL, SII, OSHA).
+- **ADR-0024 (7-Year Legal Retention, No Discretionary Deletion):** Prevention and safety compliance records follow legal retention mandates (7 years under DS 594 / Ley 16.744). No MCP tool or agent CLI exposes discretionary deletion of safety records.
+
+## Policies & Crawl Resources
+
+- [Privacy Policy](https://praeventio.net/privacy.html)
+- [Terms of Service](https://praeventio.net/terms.html)
+- [Subprocessors](https://praeventio.net/subprocessors.html)
+- [Data Deletion](https://praeventio.net/data-deletion.html)
+- [Sitemap](https://praeventio.net/sitemap.xml)
