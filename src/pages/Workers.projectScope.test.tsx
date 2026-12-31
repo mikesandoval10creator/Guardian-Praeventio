@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mocks.project }) }));
+vi.mock('../hooks/useRiskEngine', () => ({ useRiskEngine: () => ({ nodes: [] }) }));
 vi.mock('../hooks/useFirestoreCollection', () => ({ useFirestoreCollection: mocks.useCollection }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => true }));
 vi.mock('framer-motion', () => ({

@@ -39,7 +39,11 @@ import { FaenaStateBanner } from '../components/operationalState/FaenaStateBanne
 import type { FaenaStateInput } from '../services/operationalState/faenaStateEngine';
 import type { Stoppage } from '../services/stoppage/stoppageEngine';
 import type { RestrictedZone } from '../services/zones/restrictedZonesEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { logger } from '../utils/logger';
 import {
   industryChallenges,
@@ -75,6 +79,75 @@ import { KpiRow, type KpiItem } from '../components/dashboard/KpiRow';
 import { useDensityStore } from '../store/densityStore';
 import { ShieldCheck, FileCheck, Clock3, AlertOctagon } from 'lucide-react';
 
+const DASHBOARD_LONE_WORKER_KINDS = new Set([
+  'man-down-event',
+  'man-down-cancelled-by-user',
+  'man-down-confirmed',
+  'lone-worker-escalated',
+]);
+
+const DASHBOARD_GEOFENCE_ZONE_KINDS = new Set([
+  'geofence-breach-entry',
+  'geofence-breach-exit',
+  'geofence-restricted-zone-violation',
+  'site-zona-restringida',
+  'site-zona-explosion-atex',
+]);
+
+const DASHBOARD_SUSESO_KINDS = new Set(['diat', 'diep']);
+
+const DASHBOARD_CRITICAL_EVENT_KINDS = new Set([
+  'evacuation-triggered',
+  'incident-reported',
+  'sif-precursor',
+]);
+
+export interface DashboardZkSummary {
+  total: number;
+  loneWorkerAlerts: number;
+  geofenceAndZones: number;
+  susesoFilings: number;
+  criticalEvents: number;
+}
+
+export function summarizeDashboardZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): DashboardZkSummary {
+  let loneWorkerAlerts = 0;
+  let geofenceAndZones = 0;
+  let susesoFilings = 0;
+  let criticalEvents = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (DASHBOARD_LONE_WORKER_KINDS.has(kind)) {
+      loneWorkerAlerts += 1;
+    } else if (DASHBOARD_GEOFENCE_ZONE_KINDS.has(kind)) {
+      geofenceAndZones += 1;
+    } else if (DASHBOARD_SUSESO_KINDS.has(kind)) {
+      susesoFilings += 1;
+    } else if (DASHBOARD_CRITICAL_EVENT_KINDS.has(kind)) {
+      criticalEvents += 1;
+    }
+  }
+
+  return {
+    total: loneWorkerAlerts + geofenceAndZones + susesoFilings + criticalEvents,
+    loneWorkerAlerts,
+    geofenceAndZones,
+    susesoFilings,
+    criticalEvents,
+  };
+}
+
 export function Dashboard() {
   const { t } = useTranslation();
   const { selectedProject, projects } = useProject();
@@ -102,6 +175,10 @@ export function Dashboard() {
   const [aiInsights, setAiInsights] = useState<PredictiveIncidentResult | null>(null);
   const [, setLoadingInsights] = useState(false);
   const { nodes } = useRiskEngine();
+  const dashboardZkSummary = useMemo(
+    () => summarizeDashboardZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
   const isOnline = useOnlineStatus();
   const { lastStats, running } = useReconciliationStatus();
   const { data: workPermitsData } = useWorkPermits(selectedProject?.id ?? null, { status: 'active' });
@@ -471,6 +548,37 @@ export function Dashboard() {
       )}
 
       <FaenaStateBanner input={faenaInput} />
+
+      {dashboardZkSummary.total > 0 && (
+        <div
+          data-testid="dashboard-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-default-token bg-surface px-3 py-2 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Señales del grafo ({dashboardZkSummary.total})
+          </span>
+          {dashboardZkSummary.loneWorkerAlerts > 0 && (
+            <span className="rounded-full bg-elevated px-2 py-0.5 text-muted-token">
+              Trabajador solo: {dashboardZkSummary.loneWorkerAlerts}
+            </span>
+          )}
+          {dashboardZkSummary.geofenceAndZones > 0 && (
+            <span className="rounded-full bg-elevated px-2 py-0.5 text-muted-token">
+              Geocercas/Zonas: {dashboardZkSummary.geofenceAndZones}
+            </span>
+          )}
+          {dashboardZkSummary.susesoFilings > 0 && (
+            <span className="rounded-full bg-elevated px-2 py-0.5 text-muted-token">
+              DIAT/DIEP: {dashboardZkSummary.susesoFilings}
+            </span>
+          )}
+          {dashboardZkSummary.criticalEvents > 0 && (
+            <span className="rounded-full bg-elevated px-2 py-0.5 text-muted-token">
+              Eventos críticos: {dashboardZkSummary.criticalEvents}
+            </span>
+          )}
+        </div>
+      )}
 
       {lastStats && (
         <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800/50 rounded-lg px-3 py-1.5">
