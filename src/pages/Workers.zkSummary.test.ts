@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { NodeType, type RiskNode } from '../types';
-import { summarizeWorkersZkNodes } from './Workers';
+import { buildWorkersZkSignal, summarizeWorkersZkNodes, WORKERS_ZK_NODE_META } from './Workers';
+import type { WorkerLifecycleZkNodeType } from '../services/zettelkasten/types';
 
 function makeNode(
   id: string,
@@ -69,5 +70,37 @@ describe('summarizeWorkersZkNodes', () => {
       makeNode('n2', 'p2', { canonicalKind: 'worker-hv-electrical-permit' }),
     ];
     expect(summarizeWorkersZkNodes(nodes).total).toBe(2);
+  });
+});
+
+describe('buildWorkersZkSignal (PR F9-5, zero PII)', () => {
+  const ALL_KINDS = Object.keys(WORKERS_ZK_NODE_META) as WorkerLifecycleZkNodeType[];
+
+  it('builds valid zero-PII payloads for all 13 canonical worker lifecycle IDs', () => {
+    expect(ALL_KINDS).toHaveLength(13);
+    for (const kind of ALL_KINDS) {
+      const payload = buildWorkersZkSignal({
+        projectId: 'proj-1',
+        kind,
+        roleCategory: 'operario',
+        metricValue: 12,
+      });
+      expect(payload, kind).not.toBeNull();
+      expect(payload?.type).toBe(kind);
+      expect(payload?.connections).toEqual(['proj-1']);
+      expect(payload?.metadata).toEqual({
+        source: 'workers',
+        roleCategory: 'operario',
+        metricValue: 12,
+      });
+      const keys = Object.keys(payload?.metadata ?? {});
+      for (const forbidden of ['workerRut', 'workerUid', 'workerId', 'userEmail', 'userName', 'phone']) {
+        expect(keys).not.toContain(forbidden);
+      }
+    }
+  });
+
+  it('returns null when projectId is empty', () => {
+    expect(buildWorkersZkSignal({ projectId: '   ', kind: 'worker-profile' })).toBeNull();
   });
 });

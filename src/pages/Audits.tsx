@@ -30,13 +30,63 @@ import { ISOManagement } from '../components/audits/ISOManagement';
 import { ISOAudit } from '../components/audits/ISOAudit';
 import { DataLoadErrorBanner } from '../components/shared/DataLoadErrorBanner';
 import { AuditExpressButton } from '../components/audit/AuditExpressButton';
+import type {
+  AuditLifecycleZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from '../services/zettelkasten/types';
 const AuditDetailModal = lazy(() => import('../components/audits/AuditDetailModal').then(m => ({ default: m.AuditDetailModal })));
 
 const AUDITS_CANONICAL_KINDS = new Set([
   'auditoria-interna',
+  'auditoria-externa',
   'audit-chain-verified',
   'annual-sgi-review',
 ]);
+
+export const AUDITS_ZK_NODE_META: Readonly<
+  Record<
+    AuditLifecycleZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'audit-finding': { title: 'Hallazgo de auditoría', reference: 'ISO-45001', defaultSeverity: 'medium' },
+  'audit-non-conformity': { title: 'No conformidad de auditoría', reference: 'ISO-45001', defaultSeverity: 'high' },
+  'audit-observation': { title: 'Observación de auditoría', reference: 'ISO-45001', defaultSeverity: 'low' },
+  'auditoria-externa': { title: 'Auditoría externa registrada', reference: 'ISO-45001', defaultSeverity: 'info' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for audit lifecycle events (PR F9-5).
+ */
+export function buildAuditsZkSignal(input: {
+  projectId: string;
+  kind: AuditLifecycleZkNodeType;
+  standard?: string;
+  clause?: string;
+  severity?: RiskNodeSeverity;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = AUDITS_ZK_NODE_META[input.kind];
+  const standard = input.standard?.trim() || meta.reference;
+  const clause = input.clause?.trim() || null;
+  const description = input.summary?.trim() || `${meta.title} (${standard}${clause ? ` ${clause}` : ''}).`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'audits',
+      standard,
+      clause,
+    },
+    connections: [projectId],
+    references: [standard],
+  };
+}
 
 function isAuditEntry(node: RiskNode): boolean {
   if (node.type === NodeType.AUDIT) return true;
