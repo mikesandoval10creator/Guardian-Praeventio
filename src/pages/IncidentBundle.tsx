@@ -14,7 +14,7 @@
 
 import { useCallback, useMemo } from 'react';
 import { humanErrorMessage } from '../lib/humanError';
-import { useParams } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Folder, WifiOff, FileQuestion } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
@@ -105,6 +105,7 @@ export function summarizeIncidentBundleZkNodes(
 
 export function IncidentBundle() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { selectedProject } = useProject();
   const { nodes: zkNodes = [] } = useRiskEngine();
   // [P1][VIDA] When reached from a push notification for another project,
@@ -272,19 +273,34 @@ export function IncidentBundle() {
             Cadena ZK del expediente ({bundleZkSummary.total})
           </span>
           {bundleZkSummary.pdcaChain > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Cadena PDCA: {bundleZkSummary.pdcaChain}
-            </span>
+            <button
+              type="button"
+              data-testid="incident-bundle-zk-action-pdca"
+              onClick={() => navigate('/lessons')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Cadena PDCA: {bundleZkSummary.pdcaChain} →
+            </button>
           )}
           {bundleZkSummary.statutoryFilings > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              DIAT/DIEP/Mutual: {bundleZkSummary.statutoryFilings}
-            </span>
+            <button
+              type="button"
+              data-testid="incident-bundle-zk-action-filings"
+              onClick={() => navigate('/incidents/report')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              DIAT/DIEP/Mutual: {bundleZkSummary.statutoryFilings} →
+            </button>
           )}
           {bundleZkSummary.correctiveActions > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Acciones/Microcapacitaciones: {bundleZkSummary.correctiveActions}
-            </span>
+            <button
+              type="button"
+              data-testid="incident-bundle-zk-action-capa"
+              onClick={() => navigate('/corrective-actions')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Acciones/Microcapacitaciones: {bundleZkSummary.correctiveActions} →
+            </button>
           )}
         </div>
       )}
