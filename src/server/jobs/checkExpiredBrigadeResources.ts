@@ -44,6 +44,10 @@ import {
   formatDateCl,
   type FindingPriority,
 } from './expiryFindings.js';
+import {
+  claimEscalationMarker,
+  markEscalationDelivered,
+} from './escalationMarker.js';
 
 /** Lazy accessors — keep firebase-admin out of import cycles. */
 type FirestoreFactory = () => Firestore;
@@ -128,186 +132,243 @@ async function checkExpiredBrigadeResourcesInner(
   const projectLimit = opts.projectLimit ?? 100;
   const resourceLimit = opts.resourceLimit ?? 200;
 
-  const projectsSnap = await db
-    .collection('projects')
-    .limit(projectLimit)
-    .get();
-
   let scanned = 0;
   let expired = 0;
   let notified = 0;
   let findingsCreated = 0;
   const nowIso = now.toISOString();
 
-  for (const projectDoc of projectsSnap.docs) {
-    const projectId = projectDoc.id;
-    // Tenant fallback mirrors routes/maintenance.ts (codex round-5 P2):
-    // empty-string tenantId must NOT produce `tenants//projects/...`.
-    const projectData = projectDoc.data() as { tenantId?: unknown };
-    const rawTenantId = projectData?.tenantId;
-    const tenantId =
-      typeof rawTenantId === 'string' && rawTenantId.trim().length > 0
-        ? rawTenantId.trim()
-        : projectId;
+  // V2: paginate ALL projects (never cap silently at projectLimit).
+  let projectQuery = db.collection('projects').orderBy('__name__').limit(projectLimit);
+  while (true) {
+    const projectsSnap = await projectQuery.get();
+    for (const projectDoc of projectsSnap.docs) {
+      const projectId = projectDoc.id;
+      // Tenant fallback mirrors routes/maintenance.ts (codex round-5 P2):
+      // empty-string tenantId must NOT produce `tenants//projects/...`.
+      const projectData = projectDoc.data() as { tenantId?: unknown };
+      const rawTenantId = projectData?.tenantId;
+      const tenantId =
+        typeof rawTenantId === 'string' && rawTenantId.trim().length > 0
+          ? rawTenantId.trim()
+          : projectId;
 
-    const resourcesSnap = await db
-      .collection(
-        `tenants/${tenantId}/projects/${projectId}/emergency_brigade`,
-      )
-      .where('docType', '==', 'resource')
-      .limit(resourceLimit)
-      .get();
+      const brigadePath = `tenants/${tenantId}/projects/${projectId}/emergency_brigade`;
+      // V2: paginate ALL brigade resources (never cap silently at resourceLimit).
+      let resourceQuery = db
+        .collection(brigadePath)
+        .where('docType', '==', 'resource')
+        .orderBy('__name__')
+        .limit(resourceLimit);
 
-    for (const resourceDoc of resourcesSnap.docs) {
-      scanned += 1;
-      const r = resourceDoc.data() as {
-        kind?: string;
-        location?: string;
-        nextExpirationAt?: string | null;
-        expiryFindingAt?: string;
-      };
+      while (true) {
+        const resourcesSnap = await resourceQuery.get();
+        for (const resourceDoc of resourcesSnap.docs) {
+          scanned += 1;
+          const r = resourceDoc.data() as {
+            kind?: string;
+            location?: string;
+            nextExpirationAt?: string | null;
+            expiryFindingAt?: string;
+          };
 
-      // Defensive: only act on a string ISO date that's strictly past.
-      if (!r.nextExpirationAt || typeof r.nextExpirationAt !== 'string') {
-        continue;
-      }
-      if (r.nextExpirationAt >= nowIso) continue;
-      // Idempotency marker — this expiry was already processed.
-      if (typeof r.expiryFindingAt === 'string' && r.expiryFindingAt) continue;
+          // Defensive: only act on a string ISO date that's strictly past.
+          if (!r.nextExpirationAt || typeof r.nextExpirationAt !== 'string') {
+            continue;
+          }
+          if (r.nextExpirationAt >= nowIso) continue;
+          // Idempotency marker — this expiry was already processed.
+          if (typeof r.expiryFindingAt === 'string' && r.expiryFindingAt) continue;
 
-      const kind = r.kind ?? 'extinguisher';
-      const kindLabel = KIND_LABELS_CL[kind] ?? 'Recurso de emergencia';
-      const locationLabel = r.location ?? 'ubicación no registrada';
-      const findingId = `brigade-expiry_${resourceDoc.id}`;
-
-      // Finding FIRST: if this write throws, the marker is not stamped
-      // and the next pass retries the whole unit of work.
-      const findingCreated = await ensureExpiryFinding(
-        db,
-        projectId,
-        findingId,
-        now,
-        {
-          title: `Recurso de emergencia vencido: ${kindLabel} — ${locationLabel}`,
-          description:
-            `El recurso "${kindLabel}" ubicado en ${locationLabel} tiene su ` +
-            `carga/certificación vencida desde el ` +
-            `${formatDateCl(r.nextExpirationAt)}. Recargar o recertificar el ` +
-            `equipo y registrar la inspección en el módulo de brigada.`,
-          priority: priorityForKind(kind),
-          source: 'brigade_resource_expiry',
-          extra: {
+          const kind = r.kind ?? 'extinguisher';
+          const kindLabel = KIND_LABELS_CL[kind] ?? 'Recurso de emergencia';
+          const locationLabel = r.location ?? 'ubicación no registrada';
+          const findingId = `brigade-expiry_${resourceDoc.id}`;
+          const markerPayload = {
+            kind: 'brigade.resource_expired',
+            projectId,
             resourceId: resourceDoc.id,
-            resourceKind: kind,
-            location: r.location ?? null,
-            nextExpirationAt: r.nextExpirationAt,
-          },
-        },
-      );
-      if (findingCreated) findingsCreated += 1;
-
-      // Stamp the marker so the next pass doesn't re-notify.
-      await resourceDoc.ref.update({ expiryFindingAt: nowIso });
-      expired += 1;
-
-      // Fase 3 (2026-12-27) — emitir el nodo `brigade-resource-expired` al grafo.
-      // Va ANTES del audit_logs para que la auditoría registre la mutación ya
-      // hecha (CLAUDE.md #3). Best-effort y fault-isolated: el finding y el
-      // marker ya quedaron hechos — un fallo del grafo no revierte nada. El
-      // marker expiryFindingAt hace el barrido idempotente (un nodo por recurso).
-      try {
-        const zkNodePayload: RiskNodePayload = {
-          title: `Recurso de emergencia vencido: ${kindLabel}`,
-          description:
-            `El recurso "${kindLabel}" ubicado en ${locationLabel} tiene su ` +
-            `carga/certificación vencida desde el ` +
-            `${formatDateCl(r.nextExpirationAt)}. Recargar o recertificar el ` +
-            `equipo y registrar la inspección en el módulo de brigada.`,
-          type: 'brigade-resource-expired',
-          severity: CRITICAL_KINDS.has(kind) ? 'high' : 'medium',
-          metadata: {
-            resourceId: resourceDoc.id,
-            resourceKind: kind,
-            location: r.location ?? null,
-            nextExpirationAt: r.nextExpirationAt,
             findingId,
-            expiredDetectedAt: nowIso,
-          },
-          connections: [],
-          references: [],
-        };
-        await serverWriteNodes(
-          [zkNodePayload],
-          { projectId },
-          { createdBy: 'system', createdByEmail: null },
-        );
-      } catch (zkErr) {
-        logger.warn?.('brigade_resource_expired.zk_node_write_failed', {
-          projectId,
-          resourceId: resourceDoc.id,
-          err: String(zkErr),
-        });
-      }
+          };
+          const markerRef = db
+            .collection('projects')
+            .doc(projectId)
+            .collection('expiry_escalation_markers')
+            .doc(findingId);
 
-      // Audit row — server-stamped, no req context (mirrors ppe.expired).
-      await db.collection('audit_logs').add({
-        action: 'brigade.resource_expired',
-        module: 'emergencyBrigade',
-        details: {
-          projectId,
-          resourceId: resourceDoc.id,
-          kind,
-          location: r.location ?? null,
-          nextExpirationAt: r.nextExpirationAt,
-          findingId,
-          findingCreated,
-        },
-        userId: null,
-        userEmail: null,
-        projectId,
-        timestamp: nowIso,
-      });
+          // V1 (at-least-once): claim BEFORE notifying and BEFORE stamping
+          // `expiryFindingAt`. On crash or total FCM failure, the resource
+          // stays unstamped so the next sweep retries after the lease.
+          const claimOutcome = await claimEscalationMarker({
+            db,
+            markerRef,
+            payload: markerPayload,
+            now,
+          });
+          if (claimOutcome === 'in-flight') {
+            continue;
+          }
 
-      // In-app notification doc (reliable channel even if push is muted).
-      await db
-        .collection('projects')
-        .doc(projectId)
-        .collection('notifications')
-        .add({
-          kind: 'brigade.resource_expired',
-          createdAt: nowIso,
-          read: false,
-          title: 'Recurso de emergencia vencido',
-          body: `${kindLabel} en ${locationLabel} venció el ${formatDateCl(r.nextExpirationAt)}.`,
-          resourceId: resourceDoc.id,
-          resourceKind: kind,
-          findingId,
-        });
-
-      // Best-effort supervisor push — failures must NOT abort the scan.
-      try {
-        const pushResult = await notifySupervisors({
-          projectId,
-          payload: {
-            title: 'Recurso de emergencia vencido',
-            body: `${kindLabel} en ${locationLabel} venció el ${formatDateCl(r.nextExpirationAt)}. Hallazgo creado.`,
-            data: {
-              kind: 'brigade.resource_expired',
-              resourceId: resourceDoc.id,
-              findingId,
+          // Finding FIRST (deterministic; safe on retry).
+          const findingCreated = await ensureExpiryFinding(
+            db,
+            projectId,
+            findingId,
+            now,
+            {
+              title: `Recurso de emergencia vencido: ${kindLabel} — ${locationLabel}`,
+              description:
+                `El recurso "${kindLabel}" ubicado en ${locationLabel} tiene su ` +
+                `carga/certificación vencida desde el ` +
+                `${formatDateCl(r.nextExpirationAt)}. Recargar o recertificar el ` +
+                `equipo y registrar la inspección en el módulo de brigada.`,
+              priority: priorityForKind(kind),
+              source: 'brigade_resource_expiry',
+              extra: {
+                resourceId: resourceDoc.id,
+                resourceKind: kind,
+                location: r.location ?? null,
+                nextExpirationAt: r.nextExpirationAt,
+              },
             },
-          },
-          db,
-          messaging,
-        });
-        notified += pushResult.notified;
-      } catch (err) {
-        logger.warn('brigade_expiry.notify_failed', {
-          resourceId: resourceDoc.id,
-          err: String(err),
-        });
+          );
+          if (findingCreated) findingsCreated += 1;
+
+          if (claimOutcome === 'claimed') {
+            // Deterministic in-app notification doc so retries never duplicate.
+            await db
+              .collection('projects')
+              .doc(projectId)
+              .collection('notifications')
+              .doc(findingId)
+              .set(
+                {
+                  kind: 'brigade.resource_expired',
+                  createdAt: nowIso,
+                  read: false,
+                  title: 'Recurso de emergencia vencido',
+                  body: `${kindLabel} en ${locationLabel} venció el ${formatDateCl(r.nextExpirationAt)}.`,
+                  resourceId: resourceDoc.id,
+                  resourceKind: kind,
+                  findingId,
+                },
+                { merge: true },
+              );
+
+            // Notify supervisors BEFORE stamping expiryFindingAt.
+            try {
+              const pushResult = await notifySupervisors({
+                projectId,
+                payload: {
+                  title: 'Recurso de emergencia vencido',
+                  body: `${kindLabel} en ${locationLabel} venció el ${formatDateCl(r.nextExpirationAt)}. Hallazgo creado.`,
+                  data: {
+                    kind: 'brigade.resource_expired',
+                    resourceId: resourceDoc.id,
+                    findingId,
+                  },
+                },
+                db,
+                messaging,
+              });
+              if (pushResult.failed > 0 && pushResult.notified === 0) {
+                logger.warn('brigade_expiry.notify_all_failed', {
+                  resourceId: resourceDoc.id,
+                  failed: pushResult.failed,
+                });
+                continue;
+              }
+              notified += pushResult.notified;
+            } catch (err) {
+              logger.warn('brigade_expiry.notify_failed', {
+                resourceId: resourceDoc.id,
+                err: String(err),
+              });
+              continue;
+            }
+
+            await markEscalationDelivered(markerRef, markerPayload, now);
+          }
+
+          // Stamp the marker only after delivery is recorded (or on crash
+          // recovery when claimOutcome === 'already-delivered').
+          await resourceDoc.ref.update({ expiryFindingAt: nowIso });
+          expired += 1;
+
+          // Fase 3 (2026-12-27) — emitir el nodo `brigade-resource-expired` al grafo.
+          // Best-effort y fault-isolated: el finding y el marker ya quedaron hechos.
+          try {
+            const zkNodePayload: RiskNodePayload = {
+              title: `Recurso de emergencia vencido: ${kindLabel}`,
+              description:
+                `El recurso "${kindLabel}" ubicado en ${locationLabel} tiene su ` +
+                `carga/certificación vencida desde el ` +
+                `${formatDateCl(r.nextExpirationAt)}. Recargar o recertificar el ` +
+                `equipo y registrar la inspección en el módulo de brigada.`,
+              type: 'brigade-resource-expired',
+              severity: CRITICAL_KINDS.has(kind) ? 'high' : 'medium',
+              metadata: {
+                resourceId: resourceDoc.id,
+                resourceKind: kind,
+                location: r.location ?? null,
+                nextExpirationAt: r.nextExpirationAt,
+                findingId,
+                expiredDetectedAt: nowIso,
+              },
+              connections: [],
+              references: [],
+            };
+            await serverWriteNodes(
+              [zkNodePayload],
+              { projectId },
+              { createdBy: 'system', createdByEmail: null },
+            );
+          } catch (zkErr) {
+            logger.warn?.('brigade_resource_expired.zk_node_write_failed', {
+              projectId,
+              resourceId: resourceDoc.id,
+              err: String(zkErr),
+            });
+          }
+
+          // Audit row — server-stamped, no req context (mirrors ppe.expired).
+          await db.collection('audit_logs').add({
+            action: 'brigade.resource_expired',
+            module: 'emergencyBrigade',
+            details: {
+              projectId,
+              resourceId: resourceDoc.id,
+              kind,
+              location: r.location ?? null,
+              nextExpirationAt: r.nextExpirationAt,
+              findingId,
+              findingCreated,
+            },
+            userId: null,
+            userEmail: null,
+            projectId,
+            timestamp: nowIso,
+          });
+        }
+
+        if (resourcesSnap.docs.length < resourceLimit) break;
+        const lastResource = resourcesSnap.docs[resourcesSnap.docs.length - 1];
+        resourceQuery = db
+          .collection(brigadePath)
+          .where('docType', '==', 'resource')
+          .orderBy('__name__')
+          .startAfter(lastResource)
+          .limit(resourceLimit);
       }
     }
+
+    if (projectsSnap.docs.length < projectLimit) break;
+    const lastProject = projectsSnap.docs[projectsSnap.docs.length - 1];
+    projectQuery = db
+      .collection('projects')
+      .orderBy('__name__')
+      .startAfter(lastProject)
+      .limit(projectLimit);
   }
 
   return { scanned, expired, notified, findingsCreated };
