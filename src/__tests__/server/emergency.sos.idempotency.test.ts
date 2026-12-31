@@ -16,6 +16,7 @@
 //   • non-2xx is NOT cached (a failed SOS stays retryable against fresh state)
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import request from 'supertest';
 
@@ -140,7 +141,10 @@ vi.mock('../../services/email/templates.js', () => ({
 // ── import the REAL router AFTER mocks ──────────────────────────────────────
 import emergencyRouter, { __clearUserTokenCache } from '../../server/routes/emergency.js';
 import { createFakeFirestore } from '../helpers/fakeFirestore';
-import { IDEMPOTENCY_CACHE_COLLECTION } from '../../server/middleware/idempotencyKey.js';
+import {
+  IDEMPOTENCY_CACHE_COLLECTION,
+  IDEMPOTENCY_STATE_IN_FLIGHT,
+} from '../../server/middleware/idempotencyKey.js';
 
 function buildApp() {
   const app = express();
@@ -318,5 +322,51 @@ describe('POST /api/emergency/sos — server-side idempotency (§3.1 #5 VIDA)', 
     expect(r2.headers['idempotent-replayed']).toBeUndefined();
     expect(r2.body.alertId).not.toBe(r1.body.alertId);
     expect(docsUnder(H.db!, 'emergency_alerts')).toHaveLength(2);
+  });
+
+  it('V3/V4: reclaims an abandoned in_flight claim older than 5s after an owner pod crash', async () => {
+    const app = buildApp();
+    const rawKey = 'evt-stale-crash';
+    const cacheKey = createHash('sha256').update(`u1:${rawKey}`).digest('hex');
+    H.db!._seed(`${IDEMPOTENCY_CACHE_COLLECTION}/${cacheKey}`, {
+      state: IDEMPOTENCY_STATE_IN_FLIGHT,
+      fingerprint: 'any',
+      claimedAtMs: Date.now() - 5_500,
+      expiresAt: { toMillis: () => Date.now() + 60_000 },
+    });
+
+    const res = await request(app)
+      .post(SOS)
+      .set('x-test-uid', 'u1')
+      .set('Idempotency-Key', rawKey)
+      .send(BODY);
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(docsUnder(H.db!, 'emergency_alerts')).toHaveLength(1);
+    expect(H.fcmSendEach).toHaveBeenCalledTimes(1);
+  });
+
+  it('V3/V4: still returns 409 for a fresh in_flight claim within the 5s lease window', async () => {
+    const app = buildApp();
+    const rawKey = 'evt-fresh-inflight';
+    const cacheKey = createHash('sha256').update(`u1:${rawKey}`).digest('hex');
+    H.db!._seed(`${IDEMPOTENCY_CACHE_COLLECTION}/${cacheKey}`, {
+      state: IDEMPOTENCY_STATE_IN_FLIGHT,
+      fingerprint: 'any',
+      claimedAtMs: Date.now() - 1_000,
+      expiresAt: { toMillis: () => Date.now() + 60_000 },
+    });
+
+    const res = await request(app)
+      .post(SOS)
+      .set('x-test-uid', 'u1')
+      .set('Idempotency-Key', rawKey)
+      .send(BODY);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('idempotency_in_flight');
+    expect(docsUnder(H.db!, 'emergency_alerts')).toHaveLength(0);
+    expect(H.fcmSendEach).not.toHaveBeenCalled();
   });
 });
