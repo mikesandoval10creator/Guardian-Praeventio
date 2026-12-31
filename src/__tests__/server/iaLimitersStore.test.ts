@@ -139,4 +139,11 @@ describe('IA limiters — Firestore store injection (audit ia-limiters-store)', 
     // express-rate-limit reads (a no-op store would never 429).
     expect((await request(app).get('/probe')).status).toBe(429);
   });
+
+  it('builds Firestore-backed stores for Cloud Run shared prefixes (mcp-app, zk-write, ai-feedback, erp-sync)', () => {
+    process.env.PRAEVENTIO_FORCE_IA_FS_STORE = '1';
+    for (const prefix of ['mcp-app:', 'zk-write-uid:', 'ai-feedback-uid:', 'erp-sync-uid:']) {
+      expect(makeIaRateLimitStore(prefix)).toBeInstanceOf(FirestoreRateLimitStore);
+    }
+  });
 });

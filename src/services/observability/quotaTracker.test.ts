@@ -113,6 +113,11 @@ vi.mock('firebase-admin', () => {
   };
 });
 
+vi.mock('firebase-admin/firestore', () => ({
+  getFirestore: () => mocks.firestoreFactory(),
+  FieldValue: mocks.FieldValue,
+}));
+
 vi.mock('../../utils/logger', () => ({
   logger: {
     info: vi.fn(),
@@ -130,6 +135,9 @@ import {
   getUsage,
   todayUtc,
   normalizeTier,
+  DIAMOND_ALERT_THRESHOLD_USD,
+  DEFAULT_DIAMOND_HARD_CAP_USD,
+  DEFAULT_DIAMOND_HARD_CAP_REQUESTS,
 } from './quotaTracker.js';
 
 beforeEach(() => {
@@ -252,16 +260,59 @@ describe('checkQuotaLimit', () => {
     expect(check.reason).toBe('cost_exceeded');
   });
 
-  it('does not enforce a hard ceiling for diamond tier', async () => {
+  it('allows diamond above soft alert ($500) but blocks at configurable hard cap ($1000 default)', async () => {
     const date = todayUtc();
-    // 10k requests, each estimated at $1 — well past every other tier
-    // ceiling. Diamond should still be allowed.
-    for (let i = 0; i < 10; i += 1) {
-      await trackGeminiUsage('tenant-A', 1000, 100, { date });
+    // $600 > soft alert ($500) but < hard cap ($1000) → still allowed
+    await trackGeminiUsage('tenant-A', 1000, DIAMOND_ALERT_THRESHOLD_USD + 100, { date });
+    const soft = await checkQuotaLimit('tenant-A', 'diamond', { date });
+    expect(soft.allowed).toBe(true);
+    expect(soft.limit).toBe(DEFAULT_DIAMOND_HARD_CAP_REQUESTS);
+
+    // Push past $1000 default hard cap → blocked with cost_exceeded
+    await trackGeminiUsage('tenant-A', 1000, DEFAULT_DIAMOND_HARD_CAP_USD, { date });
+    const hard = await checkQuotaLimit('tenant-A', 'diamond', { date });
+    expect(hard.allowed).toBe(false);
+    expect(hard.reason).toBe('cost_exceeded');
+  });
+
+  it('enforces DIAMOND_HARD_CAP_USD env override when set', async () => {
+    const date = todayUtc();
+    const prev = process.env.DIAMOND_HARD_CAP_USD;
+    process.env.DIAMOND_HARD_CAP_USD = '250';
+    try {
+      await trackGeminiUsage('tenant-D', 1000, 300, { date });
+      const check = await checkQuotaLimit('tenant-D', 'diamond', { date });
+      expect(check.allowed).toBe(false);
+      expect(check.reason).toBe('cost_exceeded');
+    } finally {
+      if (prev === undefined) delete process.env.DIAMOND_HARD_CAP_USD;
+      else process.env.DIAMOND_HARD_CAP_USD = prev;
     }
-    const check = await checkQuotaLimit('tenant-A', 'diamond', { date });
-    expect(check.allowed).toBe(true);
-    expect(check.limit).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('blocks a runaway agentKey in checkQuotaLimit before exhausting tenant quota', async () => {
+    const date = todayUtc();
+    const agentKey = {
+      id: 'agentkey-loop',
+      tenantId: 'tenant-A',
+      ownerUid: 'owner-1',
+      keyHash: 'h',
+      keyPrefix: 'agk_test_000',
+      scopes: ['suite.all'],
+      dailyRequestCap: 5,
+      dailyCostUsdCap: 10,
+      ratePerMin: 10,
+      status: 'paused' as const,
+      createdAt: 0,
+      updatedAt: 0,
+    };
+    const check = await checkQuotaLimit('tenant-A', 'gold', { date, agentKey });
+    expect(check.allowed).toBe(false);
+    expect(check.reason).toBe('agent_paused');
+
+    // Tenant itself remains allowed for human requests
+    const humanCheck = await checkQuotaLimit('tenant-A', 'gold', { date });
+    expect(humanCheck.allowed).toBe(true);
   });
 });
 
