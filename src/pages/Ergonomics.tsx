@@ -1,4 +1,4 @@
-import React, { useState, lazy, Suspense } from 'react';
+import React, { useMemo, useState, lazy, Suspense } from 'react';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { 
@@ -18,14 +18,75 @@ import {
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
-import { NodeType, Worker } from '../types';
+import { NodeType, Worker, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { AddErgonomicsModal } from '../components/ergonomics/AddErgonomicsModal';
 const AIPostureAnalysisModal = lazy(() => import('../components/ergonomics/AIPostureAnalysisModal').then(m => ({ default: m.AIPostureAnalysisModal })));
+
+export const ERGO_ASSESSMENT_ZK_KINDS = new Set(['ergonomics-assessment']);
+
+export const ERGO_OVEREXERTION_ZK_KINDS = new Set([
+  'overexertion-event',
+  'vibration-overexposure-event',
+]);
+
+export const ERGO_FATIGUE_ZK_KINDS = new Set([
+  'circadian-alertness-assessment',
+  'respirator-alert',
+]);
+
+export interface ErgonomicsZkSummary {
+  assessments: number;
+  overexertion: number;
+  fatigue: number;
+  total: number;
+}
+
+export function summarizeErgonomicsZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): ErgonomicsZkSummary {
+  if (!projectId) {
+    return { assessments: 0, overexertion: 0, fatigue: 0, total: 0 };
+  }
+  let assessments = 0;
+  let overexertion = 0;
+  let fatigue = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (ERGO_ASSESSMENT_ZK_KINDS.has(resolved)) assessments += 1;
+    else if (ERGO_OVEREXERTION_ZK_KINDS.has(resolved)) overexertion += 1;
+    else if (ERGO_FATIGUE_ZK_KINDS.has(resolved)) fatigue += 1;
+  }
+  return {
+    assessments,
+    overexertion,
+    fatigue,
+    total: assessments + overexertion + fatigue,
+  };
+}
 
 export function Ergonomics() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { nodes, loading } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeErgonomicsZkNodes(nodes, selectedProject?.id ?? null),
+    [nodes, selectedProject?.id],
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAIModalOpen, setIsAIModalOpen] = useState(false);
@@ -83,6 +144,20 @@ export function Ergonomics() {
           </button>
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="ergonomics-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK de ergonomía:
+          </span>
+          <span>Evaluaciones REBA/RULA: {zkSummary.assessments}</span>
+          <span>Sobreesfuerzo/Vibración: {zkSummary.overexertion}</span>
+          <span>Fatiga/Circadiano: {zkSummary.fatigue}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 sm:gap-8">
         {/* Main Assessments List */}

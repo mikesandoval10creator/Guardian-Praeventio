@@ -14,6 +14,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { NodeType, type RiskNode } from '../types';
 
 // ─── i18n: resolve `medicine.*` keys against the REAL es-CL locale so the
 //     assertions run against the actual user-facing copy (not echoed keys).
@@ -46,8 +47,9 @@ vi.mock('framer-motion', () => {
 
 // ─── Data boundary ───────────────────────────────────────────────────────────
 const addNodeMock = vi.fn(async () => ({ id: 'node-ds67' }));
+let mockZkNodes: RiskNode[] = [];
 vi.mock('../hooks/useRiskEngine', () => ({
-  useRiskEngine: () => ({ nodes: [], loading: false, addNode: addNodeMock }),
+  useRiskEngine: () => ({ nodes: mockZkNodes, loading: false, addNode: addNodeMock }),
 }));
 
 let mockProject: { id: string; name: string } | null = null;
@@ -88,10 +90,31 @@ vi.mock('../components/health/OccupationalContextBundleCard', () => ({
   OccupationalContextBundleCard: () => null,
 }));
 
-import { Medicine } from './Medicine';
+import { Medicine, summarizeMedicineZkNodes } from './Medicine';
+
+function makeMedZkNode(
+  id: string,
+  projectId: string,
+  canonicalKind: string,
+  useSourceType = false,
+): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.MEDICINE,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
 
 beforeEach(() => {
   mockProject = { id: 'p-1', name: 'Faena Norte' };
+  mockZkNodes = [];
   addNodeMock.mockClear();
 });
 afterEach(cleanup);
@@ -138,5 +161,45 @@ describe('<Medicine /> DS 67 modal wiring', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Cerrar/i }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+describe('<Medicine /> ZK summary receiver (ADR 0012)', () => {
+  it('hides medicine-zk-summary when there are no matching ZK nodes', () => {
+    mockZkNodes = [makeMedZkNode('n-other', 'p-1', 'permit-issued')];
+    render(<Medicine />);
+    expect(screen.getByTestId('medical-disclaimer')).toBeInTheDocument();
+    expect(screen.queryByTestId('medicine-zk-summary')).toBeNull();
+  });
+
+  it('renders aggregate non-clinical medicine-zk-summary with alias resolution and project isolation', () => {
+    mockZkNodes = [
+      makeMedZkNode('o1', 'p-1', 'pulmonary-altitude'),
+      makeMedZkNode('o2', 'p-1', 'circadian-alertness-assessment', true),
+      makeMedZkNode('c1', 'p-1', 'first-aid-event'),
+      makeMedZkNode('x1', 'p-2', 'medevac-dispatched'),
+    ];
+    render(<Medicine />);
+    expect(screen.getByTestId('medical-disclaimer')).toBeInTheDocument();
+    const strip = screen.getByTestId('medicine-zk-summary');
+    expect(strip.textContent).toContain('Señales fatiga/altura: 2');
+    expect(strip.textContent).toContain('Primeros auxilios/Medevac: 1');
+  });
+
+  it('summarizeMedicineZkNodes returns zeros without projectId and ignores clinical/unrelated kinds', () => {
+    const nodes = [
+      makeMedZkNode('o1', 'p-1', 'altitude-hypoxia-risk'),
+      makeMedZkNode('c1', 'p-1', 'historial-medico-ocupacional'),
+    ];
+    expect(summarizeMedicineZkNodes(nodes, null)).toEqual({
+      occupationalSignals: 0,
+      incidentCareSignals: 0,
+      total: 0,
+    });
+    expect(summarizeMedicineZkNodes(nodes, 'p-1')).toEqual({
+      occupationalSignals: 1,
+      incidentCareSignals: 0,
+      total: 1,
+    });
   });
 });
