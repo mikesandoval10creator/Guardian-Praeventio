@@ -11,6 +11,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: null }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 vi.mock('../components/contractors/ContractorPerformanceDashboard', () => ({
   ContractorPerformanceDashboard: () => null,
 }));

@@ -53,6 +53,9 @@ let mockSelectedProject: { id: string; name: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 // Local store: keep the legacy view empty so the test isolates the server
 // section. `subscribeObligations` fires the callback with [] then returns an

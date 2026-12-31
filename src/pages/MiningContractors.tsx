@@ -9,7 +9,7 @@
 // sobre un estado local seedeado con un contratista de ejemplo + permite
 // generar PDFs reales contra `downloadDs76Pdf`.
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import {
@@ -31,6 +31,12 @@ import {
   resolveSgsstAccreditation,
 } from '../utils/ds76MiningContractor';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { ContractorPerformanceDashboard } from '../components/contractors/ContractorPerformanceDashboard';
 import { ContractorRiskRanking } from '../components/contractors/ContractorRiskRanking';
 
@@ -84,9 +90,74 @@ const ALL_STANDARDS: Ds76SgsstStandard[] = [
   'ninguno',
 ];
 
+const MINING_DS76_NORM_KINDS = new Set([
+  'norma-DS-76',
+  'norma-DS-76-Art-3',
+  'norma-DS-76-Art-7',
+  'norma-DS-132',
+]);
+
+const MINING_CREDENTIAL_KINDS = new Set([
+  'subcontractor-credential',
+  'visitor-induction',
+  'worker-altitude-clearance',
+]);
+
+const MINING_PERMIT_KINDS = new Set([
+  'permit-issued',
+  'permit-expired',
+  'permit-revoked',
+]);
+
+export interface MiningContractorsZkSummary {
+  total: number;
+  ds76Norms: number;
+  credentialsAndInductions: number;
+  permits: number;
+}
+
+export function summarizeMiningContractorsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): MiningContractorsZkSummary {
+  let ds76Norms = 0;
+  let credentialsAndInductions = 0;
+  let permits = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (MINING_DS76_NORM_KINDS.has(kind)) {
+      ds76Norms += 1;
+    } else if (MINING_CREDENTIAL_KINDS.has(kind)) {
+      credentialsAndInductions += 1;
+    } else if (MINING_PERMIT_KINDS.has(kind)) {
+      permits += 1;
+    }
+  }
+
+  return {
+    total: ds76Norms + credentialsAndInductions + permits,
+    ds76Norms,
+    credentialsAndInductions,
+    permits,
+  };
+}
+
 export function MiningContractors() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const contractorsZkSummary = useMemo(
+    () => summarizeMiningContractorsZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [contractors, setContractors] = useState<Ds76Input[]>([emptyContractor()]);
   const [activeIdx, setActiveIdx] = useState(0);
 
@@ -138,6 +209,32 @@ export function MiningContractors() {
           </p>
         </div>
       </div>
+
+      {contractorsZkSummary.total > 0 && (
+        <div
+          data-testid="mining-contractors-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Señales DS 76 en grafo ({contractorsZkSummary.total})
+          </span>
+          {contractorsZkSummary.ds76Norms > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Normas DS 76/DS 132: {contractorsZkSummary.ds76Norms}
+            </span>
+          )}
+          {contractorsZkSummary.credentialsAndInductions > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Credenciales/Inducciones: {contractorsZkSummary.credentialsAndInductions}
+            </span>
+          )}
+          {contractorsZkSummary.permits > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Permisos: {contractorsZkSummary.permits}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         {/* Sidebar list */}

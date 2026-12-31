@@ -6,7 +6,11 @@ import { Card, Button } from '../components/shared/Card';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { logger } from '../utils/logger';
 // 16th wave (Bucket B) analytics: catalog row 69 — fire
 // `emergency.evacuation.started` when the A* route calculation kicks off,
@@ -90,6 +94,67 @@ export function deriveEvacuationInstructions(path: { x: number; y: number }[]): 
   return steps;
 }
 
+const EVAC_ROUTES_SAFE_ZONE_KINDS = new Set([
+  'site-via-evacuacion',
+  'site-punto-encuentro',
+  'site-zona-segura',
+  'site-helipuerto',
+]);
+
+const EVAC_ROUTES_EVENT_KINDS = new Set([
+  'evacuation-triggered',
+  'evacuation-completed',
+  'shelter-in-place-triggered',
+  'seismic-event',
+  'tsunami-warning',
+]);
+
+const EVAC_ROUTES_PLAN_KINDS = new Set([
+  'plan-evacuacion',
+  'simulacro-evacuacion',
+]);
+
+export interface EvacuationRoutesZkSummary {
+  total: number;
+  safeZones: number;
+  activeEvents: number;
+  plansAndDrills: number;
+}
+
+export function summarizeEvacuationRoutesZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): EvacuationRoutesZkSummary {
+  let safeZones = 0;
+  let activeEvents = 0;
+  let plansAndDrills = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (EVAC_ROUTES_SAFE_ZONE_KINDS.has(kind)) {
+      safeZones += 1;
+    } else if (EVAC_ROUTES_EVENT_KINDS.has(kind)) {
+      activeEvents += 1;
+    } else if (EVAC_ROUTES_PLAN_KINDS.has(kind)) {
+      plansAndDrills += 1;
+    }
+  }
+
+  return {
+    total: safeZones + activeEvents + plansAndDrills,
+    safeZones,
+    activeEvents,
+    plansAndDrills,
+  };
+}
+
 export function EvacuationRoutes() {
   const { t } = useTranslation();
   const [isCalculating, setIsCalculating] = useState(false);
@@ -112,7 +177,11 @@ export function EvacuationRoutes() {
 
   const { selectedProject } = useProject();
   const { user } = useFirebase();
-  const { addNode } = useRiskEngine();
+  const { addNode, nodes: zkNodes = [] } = useRiskEngine();
+  const evacZkSummary = useMemo(
+    () => summarizeEvacuationRoutesZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
 
   // Generate a simple 10x10 grid with some obstacles
   useEffect(() => {
@@ -321,6 +390,32 @@ export function EvacuationRoutes() {
           </div>
         )}
       </div>
+
+      {evacZkSummary.total > 0 && (
+        <div
+          data-testid="evacuation-routes-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK de evacuación ({evacZkSummary.total})
+          </span>
+          {evacZkSummary.safeZones > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Puntos/Rutas seguras: {evacZkSummary.safeZones}
+            </span>
+          )}
+          {evacZkSummary.activeEvents > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Eventos evacuación/sísmicos: {evacZkSummary.activeEvents}
+            </span>
+          )}
+          {evacZkSummary.plansAndDrills > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Planes/Simulacros: {evacZkSummary.plansAndDrills}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Map View */}
