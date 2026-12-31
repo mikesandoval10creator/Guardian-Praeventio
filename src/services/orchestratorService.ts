@@ -1,5 +1,6 @@
 import { WeatherData, SeismicData, EnvironmentContext } from '../types';
 import type {
+  OrchestratorAiZkNodeType,
   OrchestratorHazardZkNodeType,
   RiskNodePayload,
   RiskNodeSeverity,
@@ -117,6 +118,75 @@ export function buildOrchestratorHazardZkSignal(input: {
         ? input.measuredValue
         : null,
       unit: input.unit?.trim() || null,
+    },
+    connections: [projectId],
+    references: [meta.reference],
+  };
+}
+
+export const ORCHESTRATOR_AI_NODE_META: Readonly<
+  Record<
+    OrchestratorAiZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'ai-prediction-accident': { title: 'Predicción AI de probabilidad de accidente', reference: 'internal', defaultSeverity: 'medium' },
+  'ai-prediction-equipment-failure': { title: 'Predicción AI de falla de equipo', reference: 'internal', defaultSeverity: 'medium' },
+  'ai-prediction-weather': { title: 'Predicción AI acoplada al clima', reference: 'internal', defaultSeverity: 'medium' },
+  'ai-prediction-fatigue': { title: 'Predicción AI de fatiga del trabajador', reference: 'SUSESO', defaultSeverity: 'medium' },
+  'ai-prediction-non-compliance': { title: 'Predicción AI de no conformidad', reference: 'ISO-45001', defaultSeverity: 'medium' },
+  'ai-alert-acknowledged': { title: 'Alerta AI reconocida por humano', reference: 'internal', defaultSeverity: 'info' },
+  'ai-alert-dismissed': { title: 'Alerta AI descartada por humano', reference: 'internal', defaultSeverity: 'info' },
+  'ai-alert-false-positive-flag': { title: 'Alerta AI marcada como falso positivo', reference: 'internal', defaultSeverity: 'low' },
+  'orchestrator-call-weather': { title: 'Llamada de orchestrator a adaptador meteorológico', reference: 'internal', defaultSeverity: 'info' },
+  'orchestrator-call-seismic': { title: 'Llamada de orchestrator a adaptador sísmico', reference: 'USGS', defaultSeverity: 'info' },
+  'orchestrator-call-aqi': { title: 'Llamada de orchestrator a adaptador AQI', reference: 'EPA', defaultSeverity: 'info' },
+  'gran-maestro-output-json': { title: 'Salida JSON estructurada del Gran Maestro', reference: 'internal', defaultSeverity: 'info' },
+  'embedding-document': { title: 'Embedding vectorial de documento', reference: 'internal', defaultSeverity: 'info' },
+  'embedding-incident-narrative': { title: 'Embedding vectorial de narrativa de incidente', reference: 'internal', defaultSeverity: 'info' },
+  'embedding-image': { title: 'Embedding vectorial de imagen', reference: 'internal', defaultSeverity: 'info' },
+  'cluster-similar-incidents': { title: 'Cluster de incidentes similares', reference: 'internal', defaultSeverity: 'low' },
+  'cluster-similar-near-misses': { title: 'Cluster de cuasi-accidentes similares', reference: 'internal', defaultSeverity: 'low' },
+  'anomaly-detection-sensor': { title: 'Anomalía detectada en sensor IoT', reference: 'internal', defaultSeverity: 'high' },
+  'anomaly-detection-behavior': { title: 'Anomalía detectada en comportamiento', reference: 'internal', defaultSeverity: 'medium' },
+  'anomaly-detection-shift': { title: 'Anomalía detectada en patrón de turno', reference: 'internal', defaultSeverity: 'medium' },
+  'forecast-accident-risk-7d': { title: 'Pronóstico de riesgo de accidente a 7 días', reference: 'internal', defaultSeverity: 'medium' },
+  'forecast-fatigue-rolling-72h': { title: 'Pronóstico de fatiga acumulada 72h', reference: 'SUSESO', defaultSeverity: 'medium' },
+  'forecast-weather-coupled-risk': { title: 'Pronóstico de riesgo acoplado al clima', reference: 'internal', defaultSeverity: 'medium' },
+  'forecast-seismic-aftershock': { title: 'Pronóstico de réplicas sísmicas', reference: 'USGS', defaultSeverity: 'medium' },
+  'model-drift-warning': { title: 'Advertencia de drift en modelo desplegado', reference: 'internal', defaultSeverity: 'high' },
+  'model-retrain-event': { title: 'Evento de reentrenamiento de modelo', reference: 'internal', defaultSeverity: 'info' },
+  'model-version-deployed': { title: 'Despliegue de nueva versión de modelo', reference: 'internal', defaultSeverity: 'info' },
+  'feature-flag-experiment': { title: 'Experimento activo vía feature flag', reference: 'internal', defaultSeverity: 'info' },
+  'a-b-test-cohort': { title: 'Cohorte de prueba A/B registrada', reference: 'internal', defaultSeverity: 'info' },
+  'a-b-test-result': { title: 'Resultado de prueba A/B registrado', reference: 'internal', defaultSeverity: 'info' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for orchestrator AI/ML/Forecast/ModelOps events (PR F9-6).
+ * Never embeds personal identifiers, raw prompts, or raw GPS coordinates.
+ */
+export function buildOrchestratorAiZkSignal(input: {
+  projectId: string;
+  kind: OrchestratorAiZkNodeType;
+  severity?: RiskNodeSeverity;
+  score?: number;
+  modelVersion?: string;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = ORCHESTRATOR_AI_NODE_META[input.kind];
+  const description = input.summary?.trim() || `${meta.title} (${meta.reference}).`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'orchestrator-ai',
+      score: typeof input.score === 'number' && Number.isFinite(input.score) ? input.score : null,
+      modelVersion: input.modelVersion?.trim() || null,
     },
     connections: [projectId],
     references: [meta.reference],

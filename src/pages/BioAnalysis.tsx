@@ -9,6 +9,11 @@ import {
   resolveCanonicalKind,
   resolveEffectiveCanonicalKind,
 } from '../services/zettelkasten/canonicalKindAlias';
+import type {
+  BioOccupationalZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from '../services/zettelkasten/types';
 import { CompensatoryExercisesModal } from '../components/bio/CompensatoryExercisesModal';
 import { MedicalIcon } from '../components/medical/MedicalIcon';
 
@@ -96,6 +101,56 @@ export function summarizeBioAnalysisZkNodes(
     ergoCircadian,
     eppInspections,
     total: respiratory + ergoCircadian + eppInspections,
+  };
+}
+
+export const BIO_OCCUPATIONAL_ZK_NODE_META: Readonly<
+  Record<
+    BioOccupationalZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'worker-medical-clearance': { title: 'Aptitud médica ocupacional vigente', reference: 'DS-594', defaultSeverity: 'info' },
+  'worker-altitude-clearance': { title: 'Aptitud médica para altura geográfica (>3000 m)', reference: 'DS-28', defaultSeverity: 'info' },
+  'worker-confined-space-clearance': { title: 'Aptitud para entrada a espacio confinado', reference: 'OSHA-1910-146', defaultSeverity: 'info' },
+  'exam-audiometria': { title: 'Examen ocupacional de audiometría', reference: 'SUSESO', defaultSeverity: 'info' },
+  'exam-espirometria': { title: 'Examen ocupacional de espirometría', reference: 'SUSESO', defaultSeverity: 'info' },
+  'exam-vista': { title: 'Examen ocupacional de visiometría', reference: 'SUSESO', defaultSeverity: 'info' },
+  'exam-altura-geografica': { title: 'Examen pre-ocupacional altura geográfica', reference: 'DS-28', defaultSeverity: 'info' },
+  'exam-musculo-esqueletico': { title: 'Examen musculoesquelético (TMERT)', reference: 'SUSESO', defaultSeverity: 'info' },
+  'exam-psicosensometrico': { title: 'Examen psicosensométrico', reference: 'SUSESO', defaultSeverity: 'info' },
+  'biometric-anomaly': { title: 'Anomalía biométrica agregada (HR/SpO2/HRV)', reference: 'internal', defaultSeverity: 'high' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for occupational clearances/exams (PR F9-6).
+ * Never embeds worker names, RUTs, UIDs, emails, or clinical diagnoses.
+ */
+export function buildBioOccupationalZkSignal(input: {
+  projectId: string;
+  kind: BioOccupationalZkNodeType;
+  status?: 'apto' | 'observado' | 'pendiente';
+  severity?: RiskNodeSeverity;
+  metricCode?: string;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = BIO_OCCUPATIONAL_ZK_NODE_META[input.kind];
+  const status = input.status ?? 'pendiente';
+  const description = input.summary?.trim() || `${meta.title} (${meta.reference}) — estado: ${status}.`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'bio-analysis',
+      status,
+      metricCode: input.metricCode?.trim() || null,
+    },
+    connections: [projectId],
+    references: [meta.reference],
   };
 }
 

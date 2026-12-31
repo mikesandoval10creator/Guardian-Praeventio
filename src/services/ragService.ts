@@ -14,6 +14,59 @@ import { getApps } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import type { CollectionReference, Firestore } from 'firebase-admin/firestore';
 import { getGeminiApiKey } from './ai/geminiApiKey.js';
+import type {
+  RagProvenanceZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from './zettelkasten/types.js';
+
+export const RAG_ZK_NODE_META: Readonly<
+  Record<
+    RagProvenanceZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'rag-citation': { title: 'Cita RAG referenciando nodo normativo', reference: 'RFC-9457', defaultSeverity: 'info' },
+  'rag-chunk-retrieved': { title: 'Fragmento normativo recuperado por RAG', reference: 'RFC-9457', defaultSeverity: 'info' },
+  'rag-context-augmented': { title: 'Contexto aumentado con RAG previo a inferencia', reference: 'RFC-9457', defaultSeverity: 'info' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for RAG provenance events (PR F9-6).
+ * Never embeds raw user prompts, free-text narratives, or internal node secrets.
+ */
+export function buildRagZkSignal(input: {
+  projectId: string;
+  kind: RagProvenanceZkNodeType;
+  sourceCount?: number;
+  minSimilarity?: number;
+  normativeCode?: string;
+  severity?: RiskNodeSeverity;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = RAG_ZK_NODE_META[input.kind];
+  const description = input.summary?.trim() || `${meta.title} (${meta.reference}).`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'rag-service',
+      sourceCount: typeof input.sourceCount === 'number' && Number.isFinite(input.sourceCount)
+        ? input.sourceCount
+        : null,
+      minSimilarity: typeof input.minSimilarity === 'number' && Number.isFinite(input.minSimilarity)
+        ? input.minSimilarity
+        : null,
+      normativeCode: input.normativeCode?.trim() || null,
+    },
+    connections: [projectId],
+    references: [meta.reference],
+  };
+}
 
 interface VectorDocument {
   id: string;

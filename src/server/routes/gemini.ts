@@ -83,6 +83,48 @@ import {
   recordProviderCall,
   SELFHOSTED_CIRCUIT_KEY,
 } from '../../services/ai/providerRouter.js';
+import type {
+  EnvContextSnapshotZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from '../../services/zettelkasten/types.js';
+
+/**
+ * Pure zero-PII ZK payload builder for ask-guardian environmental context snapshots (PR F9-6).
+ * Never embeds raw GPS coordinates or user prompt text.
+ */
+export function buildEnvContextSnapshotZkSignal(input: {
+  projectId: string;
+  hasWeather: boolean;
+  hasSeismic: boolean;
+  severity?: RiskNodeSeverity;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const sources = [
+    input.hasWeather ? 'clima' : null,
+    input.hasSeismic ? 'sismicidad' : null,
+  ].filter((s): s is string => s !== null);
+  const description =
+    input.summary?.trim() ||
+    (sources.length > 0
+      ? `Snapshot de contexto ambiental para ask-guardian (${sources.join(' + ')}).`
+      : 'Snapshot de contexto ambiental para ask-guardian sin fuentes activas.');
+  return {
+    title: 'Snapshot de contexto ambiental (ask-guardian)',
+    description,
+    type: 'env-context-snapshot' as EnvContextSnapshotZkNodeType,
+    severity: input.severity ?? 'info',
+    metadata: {
+      source: 'ask-guardian',
+      hasWeather: input.hasWeather,
+      hasSeismic: input.hasSeismic,
+    },
+    connections: [projectId],
+    references: ['internal'],
+  };
+}
 
 function sentryCapture(
   err: unknown,
