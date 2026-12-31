@@ -6,8 +6,10 @@
 //   1. Form de inputs con valores por defecto razonables.
 //   2. useMemo que llama al generador del registry.
 //   3. Si el nodo se emite, se muestra severidad + descripción + cita
-//      normativa via `cite()` del registry regulatorio (Sprint 28 B1)
-//      y se persiste con `writeNodesDebounced` (cuando hay proyecto).
+//      normativa via `cite()` del registry regulatorio (Sprint 28 B1).
+//   4. Audit-P07: la persistencia con `writeNodesDebounced` es exclusivamente
+//      explícita ("Registrar en grafo") — nunca automática al montar o cambiar
+//      de pestaña, evitando contaminar el grafo con valores por defecto.
 //
 // Categorías:
 //   - Atmósferas: confinedSpaceHVAC, gasDispersionCloud, gasLeakDetection,
@@ -16,7 +18,7 @@
 //   - Estructural: scaffoldWindSuction, slopeStabilityAfterRain
 //   - Aero/Ergo: microWindEnergy, slamPhotogrammetryNode
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Wind,
@@ -147,6 +149,11 @@ interface CalcCardProps {
   icon: React.ComponentType<{ className?: string }>;
   controlId: string;
   node: RiskNodePayload | null;
+  persistId?: string;
+  canPersist?: boolean;
+  persisted?: boolean;
+  validCount?: number;
+  onPersist?: () => void;
   children: React.ReactNode;
 }
 
@@ -166,6 +173,11 @@ const CalcCard: React.FC<CalcCardProps> = ({
   icon: Icon,
   controlId,
   node,
+  persistId,
+  canPersist = false,
+  persisted = false,
+  validCount = 0,
+  onPersist,
   children,
 }) => {
   const citations = useMemo(
@@ -211,6 +223,35 @@ const CalcCard: React.FC<CalcCardProps> = ({
           </p>
         </div>
       )}
+      {onPersist && persistId && validCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/50">
+          {!canPersist ? (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Inicia sesión con un proyecto activo para registrar
+            </span>
+          ) : (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {persisted
+                ? "Registrado en el grafo del proyecto."
+                : `${validCount} nodo(s) listos para registrar.`}
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid={`calc-persist-${persistId}`}
+            disabled={!canPersist}
+            onClick={onPersist}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-11 rounded-lg text-xs font-semibold border transition-colors ${
+              persisted
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                : "bg-[#4db6ac]/10 border-[#4db6ac]/40 text-teal-800 dark:text-teal-200 hover:bg-[#4db6ac]/20"
+            } disabled:opacity-50 disabled:cursor-not-allowed`}
+          >
+            {persisted && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+            {persisted ? "Registrado en grafo" : "Registrar en grafo"}
+          </button>
+        </div>
+      )}
       {citations.length > 0 && (
         <div className="flex items-start gap-2 text-[11px] text-slate-500 dark:text-slate-400">
           <BookOpen className="w-3.5 h-3.5 mt-0.5 shrink-0" />
@@ -248,26 +289,52 @@ const NumInput: React.FC<{
   </label>
 );
 
-// Hook utility — debounced persistence. Single or multiple node payloads.
-function usePersistNodes(nodes: ReadonlyArray<RiskNodePayload | null>): void {
+// Audit-P07 — explicit persistence only (never on mount or tab switch).
+interface ManualPersistHandle {
+  canPersist: boolean;
+  persisted: boolean;
+  validCount: number;
+  persist: () => void;
+}
+
+function useManualNodePersist(
+  nodes: ReadonlyArray<RiskNodePayload | null>,
+): ManualPersistHandle {
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const userUid = user?.uid;
   const projectId = selectedProject?.id;
-  React.useEffect(() => {
-    // Guest/demo mode can calculate safely, but must not enqueue a Firestore
-    // mutation for the read-only demo project. Authenticated users retain the
-    // existing offline-first persistence behavior.
-    if (!projectId || !userUid) return;
-    const valid = nodes.filter((n): n is RiskNodePayload => n !== null);
-    if (valid.length === 0) return;
+  const [persistedKey, setPersistedKey] = useState<string | null>(null);
+
+  const valid = useMemo(
+    () => nodes.filter((n): n is RiskNodePayload => n !== null),
+    [nodes],
+  );
+  const currentKey = useMemo(
+    () =>
+      valid
+        .map((n) => `${n.type}:${n.severity}:${n.title}:${n.description}`)
+        .join("|"),
+    [valid],
+  );
+
+  const canPersist = Boolean(projectId && userUid && valid.length > 0);
+  const persisted = Boolean(currentKey && persistedKey === currentKey);
+
+  const persist = useCallback(() => {
+    if (!projectId || !userUid || valid.length === 0) return;
     writeNodesDebounced(valid, { projectId });
-  }, [nodes, projectId, userUid]);
+    setPersistedKey(currentKey);
+  }, [projectId, userUid, valid, currentKey]);
+
+  return { canPersist, persisted, validCount: valid.length, persist };
 }
 
-function usePersistNode(node: RiskNodePayload | null): void {
+function useManualNodePersistSingle(
+  node: RiskNodePayload | null,
+): ManualPersistHandle {
   const list = useMemo(() => (node ? [node] : []), [node]);
-  usePersistNodes(list);
+  return useManualNodePersist(list);
 }
 
 // ─── Calculators ────────────────────────────────────────────────────────────
@@ -294,7 +361,7 @@ const ConfinedSpaceCalc: React.FC = () => {
       ),
     [volumeM3, relDensity, intakeMs, extractMs, flowM3S, measuredDeltaPa],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Espacio confinado — HVAC ΔP"
@@ -302,6 +369,11 @@ const ConfinedSpaceCalc: React.FC = () => {
       icon={Wind}
       controlId="OPERATIONAL_CONTROL"
       node={node}
+      persistId="confined-space"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput
@@ -376,7 +448,7 @@ const GasDispersionCalc: React.FC = () => {
     () => [node, ...plumeNodes],
     [node, plumeNodes],
   );
-  usePersistNodes(nodesToPersist);
+  const persistence = useManualNodePersist(nodesToPersist);
   return (
     <CalcCard
       title="Dispersión de gas tóxico"
@@ -384,6 +456,11 @@ const GasDispersionCalc: React.FC = () => {
       icon={Wind}
       controlId="EMERGENCY_PREPAREDNESS"
       node={node}
+      persistId="gas-dispersion"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput
@@ -451,7 +528,7 @@ const GasLeakCalc: React.FC = () => {
       ),
     [pA, vA, hA, pB, vB, hB, density, friction, lel],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Fuga en red de gas"
@@ -459,6 +536,11 @@ const GasLeakCalc: React.FC = () => {
       icon={Wind}
       controlId="HAZARD_IDENTIFICATION"
       node={node}
+      persistId="gas-leak"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput label="P_A (Pa)" value={pA} onChange={setPA} step={1000} />
@@ -503,7 +585,7 @@ const MistingCalc: React.FC = () => {
       ),
     [inletA, throatA, deltaP, waterFlow, waterPressure, airFlow],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Supresión de polvo (misting)"
@@ -511,6 +593,11 @@ const MistingCalc: React.FC = () => {
       icon={Wind}
       controlId="OPERATIONAL_CONTROL"
       node={node}
+      persistId="misting"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput label="A inlet (m²)" value={inletA} onChange={setInletA} />
@@ -563,7 +650,7 @@ const RespiratorCalc: React.FC = () => {
       ),
     [flow, resistance, maxDrop, tempC],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Fatiga del respirador"
@@ -571,6 +658,11 @@ const RespiratorCalc: React.FC = () => {
       icon={Activity}
       controlId="COMPETENCE_TRAINING"
       node={node}
+      persistId="respirator"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-2 gap-2">
         <NumInput
@@ -617,7 +709,7 @@ const PulmonaryCalc: React.FC = () => {
     [pef, masl],
   );
   const nodesToPersist = useMemo(() => [node, hypoxiaNode], [node, hypoxiaNode]);
-  usePersistNodes(nodesToPersist);
+  const persistence = useManualNodePersist(nodesToPersist);
   return (
     <CalcCard
       title="Capacidad pulmonar en altitud"
@@ -625,6 +717,11 @@ const PulmonaryCalc: React.FC = () => {
       icon={Activity}
       controlId="COMPETENCE_TRAINING"
       node={node}
+      persistId="pulmonary"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-2 gap-2">
         <NumInput label="PEF (L/min)" value={pef} onChange={setPef} />
@@ -685,7 +782,7 @@ const DikeCalc: React.FC = () => {
     () => [node, ...geotechNodes],
     [node, geotechNodes],
   );
-  usePersistNodes(nodesToPersist);
+  const persistence = useManualNodePersist(nodesToPersist);
   return (
     <CalcCard
       title="Monitor hidrostático dique/tranque"
@@ -693,6 +790,11 @@ const DikeCalc: React.FC = () => {
       icon={Droplets}
       controlId="HAZARD_IDENTIFICATION"
       node={node}
+      persistId="dike"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput label="Altura (m)" value={heightM} onChange={setHeightM} />
@@ -747,7 +849,7 @@ const HidranteCalc: React.FC = () => {
       ),
     [networkP, nozzleD, cd, reachH, angle, ambient],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Hidrante / red de incendio"
@@ -755,6 +857,11 @@ const HidranteCalc: React.FC = () => {
       icon={Droplets}
       controlId="EMERGENCY_PREPAREDNESS"
       node={node}
+      persistId="hidrante"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput
@@ -800,7 +907,7 @@ const ScaffoldCalc: React.FC = () => {
       ),
     [areaM2, cp, windKmh, rated, count],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Succión de viento — andamios"
@@ -808,6 +915,11 @@ const ScaffoldCalc: React.FC = () => {
       icon={Building2}
       controlId="OPERATIONAL_CONTROL"
       node={node}
+      persistId="scaffold"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput
@@ -888,7 +1000,7 @@ const SlopeCalc: React.FC = () => {
     () => [node, instabilityNode],
     [node, instabilityNode],
   );
-  usePersistNodes(nodesToPersist);
+  const persistence = useManualNodePersist(nodesToPersist);
   return (
     <CalcCard
       title="Estabilidad de talud post-lluvia"
@@ -896,6 +1008,11 @@ const SlopeCalc: React.FC = () => {
       icon={Mountain}
       controlId="HAZARD_IDENTIFICATION"
       node={node}
+      persistId="slope"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput
@@ -933,7 +1050,7 @@ const MicroWindCalc: React.FC = () => {
       ),
     [funnel, rotor, windKmh],
   );
-  usePersistNode(node);
+  const persistence = useManualNodePersistSingle(node);
   return (
     <CalcCard
       title="Micro-eólica para sensores"
@@ -941,6 +1058,11 @@ const MicroWindCalc: React.FC = () => {
       icon={Cpu}
       controlId="OPERATIONAL_CONTROL"
       node={node}
+      persistId="micro-wind"
+      canPersist={persistence.canPersist}
+      persisted={persistence.persisted}
+      validCount={persistence.validCount}
+      onPersist={persistence.persist}
     >
       <div className="grid grid-cols-3 gap-2">
         <NumInput label="Embudo" value={funnel} onChange={setFunnel} />
