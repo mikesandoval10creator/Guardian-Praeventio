@@ -34,6 +34,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   useDrills,
@@ -210,11 +216,79 @@ function countdownLabel(scheduledAtIso: string, nowMs: number): string {
   return `En ${absDays}d`;
 }
 
+export interface DrillsManagerZkSummary {
+  total: number;
+  drills: number;
+  plans: number;
+  hazardTriggers: number;
+}
+
+const DRILLS_EXECUTION_KINDS = new Set([
+  'simulacro-evacuacion',
+  'simulacro-incendio',
+  'simulacro-rescate-confinado',
+  'simulacro-derrame-quimico',
+  'simulacro-medevac',
+]);
+
+const DRILLS_PLAN_KINDS = new Set([
+  'plan-evacuacion',
+  'plan-emergencia',
+  'site-via-evacuacion',
+  'training-evacuacion',
+]);
+
+const DRILLS_TRIGGER_KINDS = new Set([
+  'evacuation-triggered',
+  'seismic-event',
+  'tsunami-warning',
+  'wildfire-proximity',
+]);
+
+export function summarizeDrillsManagerZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): DrillsManagerZkSummary {
+  let drills = 0;
+  let plans = 0;
+  let hazardTriggers = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (DRILLS_EXECUTION_KINDS.has(kind)) {
+      drills += 1;
+    } else if (DRILLS_PLAN_KINDS.has(kind)) {
+      plans += 1;
+    } else if (DRILLS_TRIGGER_KINDS.has(kind)) {
+      hazardTriggers += 1;
+    }
+  }
+
+  return {
+    total: drills + plans + hazardTriggers,
+    drills,
+    plans,
+    hazardTriggers,
+  };
+}
+
 export function DrillsManager() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const drillsZkSummary = useMemo(
+    () => summarizeDrillsManagerZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [statusFilter, setStatusFilter] = useState<DrillStatusAPI | 'all'>(
     'planned',
@@ -459,6 +533,32 @@ export function DrillsManager() {
           {t('drills.page.newButton', 'Nuevo Simulacro')}
         </button>
       </header>
+
+      {drillsZkSummary.total > 0 && (
+        <div
+          data-testid="drills-manager-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Simulacros ({drillsZkSummary.total})
+          </span>
+          {drillsZkSummary.drills > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Simulacros registrados: {drillsZkSummary.drills}
+            </span>
+          )}
+          {drillsZkSummary.plans > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Planes/Vías evacuación: {drillsZkSummary.plans}
+            </span>
+          )}
+          {drillsZkSummary.hazardTriggers > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Disparadores emergencia: {drillsZkSummary.hazardTriggers}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Filters */}
       <section

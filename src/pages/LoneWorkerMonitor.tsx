@@ -28,6 +28,12 @@ import {
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { LoneWorkerCard } from '../components/loneWorker/LoneWorkerCard';
 import { LoneWorkerAdminPanel } from '../components/loneWorker/LoneWorkerAdminPanel';
@@ -52,6 +58,70 @@ import { logger } from '../utils/logger';
 const INTERVAL_PRESETS = [15, 30, 60, 120];
 const EMPTY_SESSIONS: LoneWorkerSession[] = [];
 
+export interface LoneWorkerZkSummary {
+  total: number;
+  manDownSignals: number;
+  geofenceSignals: number;
+  fatigueSignals: number;
+}
+
+const LONE_WORKER_MANDOWN_KINDS = new Set([
+  'man-down-event',
+  'man-down-confirmed',
+  'man-down-cancelled-by-user',
+  'lone-worker-escalated',
+]);
+
+const LONE_WORKER_GEOFENCE_KINDS = new Set([
+  'geofence-breach-entry',
+  'geofence-breach-exit',
+  'geofence-restricted-zone-violation',
+  'beacon-ble-geofence',
+  'vision-detection-zone-intrusion',
+]);
+
+const LONE_WORKER_FATIGUE_KINDS = new Set([
+  'fatigue-alert',
+  'worker-overtime-alert',
+  'worker-shift-pattern',
+  'ai-prediction-fatigue',
+  'forecast-fatigue-rolling-72h',
+]);
+
+export function summarizeLoneWorkerZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): LoneWorkerZkSummary {
+  let manDownSignals = 0;
+  let geofenceSignals = 0;
+  let fatigueSignals = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (LONE_WORKER_MANDOWN_KINDS.has(kind)) {
+      manDownSignals += 1;
+    } else if (LONE_WORKER_GEOFENCE_KINDS.has(kind)) {
+      geofenceSignals += 1;
+    } else if (LONE_WORKER_FATIGUE_KINDS.has(kind)) {
+      fatigueSignals += 1;
+    }
+  }
+
+  return {
+    total: manDownSignals + geofenceSignals + fatigueSignals,
+    manDownSignals,
+    geofenceSignals,
+    fatigueSignals,
+  };
+}
+
 export function LoneWorkerMonitor() {
   const { t } = useTranslation();
   const { user } = useFirebase();
@@ -59,6 +129,11 @@ export function LoneWorkerMonitor() {
   const isOnline = useOnlineStatus();
 
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const loneWorkerZkSummary = useMemo(
+    () => summarizeLoneWorkerZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
   const [snapshot, setSnapshot] = useState<{
     projectId: string;
     sessions: LoneWorkerSession[];
@@ -270,6 +345,32 @@ export function LoneWorkerMonitor() {
             {t('lone_worker_page.cta_start', 'Iniciar sesión')}
           </button>
         </header>
+
+        {loneWorkerZkSummary.total > 0 && (
+          <div
+            data-testid="lone-worker-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Contexto ZK Trabajador Solo ({loneWorkerZkSummary.total})
+            </span>
+            {loneWorkerZkSummary.manDownSignals > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Man-Down/Escalamientos: {loneWorkerZkSummary.manDownSignals}
+              </span>
+            )}
+            {loneWorkerZkSummary.geofenceSignals > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Geocercas/Intrusión: {loneWorkerZkSummary.geofenceSignals}
+              </span>
+            )}
+            {loneWorkerZkSummary.fatigueSignals > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Fatiga/Turnos: {loneWorkerZkSummary.fatigueSignals}
+              </span>
+            )}
+          </div>
+        )}
 
         {!isOnline && (
           <div

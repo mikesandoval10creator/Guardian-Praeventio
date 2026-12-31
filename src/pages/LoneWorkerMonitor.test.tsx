@@ -37,6 +37,7 @@ let mockProject: { id: string; name: string } | null = { id: 'proj-1', name: 'Fa
 let mockOnline = true;
 vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: mockUser }) }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mockProject }) }));
+vi.mock('../hooks/useRiskEngine', () => ({ useRiskEngine: () => ({ nodes: [] }) }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => mockOnline }));
 
 vi.mock('../components/loneWorker/LoneWorkerCard', () => ({

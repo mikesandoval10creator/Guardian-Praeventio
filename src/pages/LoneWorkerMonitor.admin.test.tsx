@@ -48,6 +48,7 @@ const mockUser: { uid: string } = { uid: 'worker-1' };
 const mockProject: { id: string; name: string } = { id: 'proj-1', name: 'Faena Norte' };
 vi.mock('../contexts/FirebaseContext', () => ({ useFirebase: () => ({ user: mockUser }) }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: mockProject }) }));
+vi.mock('../hooks/useRiskEngine', () => ({ useRiskEngine: () => ({ nodes: [] }) }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => true }));
 
 // Keep the per-session card a stub — this test is about the admin panel, which

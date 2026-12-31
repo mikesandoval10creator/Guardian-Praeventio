@@ -33,11 +33,17 @@
 //     del tenant (no el listado completo). Cuando el usuario aplica
 //     un riskCategory, el conteo refleja el resultado real del filtro.
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { humanErrorMessage } from '../lib/humanError';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, WifiOff, Tag, Layers, Calendar, FileText } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useLessons, adoptLesson } from '../hooks/useLessonsLearned';
 import type { Lesson, LessonScope } from '../services/lessonsLearned/lessonsLibrary';
@@ -141,11 +147,79 @@ function formatPublishedAt(iso: string, t: TLite): string {
   }
 }
 
+export interface LessonsLearnedZkSummary {
+  total: number;
+  publishedLessons: number;
+  incidentOrigins: number;
+  patternClusters: number;
+}
+
+const LESSONS_PUBLISHED_KINDS = new Set([
+  'lessons-learned-published',
+  'microtraining-assigned',
+  'microtraining-completed',
+  'training-charla-5min',
+  'capacitacion-evidencia',
+]);
+
+const LESSONS_ORIGIN_KINDS = new Set([
+  'incident-reported',
+  'near-miss',
+  'incident-investigation-closed',
+  'root-cause-identified',
+  'investigacion-causa-raiz',
+]);
+
+const LESSONS_CLUSTER_KINDS = new Set([
+  'cluster-similar-incidents',
+  'cluster-similar-near-misses',
+  'embedding-incident-narrative',
+]);
+
+export function summarizeLessonsLearnedZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): LessonsLearnedZkSummary {
+  let publishedLessons = 0;
+  let incidentOrigins = 0;
+  let patternClusters = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (LESSONS_PUBLISHED_KINDS.has(kind)) {
+      publishedLessons += 1;
+    } else if (LESSONS_ORIGIN_KINDS.has(kind)) {
+      incidentOrigins += 1;
+    } else if (LESSONS_CLUSTER_KINDS.has(kind)) {
+      patternClusters += 1;
+    }
+  }
+
+  return {
+    total: publishedLessons + incidentOrigins + patternClusters,
+    publishedLessons,
+    incidentOrigins,
+    patternClusters,
+  };
+}
+
 export function LessonsLearned() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const lessonsZkSummary = useMemo(
+    () => summarizeLessonsLearnedZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   // Filtro server-side por riskCategory: el hook expone `refetch`
   // pero como pasamos el filtro como argumento, useEffect dentro del
@@ -263,6 +337,32 @@ export function LessonsLearned() {
           </span>
         )}
       </header>
+
+      {lessonsZkSummary.total > 0 && (
+        <div
+          data-testid="lessons-learned-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Lecciones ({lessonsZkSummary.total})
+          </span>
+          {lessonsZkSummary.publishedLessons > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Lecciones/Microcapacitaciones: {lessonsZkSummary.publishedLessons}
+            </span>
+          )}
+          {lessonsZkSummary.incidentOrigins > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Origen incidentes/causa raíz: {lessonsZkSummary.incidentOrigins}
+            </span>
+          )}
+          {lessonsZkSummary.patternClusters > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Clusters similares: {lessonsZkSummary.patternClusters}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Toolbar: filtros por categoría de riesgo. El chip "Todas" limpia
           el filtro server-side. */}
