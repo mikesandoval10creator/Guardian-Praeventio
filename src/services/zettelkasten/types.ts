@@ -582,6 +582,94 @@ export type ComplianceWorkflowZkNodeType =
   | 'historial-medico-ocupacional'
   | 'historial-medico-egreso';
 
+/**
+ * PR Z1 (OLA 1) — All 80 canonical normative IDs from `OHS_NORMATIVA_NODES`
+ * (26 trunks + 54 articles) whose `producerHint` is `src/server/routes/normatives.ts`.
+ * `norma-OHSAS-18001` and `norma-art` are retained for catalog traceability
+ * but excluded from active project seeding by `OBSOLETE_OR_PLACEHOLDER_NORMATIVE_IDS`.
+ */
+export type OhsNormativaZkNodeType =
+  | 'norma-DS-54'
+  | 'norma-DS-40'
+  | 'norma-DS-76'
+  | 'norma-DS-132'
+  | 'norma-DS-594'
+  | 'norma-DS-66'
+  | 'norma-DS-43'
+  | 'norma-DS-248'
+  | 'norma-DS-144'
+  | 'norma-DS-28'
+  | 'norma-Ley-16744'
+  | 'norma-ISO-45001'
+  | 'norma-OHSAS-18001'
+  | 'norma-NCh-432'
+  | 'norma-NCh-1646'
+  | 'norma-NCh-Elec-4'
+  | 'norma-NIOSH-42-CFR-84'
+  | 'norma-NFPA-14'
+  | 'norma-NFPA-30'
+  | 'norma-OSHA-1926-451'
+  | 'norma-OSHA-1910-146'
+  | 'norma-IEC-61400-2'
+  | 'norma-Eurocodigo-7'
+  | 'norma-Pasquill-Gifford'
+  | 'norma-art'
+  | 'norma-resolucion-1500-SERNAGEOMIN'
+  | 'norma-DS-594-Art-3'
+  | 'norma-DS-594-Art-9'
+  | 'norma-DS-594-Art-21'
+  | 'norma-DS-594-Art-23'
+  | 'norma-DS-594-Art-32'
+  | 'norma-DS-594-Art-33'
+  | 'norma-DS-594-Art-35'
+  | 'norma-DS-594-Art-41'
+  | 'norma-DS-594-Art-49'
+  | 'norma-DS-594-Art-53'
+  | 'norma-DS-594-Art-57'
+  | 'norma-DS-594-Art-61'
+  | 'norma-DS-594-Art-65'
+  | 'norma-DS-594-Art-72'
+  | 'norma-DS-594-Art-78'
+  | 'norma-DS-594-Art-103'
+  | 'norma-DS-594-Art-110'
+  | 'norma-DS-132-Art-32'
+  | 'norma-DS-132-Art-74'
+  | 'norma-DS-132-Art-75'
+  | 'norma-DS-132-Art-201'
+  | 'norma-DS-132-Art-220'
+  | 'norma-DS-40-Art-14'
+  | 'norma-DS-40-Art-21'
+  | 'norma-DS-54-Art-1'
+  | 'norma-DS-54-Art-24'
+  | 'norma-DS-76-Art-3'
+  | 'norma-DS-76-Art-7'
+  | 'norma-DS-43-Art-22'
+  | 'norma-DS-43-Art-46'
+  | 'norma-DS-66-Art-43'
+  | 'norma-DS-248-Art-12'
+  | 'norma-DS-248-Art-31'
+  | 'norma-DS-28-Art-4'
+  | 'norma-Ley-16744-Art-66'
+  | 'norma-Ley-16744-Art-68'
+  | 'norma-ISO-45001-Cap-6'
+  | 'norma-ISO-45001-Cap-8'
+  | 'norma-ISO-45001-Cap-10'
+  | 'norma-NCh-432-Cap-5'
+  | 'norma-NCh-1646-Cap-3'
+  | 'norma-NCh-Elec-4-Sec-9'
+  | 'norma-NCh-Elec-4-Sec-13'
+  | 'norma-NFPA-14-Cap-7'
+  | 'norma-NFPA-30-Cap-9'
+  | 'norma-OSHA-1926-451-b'
+  | 'norma-OSHA-1910-146-c'
+  | 'norma-NIOSH-42-CFR-84-N95'
+  | 'norma-Eurocodigo-7-Sec-2'
+  | 'norma-IEC-61400-2-Cap-7'
+  | 'norma-resolucion-1500-Art-5'
+  | 'norma-SUSESO-Circular-3241'
+  | 'norma-SUSESO-Circular-3596'
+  | 'norma-SUSESO-Protocolo-PLANESI';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -613,6 +701,7 @@ export type RiskNodeType =
   | OrchestratorHazardZkNodeType
   | WorkerFatigueZkNodeType
   | OrchestratorAiZkNodeType
+  | OhsNormativaZkNodeType
   | BioOccupationalZkNodeType
   | RagProvenanceZkNodeType
   | TopographicWindZkNodeType
