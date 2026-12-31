@@ -23,6 +23,12 @@
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import type {
+  RiskNodePayload,
+  RiskNodeSeverity,
+  SiteBookEntryZkNodeType,
+  SiteTopologyZkNodeType,
+} from '../zettelkasten/types';
 
 /**
  * Canonical Firestore subcollection for site-book entries:
@@ -305,4 +311,96 @@ export function summarizeSiteBook(entries: SiteBookEntry[]): SiteBookSummary {
     correctionsCount: corrections,
     lastEntryAt: lastEntry,
   };
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// PR F9-1 (Ola 5) — Pure Zettelkasten topology classifier & payload builder
+// (type-only import above → zero runtime ZK bytes in client bundles).
+// ZERO PII: never copies recordedByUid, involvedWorkerUids, signerUid or email.
+// ────────────────────────────────────────────────────────────────────────
+
+export const SITE_TOPOLOGY_ZK_RULES: ReadonlyArray<{
+  readonly type: SiteTopologyZkNodeType;
+  readonly pattern: RegExp;
+}> = [
+  { type: 'site-zona-explosion-atex', pattern: /atex|explosiv/ },
+  { type: 'site-zona-confinada-declarada', pattern: /confinad|espacio confinado|estanq/ },
+  { type: 'site-zona-restringida', pattern: /restringid|acceso controlado|voladura/ },
+  { type: 'site-helipuerto', pattern: /helipuerto|heliport/ },
+  { type: 'site-punto-encuentro', pattern: /punto.*encuentro|encuentro|\bpee\b/ },
+  { type: 'site-via-evacuacion', pattern: /via.*evacuac|ruta.*evacuac|evacuac/ },
+  { type: 'site-zona-segura', pattern: /zona.*segur|refugio/ },
+  { type: 'site-enfermeria', pattern: /enfermer|policlinic|paramedic|primeros auxilios/ },
+  { type: 'site-sala-mando', pattern: /sala.*mando|sala.*control|centro.*control/ },
+  { type: 'site-bodega', pattern: /bodega|almacen|panol/ },
+  { type: 'site-comedor', pattern: /comedor|casino/ },
+  { type: 'site-banos', pattern: /bano|sanitar|higien|ducha|camarin/ },
+  { type: 'site-acceso', pattern: /acceso|portal|porteria|garita/ },
+  { type: 'site-frente-trabajo', pattern: /frente/ },
+  { type: 'site-zona', pattern: /zona|sector|area|nivel|piso/ },
+];
+
+export function classifySiteLocationZkType(location?: string): SiteTopologyZkNodeType {
+  if (!location || location.trim().length === 0) return 'site-faena';
+  const normalized = location
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  for (const rule of SITE_TOPOLOGY_ZK_RULES) {
+    if (rule.pattern.test(normalized)) return rule.type;
+  }
+  return 'site-faena';
+}
+
+function siteBookSeverityForKind(kind: SiteBookEntryKind): RiskNodeSeverity {
+  if (kind === 'stoppage' || kind === 'incident') return 'high';
+  if (kind === 'near_miss' || kind === 'finding_closure' || kind === 'change') {
+    return 'medium';
+  }
+  return 'info';
+}
+
+export function buildSiteBookZkNodes(
+  entry: SiteBookEntry,
+): [RiskNodePayload, RiskNodePayload] {
+  const siteType = classifySiteLocationZkType(entry.location);
+  const locationLabel = entry.location?.trim() || 'Faena general';
+  const sitePayload: RiskNodePayload = {
+    type: siteType,
+    severity: 'info',
+    title: `Ubicación faena: ${locationLabel.slice(0, 80)}`,
+    description: `Ancla topológica (${siteType}) derivada del asiento ${entry.folio} del Libro de Obra.`,
+    metadata: {
+      siteTopologyType: siteType,
+      location: locationLabel.slice(0, 120),
+      folio: entry.folio,
+      year: entry.year,
+    },
+    connections: [entry.projectId],
+    references: ['DS-76', 'DS-132'],
+  };
+
+  const entryType: SiteBookEntryZkNodeType = 'libro-obras-entry';
+  const entryPayload: RiskNodePayload = {
+    type: entryType,
+    severity: siteBookSeverityForKind(entry.kind),
+    title: `Asiento Libro de Obra ${entry.folio}`,
+    description: entry.description.slice(0, 240),
+    metadata: {
+      folio: entry.folio,
+      year: entry.year,
+      sequenceNumber: entry.sequenceNumber,
+      kind: entry.kind,
+      status: entry.status,
+      siteTopologyType: siteType,
+      hasSignature: Boolean(entry.signature),
+      ...(entry.correctsEntryFolio
+        ? { correctsEntryFolio: entry.correctsEntryFolio }
+        : {}),
+    },
+    connections: [entry.projectId, entry.folio],
+    references: ['DS-132', 'DS-76'],
+  };
+
+  return [sitePayload, entryPayload];
 }
