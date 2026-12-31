@@ -49,6 +49,9 @@ let mockCrews: Crew[] = [];
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('../hooks/useProjectProcesses', () => ({
   useProjectProcesses: () => ({
