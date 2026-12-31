@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { NodeType, type RiskNode } from '../types';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -25,6 +26,10 @@ vi.mock('react-router-dom', () => ({
 }));
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: { id: 'p1', name: 'Faena Norte' } }),
+}));
+let mockZkNodes: RiskNode[] = [];
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 vi.mock('../services/firebase', () => ({
   auth: { currentUser: { uid: 'u1', email: 'u1@test.com' } },
@@ -48,12 +53,33 @@ vi.mock('../services/incidents/incidentOutbox', () => ({
   registerIncidentFlushOnReconnect: () => registerMock(),
 }));
 
-import { IncidentReport } from './IncidentReport';
+import { IncidentReport, summarizeIncidentReportZkNodes } from './IncidentReport';
+
+function makeIncidentZkNode(
+  id: string,
+  projectId: string,
+  canonicalKind: string,
+  useSourceType = false,
+): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.INCIDENT,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
 
 const fetchMock = vi.fn<(input: unknown, init?: RequestInit) => Promise<Response>>();
 
 beforeEach(() => {
   fetchMock.mockReset();
+  mockZkNodes = [];
   enqueueMock.mockClear();
   enqueueMock.mockResolvedValue(true);
   registerMock.mockClear();
@@ -169,5 +195,47 @@ describe('<IncidentReport /> — B.1 offline outbox', () => {
 
     await waitFor(() => expect(screen.getByTestId('incident-error-banner')).toBeInTheDocument());
     expect(screen.queryByTestId('incident-queued-banner')).not.toBeInTheDocument();
+  });
+});
+
+describe('<IncidentReport /> ZK summary receiver', () => {
+  it('hides incident-report-zk-summary when there are no matching ZK nodes', () => {
+    mockZkNodes = [makeIncidentZkNode('u1', 'p1', 'permit-issued')];
+    render(<IncidentReport />);
+    expect(screen.queryByTestId('incident-report-zk-summary')).toBeNull();
+  });
+
+  it('renders incident-report-zk-summary with alias resolution and project isolation', () => {
+    mockZkNodes = [
+      makeIncidentZkNode('p1', 'p1', 'near-miss'),
+      makeIncidentZkNode('p2', 'p1', 'sif-precursor', true),
+      makeIncidentZkNode('i1', 'p1', 'investigation-opened'),
+      makeIncidentZkNode('e1', 'p1', 'first-aid-event'),
+      makeIncidentZkNode('x1', 'p2', 'lost-time-injury'),
+    ];
+    render(<IncidentReport />);
+    const strip = screen.getByTestId('incident-report-zk-summary');
+    expect(strip.textContent).toContain('Precursores/Near-miss: 2');
+    expect(strip.textContent).toContain('Investigaciones/Lecciones: 1');
+    expect(strip.textContent).toContain('Eventos registrados: 1');
+  });
+
+  it('summarizeIncidentReportZkNodes returns zeros without projectId and ignores unrelated kinds', () => {
+    const nodes = [
+      makeIncidentZkNode('i1', 'p1', 'lesson-published', true),
+      makeIncidentZkNode('u1', 'p1', 'norma-DS-594'),
+    ];
+    expect(summarizeIncidentReportZkNodes(nodes, null)).toEqual({
+      precursors: 0,
+      investigations: 0,
+      events: 0,
+      total: 0,
+    });
+    expect(summarizeIncidentReportZkNodes(nodes, 'p1')).toEqual({
+      precursors: 0,
+      investigations: 1,
+      events: 0,
+      total: 1,
+    });
   });
 });

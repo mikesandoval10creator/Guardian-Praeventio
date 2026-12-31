@@ -38,7 +38,13 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
 import { auth } from '../services/firebase';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { logger } from '../utils/logger';
 import { apiAuthHeader } from '../lib/apiAuth';
 import { randomId } from '../utils/randomId';
@@ -100,9 +106,78 @@ const SEVERITY_OPTIONS: Array<{
   },
 ];
 
+export const INCIDENT_PRECURSOR_ZK_KINDS = new Set([
+  'near-miss',
+  'sif-precursor',
+]);
+
+export const INCIDENT_INVESTIGATION_ZK_KINDS = new Set([
+  'incident-reported',
+  'incident-investigation-opened',
+  'incident-investigation-closed',
+  'root-cause-identified',
+  'lessons-learned-published',
+]);
+
+export const INCIDENT_EVENT_ZK_KINDS = new Set([
+  'first-aid-event',
+  'lost-time-injury',
+  'restricted-work-injury',
+  'medical-treatment-injury',
+  'fatality',
+  'property-damage',
+  'environmental-spill',
+]);
+
+export interface IncidentReportZkSummary {
+  precursors: number;
+  investigations: number;
+  events: number;
+  total: number;
+}
+
+export function summarizeIncidentReportZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): IncidentReportZkSummary {
+  if (!projectId) {
+    return { precursors: 0, investigations: 0, events: 0, total: 0 };
+  }
+  let precursors = 0;
+  let investigations = 0;
+  let events = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (INCIDENT_PRECURSOR_ZK_KINDS.has(resolved)) precursors += 1;
+    else if (INCIDENT_INVESTIGATION_ZK_KINDS.has(resolved)) investigations += 1;
+    else if (INCIDENT_EVENT_ZK_KINDS.has(resolved)) events += 1;
+  }
+  return {
+    precursors,
+    investigations,
+    events,
+    total: precursors + investigations + events,
+  };
+}
+
 export function IncidentReport() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeIncidentReportZkNodes(zkNodes, selectedProject?.id ?? null),
+    [zkNodes, selectedProject?.id],
+  );
   const [incidentType, setIncidentType] = useState<IncidentEventType>('near_miss');
   const [severity, setSeverity] = useState<IncidentSeverity>('med');
   const [description, setDescription] = useState('');
@@ -273,6 +348,20 @@ export function IncidentReport() {
           {t('incident_report.subtitle')}
         </p>
       </header>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="incident-report-zk-summary"
+          className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK de incidentes:
+          </span>
+          <span>Precursores/Near-miss: {zkSummary.precursors}</span>
+          <span>Investigaciones/Lecciones: {zkSummary.investigations}</span>
+          <span>Eventos registrados: {zkSummary.events}</span>
+        </div>
+      )}
 
       {!selectedProject && (
         <div className="mb-6 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-sm">

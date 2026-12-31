@@ -148,20 +148,34 @@ const ONTOLOGY_BRIDGE_ANCHORED_TRUNKS: ReadonlySet<string> = new Set([
   'norma-NCh-Elec-4',
 ]);
 
+const MATRIZ_IPER_ANCHORED_TRUNKS: ReadonlySet<string> = new Set([
+  'norma-ISO-45001',
+  'norma-DS-40',
+  'norma-DS-54',
+  'norma-DS-76',
+  'norma-DS-132',
+  'norma-DS-594',
+  'norma-Ley-16744',
+]);
+
 export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
-  ...TRUNKS.map<FamilyNodeSpec>((t) => ({
-    id: t.id,
-    description: t.title,
-    producerHint: 'src/server/routes/normatives.ts',
-    consumerHints: ONTOLOGY_BRIDGE_ANCHORED_TRUNKS.has(t.id)
-      ? [
-        'src/services/zettelkasten/canonical/ontologyBridge.ts',
-        'src/pages/RiskNetwork.tsx',
-        'src/services/orchestratorService.ts',
-      ]
-      : ['src/pages/RiskNetwork.tsx', 'src/services/orchestratorService.ts'],
-    source: t.source,
-  })),
+  ...TRUNKS.map<FamilyNodeSpec>((t) => {
+    const consumers: string[] = [];
+    if (ONTOLOGY_BRIDGE_ANCHORED_TRUNKS.has(t.id)) {
+      consumers.push('src/services/zettelkasten/canonical/ontologyBridge.ts');
+    }
+    if (MATRIZ_IPER_ANCHORED_TRUNKS.has(t.id)) {
+      consumers.push('src/pages/MatrizIper.tsx');
+    }
+    consumers.push('src/pages/RiskNetwork.tsx', 'src/services/orchestratorService.ts');
+    return {
+      id: t.id,
+      description: t.title,
+      producerHint: 'src/server/routes/normatives.ts',
+      consumerHints: consumers,
+      source: t.source,
+    };
+  }),
   ...ARTICLES.map<FamilyNodeSpec>((a) => ({
     id: a.id,
     description: a.title,
