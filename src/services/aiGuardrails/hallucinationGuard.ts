@@ -19,7 +19,7 @@
 // Types
 // ────────────────────────────────────────────────────────────────────────
 
-import { extractCitations } from './citationValidator.ts';
+import { extractCitations } from './citationValidator.js';
 
 /**
  * Resultado del check del hallucinationGuard.
