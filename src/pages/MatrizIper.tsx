@@ -37,12 +37,9 @@ import {
 import { logger } from '../utils/logger';
 import { humanErrorMessage } from '../lib/humanError';
 
-export const IPER_ZK_KINDS = new Set([
-  'matriz-iper',
-  'iper-finding',
-  'iper-finding-closed',
-  'iper-corrective-action-overdue',
-]);
+export function isIperZkKind(kind: string): boolean {
+  return kind.startsWith('iper-') || kind.endsWith('-iper');
+}
 
 export const IPER_CONTROL_ZK_KINDS = new Set([
   'engineering-control',
@@ -88,7 +85,7 @@ export function summarizeMatrizIperZkNodes(
         : undefined);
     const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
     if (!resolved) continue;
-    if (IPER_ZK_KINDS.has(resolved)) iperNodes += 1;
+    if (isIperZkKind(resolved)) iperNodes += 1;
     else if (IPER_CONTROL_ZK_KINDS.has(resolved)) controls += 1;
     else if (IPER_CORE_NORMATIVE_ZK_KINDS.has(resolved) || resolved.startsWith('norma-')) {
       normatives += 1;
