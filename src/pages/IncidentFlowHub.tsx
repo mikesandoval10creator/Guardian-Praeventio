@@ -40,6 +40,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { auth } from '../services/firebase';
 import {
@@ -135,11 +141,79 @@ type LessonConclusion = {
 // Page
 // ────────────────────────────────────────────────────────────────────────
 
+export interface IncidentFlowHubZkSummary {
+  total: number;
+  investigationChain: number;
+  learningActions: number;
+  capaFollowup: number;
+}
+
+const FLOWHUB_INVESTIGATION_KINDS = new Set([
+  'incident-reported',
+  'near-miss',
+  'sif-precursor',
+  'incident-investigation-opened',
+  'incident-investigation-closed',
+  'root-cause-identified',
+  'investigacion-causa-raiz',
+]);
+
+const FLOWHUB_LEARNING_KINDS = new Set([
+  'lessons-learned-published',
+  'microtraining-assigned',
+  'microtraining-completed',
+]);
+
+const FLOWHUB_CAPA_KINDS = new Set([
+  'plan-accion-correctivo',
+  'plan-accion-preventivo',
+  'verificacion-eficacia-accion',
+]);
+
+export function summarizeIncidentFlowHubZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): IncidentFlowHubZkSummary {
+  let investigationChain = 0;
+  let learningActions = 0;
+  let capaFollowup = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (FLOWHUB_INVESTIGATION_KINDS.has(kind)) {
+      investigationChain += 1;
+    } else if (FLOWHUB_LEARNING_KINDS.has(kind)) {
+      learningActions += 1;
+    } else if (FLOWHUB_CAPA_KINDS.has(kind)) {
+      capaFollowup += 1;
+    }
+  }
+
+  return {
+    total: investigationChain + learningActions + capaFollowup,
+    investigationChain,
+    learningActions,
+    capaFollowup,
+  };
+}
+
 export function IncidentFlowHub() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const flowHubZkSummary = useMemo(
+    () => summarizeIncidentFlowHubZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
   const workerUid = auth.currentUser?.uid ?? null;
 
   const listResp = useIncidentList(projectId);
@@ -262,6 +336,32 @@ export function IncidentFlowHub() {
           {t('incidentFlowHub.report', 'Reportar incidente')}
         </button>
       </header>
+
+      {flowHubZkSummary.total > 0 && (
+        <div
+          data-testid="incident-flow-hub-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Flujo Incidentes ({flowHubZkSummary.total})
+          </span>
+          {flowHubZkSummary.investigationChain > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Cadena investigación: {flowHubZkSummary.investigationChain}
+            </span>
+          )}
+          {flowHubZkSummary.learningActions > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Lecciones/Microcapacitación: {flowHubZkSummary.learningActions}
+            </span>
+          )}
+          {flowHubZkSummary.capaFollowup > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Planes CAPA: {flowHubZkSummary.capaFollowup}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Reporte de nuevo incidente — monta el huérfano IncidentReportForm. */}
       {showReport && (
