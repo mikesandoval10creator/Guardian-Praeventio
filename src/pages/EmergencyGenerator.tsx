@@ -1,10 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { FileText, Wand2, Loader2, Save, Download, CheckCircle2, AlertTriangle, Brain, WifiOff } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { RiskNode, NodeType } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { where, collection, addDoc, serverTimestamp, doc, setDoc, onSnapshot } from 'firebase/firestore';
 import { db, storage, ref, uploadBytes } from '../services/firebase';
 import { generateEmergencyPlanJSON } from '../services/geminiService';
@@ -81,11 +85,72 @@ function formatActivationDeliveryMessage(delivery: EmergencyDeliveryStatus): {
   };
 }
 
+const EMERGENCY_PLAN_KINDS = new Set([
+  'plan-evacuacion',
+  'plan-emergencia',
+  'plan-prevencion',
+]);
+
+const EMERGENCY_DRILL_KINDS = new Set([
+  'simulacro-evacuacion',
+  'simulacro-incendio',
+  'simulacro-rescate-confinado',
+  'simulacro-derrame-quimico',
+  'simulacro-medevac',
+]);
+
+const EMERGENCY_BRIGADE_KINDS = new Set(['brigade-resource-expired']);
+
+export interface EmergencyGeneratorZkSummary {
+  total: number;
+  plans: number;
+  drills: number;
+  brigadeExpiry: number;
+}
+
+export function summarizeEmergencyGeneratorZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): EmergencyGeneratorZkSummary {
+  let plans = 0;
+  let drills = 0;
+  let brigadeExpiry = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (EMERGENCY_PLAN_KINDS.has(kind)) {
+      plans += 1;
+    } else if (EMERGENCY_DRILL_KINDS.has(kind)) {
+      drills += 1;
+    } else if (EMERGENCY_BRIGADE_KINDS.has(kind)) {
+      brigadeExpiry += 1;
+    }
+  }
+
+  return {
+    total: plans + drills + brigadeExpiry,
+    plans,
+    drills,
+    brigadeExpiry,
+  };
+}
+
 export function EmergencyGenerator() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
-  const { addNode } = useRiskEngine();
+  const { addNode, nodes: zkNodes = [] } = useRiskEngine();
+  const emergencyZkSummary = useMemo(
+    () => summarizeEmergencyGeneratorZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [scenario, setScenario] = useState('');
   const [description, setDescription] = useState('');
   const [normative, setNormative] = useState('DS 594 / Ley 16.744');
@@ -443,6 +508,32 @@ export function EmergencyGenerator() {
           </p>
         </div>
       </div>
+
+      {emergencyZkSummary.total > 0 && (
+        <div
+          data-testid="emergency-generator-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Preparación de emergencias en grafo ({emergencyZkSummary.total})
+          </span>
+          {emergencyZkSummary.plans > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Planes: {emergencyZkSummary.plans}
+            </span>
+          )}
+          {emergencyZkSummary.drills > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Simulacros: {emergencyZkSummary.drills}
+            </span>
+          )}
+          {emergencyZkSummary.brigadeExpiry > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Recursos brigada vencidos: {emergencyZkSummary.brigadeExpiry}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Tab Navigation */}
       <div className="flex gap-1 bg-zinc-900/50 border border-white/10 rounded-2xl p-1 overflow-x-auto">
