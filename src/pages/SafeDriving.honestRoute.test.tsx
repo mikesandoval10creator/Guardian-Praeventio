@@ -47,6 +47,9 @@ vi.mock('../contexts/ProjectContext', () => ({
     selectedProject: { id: 'proj-1', name: 'Faena Norte', country: 'CL' },
   }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('../lib/apiAuth', () => ({
   apiAuthHeader: vi.fn(async () => 'Bearer test'),

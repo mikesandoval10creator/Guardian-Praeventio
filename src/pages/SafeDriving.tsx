@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { GoogleMap, useJsApiLoader } from '@react-google-maps/api';
@@ -16,6 +16,12 @@ import {
   Loader2
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { apiAuthHeader } from '../lib/apiAuth';
 import { randomId } from '../utils/randomId';
 import { logger } from '../utils/logger';
@@ -95,10 +101,81 @@ function clearProjectDraft(projectId: string | null | undefined): void {
   }
 }
 
+export interface SafeDrivingZkSummary {
+  total: number;
+  fleetAssets: number;
+  driverFatigue: number;
+  roadWeather: number;
+}
+
+const DRIVING_FLEET_KINDS = new Set([
+  'asset-camion-tolva',
+  'asset-camion-cisterna',
+  'asset-camion-pluma',
+  'asset-cargador-frontal',
+  'asset-bulldozer',
+  'asset-excavadora',
+]);
+
+const DRIVING_FATIGUE_KINDS = new Set([
+  'fatigue-alert',
+  'circadian-alertness-assessment',
+  'worker-overtime-alert',
+  'ai-prediction-fatigue',
+  'ai-recommendation-route',
+]);
+
+const DRIVING_WEATHER_KINDS = new Set([
+  'fog-low-visibility',
+  'snowfall-event',
+  'hail-event',
+  'dust-storm-event',
+  'sandstorm-event',
+]);
+
+export function summarizeSafeDrivingZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): SafeDrivingZkSummary {
+  let fleetAssets = 0;
+  let driverFatigue = 0;
+  let roadWeather = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (DRIVING_FLEET_KINDS.has(kind)) {
+      fleetAssets += 1;
+    } else if (DRIVING_FATIGUE_KINDS.has(kind)) {
+      driverFatigue += 1;
+    } else if (DRIVING_WEATHER_KINDS.has(kind)) {
+      roadWeather += 1;
+    }
+  }
+
+  return {
+    total: fleetAssets + driverFatigue + roadWeather,
+    fleetAssets,
+    driverFatigue,
+    roadWeather,
+  };
+}
+
 export function SafeDriving() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const activeProjectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const drivingZkSummary = useMemo(
+    () => summarizeSafeDrivingZkNodes(zkNodes, activeProjectId ?? undefined),
+    [zkNodes, activeProjectId],
+  );
 
   const initialDraft = useRef<StoredDrivingDraft | null | undefined>(undefined);
   if (initialDraft.current === undefined) {
@@ -374,6 +451,32 @@ export function SafeDriving() {
           </button>
         </div>
       </div>
+
+      {drivingZkSummary.total > 0 && (
+        <div
+          data-testid="safe-driving-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Conducción Segura ({drivingZkSummary.total})
+          </span>
+          {drivingZkSummary.fleetAssets > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Flota/Equipos: {drivingZkSummary.fleetAssets}
+            </span>
+          )}
+          {drivingZkSummary.driverFatigue > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Fatiga/Rutas IA: {drivingZkSummary.driverFatigue}
+            </span>
+          )}
+          {drivingZkSummary.roadWeather > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Clima vial: {drivingZkSummary.roadWeather}
+            </span>
+          )}
+        </div>
+      )}
 
       {activeTab === 'route' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 w-full min-w-0">
