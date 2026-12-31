@@ -923,4 +923,37 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
     expect(entryNode.type).toBe('Documento');
     expect(entryNode.graphLayer).toBe('event');
   });
+
+  it('F9-2: offline inspections, geofence policy and man-down types map explicitly on event lane', () => {
+    const expected: Record<string, string> = {
+      'inspection-pre-task': 'Inspección',
+      'inspection-equipment': 'Inspección',
+      'inspection-area': 'Inspección',
+      'geofence-breach-entry': 'Riesgo',
+      'geofence-breach-exit': 'Riesgo',
+      'geofence-restricted-zone-violation': 'Emergencia',
+      'man-down-event': 'Emergencia',
+      'man-down-cancelled-by-user': 'Control',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'high',
+          metadata: {},
+          connections: [],
+          references: ['DS-594'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+  });
 });

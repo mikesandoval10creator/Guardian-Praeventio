@@ -6,6 +6,11 @@
 //
 // Determinístico, sin LLM ni I/O. UI consumes events via callbacks.
 
+import type {
+  ManDownLifecycleZkNodeType,
+  RiskNodePayload,
+} from '../zettelkasten/types';
+
 export type ManDownStage =
   | 'pre_alert'       // 0-60s: warning visual al trabajador
   | 'level_1'         // 60-180s: alerta supervisor
@@ -295,4 +300,31 @@ export function timeUntilNextEscalation(
     default:
       return null;
   }
+}
+
+/**
+ * PR F9-2 (Ola 5) — Pure zero-PII ZK node builder for man-down lifecycle.
+ * Never includes workerUid, acknowledgedByUid, or notifiedUids.
+ */
+export function buildManDownZkNode(event: ManDownEvent): RiskNodePayload {
+  const isClosed = event.stage === 'cancelled' || event.stage === 'resolved';
+  const type: ManDownLifecycleZkNodeType = isClosed
+    ? 'man-down-cancelled-by-user'
+    : 'man-down-event';
+  return {
+    type,
+    severity: isClosed ? 'info' : event.stage === 'level_3' ? 'critical' : 'high',
+    title: isClosed
+      ? `Man-down cerrado (${event.stage})`
+      : `Alerta man-down (${event.stage})`,
+    description: `Evento man-down (${event.trigger}) en etapa ${event.stage}.`,
+    metadata: {
+      eventId: event.eventId,
+      trigger: event.trigger,
+      stage: event.stage,
+      escalationCount: event.escalationLog.length,
+    },
+    connections: [event.projectId, event.eventId],
+    references: ['DS-594'],
+  };
 }

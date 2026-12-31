@@ -6,6 +6,8 @@ import {
   prepareForSync,
   markSynced,
   markQueued,
+  classifyInspectionZkType,
+  buildOfflineInspectionZkNode,
   type InspectionTemplate,
   type InspectionContext,
 } from './offlineInspectionService.js';
@@ -212,5 +214,28 @@ describe('markSynced / markQueued — transiciones', () => {
     expect(s0.syncedAt).toBeUndefined();
     expect(s1.syncStatus).toBe('synced');
     expect(s1.syncedAt).toBe(1735690000000);
+  });
+});
+
+describe('classifyInspectionZkType & buildOfflineInspectionZkNode (PR F9-2)', () => {
+  it('classifies equipment, area, and pre-task templates', () => {
+    expect(classifyInspectionZkType('tpl_loto_v1')).toBe('inspection-equipment');
+    expect(classifyInspectionZkType('tpl_altura_v1')).toBe('inspection-area');
+    expect(classifyInspectionZkType('tpl_epp_v1')).toBe('inspection-pre-task');
+    expect(classifyInspectionZkType(undefined)).toBe('inspection-pre-task');
+  });
+
+  it('builds a zero-PII RiskNodePayload for completed inspections', () => {
+    const node = buildOfflineInspectionZkNode({
+      id: 'insp-1',
+      templateId: 'tpl_loto_v1',
+      projectId: 'p1',
+      observationCount: 6,
+      completedAt: '2026-12-30T12:00:00.000Z',
+    });
+    expect(node.type).toBe('inspection-equipment');
+    expect(node.metadata.observationCount).toBe(6);
+    expect(node.metadata).not.toHaveProperty('workerUid');
+    expect(node.metadata).not.toHaveProperty('responsibleUid');
   });
 });

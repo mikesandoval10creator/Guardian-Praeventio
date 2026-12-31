@@ -8,6 +8,7 @@ import {
   cancelManDownEvent,
   describeStage,
   timeUntilNextEscalation,
+  buildManDownZkNode,
   DEFAULT_MAN_DOWN_CONFIG,
   type ManDownConfig,
 } from './manDownTimer';
@@ -194,5 +195,25 @@ describe('describeStage', () => {
     expect(describeStage('level_3')).toContain('SAMU');
     expect(describeStage('resolved')).toBe('Resuelto');
     expect(describeStage('cancelled')).toBe('Cancelado');
+  });
+});
+
+describe('buildManDownZkNode (PR F9-2)', () => {
+  it('emits man-down-event and man-down-cancelled-by-user with zero PII', () => {
+    const active = initManDownEvent({ ...baseInput, trigger: 'fall_detected' });
+    const cancelled = cancelManDownEvent(active, 'worker-1', 'falsa alarma', '2026-05-21T03:01:00.000Z');
+    const activeNode = buildManDownZkNode(active);
+    const cancelledNode = buildManDownZkNode(cancelled);
+
+    expect(activeNode.type).toBe('man-down-event');
+    expect(activeNode.severity).toBe('high');
+    expect(cancelledNode.type).toBe('man-down-cancelled-by-user');
+    expect(cancelledNode.severity).toBe('info');
+
+    const serialized = JSON.stringify([activeNode, cancelledNode]);
+    expect(serialized).not.toContain('worker-1');
+    expect(serialized).not.toContain('sup-1');
+    expect(serialized).not.toContain('cphs-1');
+    expect(serialized).not.toContain('eb-1');
   });
 });

@@ -17,7 +17,7 @@ const ROW = (id: string, description: string, source: string, producer = 'src/se
 export const WORKFLOW_COMPLIANCE_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('diat', 'Declaracion individual de accidente del trabajo.', 'Ley-16744', 'src/server/routes/suseso.ts'),
   ROW('diep', 'Declaracion individual de enfermedad profesional.', 'Ley-16744', 'src/server/routes/suseso.ts'),
-  ROW('libro-obras-entry', 'Asiento del libro de obras.', 'DS-132'),
+  ROW('libro-obras-entry', 'Asiento del libro de obras.', 'DS-132', 'src/services/siteBook/siteBookService.ts'),
   ROW('acta-cphs', 'Acta de comite paritario de higiene y seguridad.', 'DS-54'),
   ROW('plan-evacuacion', 'Plan de evacuacion.', 'DS-594'),
   ROW('plan-emergencia', 'Plan de emergencia.', 'DS-594'),

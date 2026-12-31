@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { geofenceToSosPolicy } from '../../policies/geofenceToSos';
+import { geofenceToSosPolicy, buildGeofenceZkNode } from '../../policies/geofenceToSos';
 import type { EventOfType } from '../../eventTypes';
 import type { Action, PolicyContext } from '../../policies/policy.types';
 
@@ -78,5 +78,36 @@ describe('geofenceToSos policy', () => {
     const actions = await geofenceToSosPolicy.evaluate(mkEvent(), skipCtx);
     expect(actions.find((a) => a.kind === 'trigger_emergency')).toBeUndefined();
     expect(actions.find((a) => a.kind === 'audit')).toBeDefined();
+  });
+
+  it('PR F9-2: buildGeofenceZkNode classifies enter/exit/restricted without leaking workerId', () => {
+    const restricted = buildGeofenceZkNode({
+      projectId: 'pA',
+      zoneId: 'z1',
+      zoneName: 'Bodega ácidos',
+      zoneType: 'HAZMAT',
+      direction: 'enter',
+    });
+    const entry = buildGeofenceZkNode({
+      projectId: 'pA',
+      zoneId: 'z2',
+      zoneName: 'Sector grúas',
+      zoneType: 'DANGER',
+      direction: 'enter',
+    });
+    const exit = buildGeofenceZkNode({
+      projectId: 'pA',
+      zoneId: 'z1',
+      zoneName: 'Bodega ácidos',
+      zoneType: 'HAZMAT',
+      direction: 'exit',
+    });
+    expect(restricted.type).toBe('geofence-restricted-zone-violation');
+    expect(restricted.severity).toBe('critical');
+    expect(entry.type).toBe('geofence-breach-entry');
+    expect(entry.severity).toBe('high');
+    expect(exit.type).toBe('geofence-breach-exit');
+    expect(exit.severity).toBe('medium');
+    expect(JSON.stringify([restricted, entry, exit])).not.toContain('workerId');
   });
 });

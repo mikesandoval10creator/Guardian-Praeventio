@@ -116,9 +116,9 @@ describe('Zettelkasten v2 family registries', () => {
   // (4 incidentFlow.ts, 4 horometroMaintenanceFlow.ts, 7 eppInventoryPurchaseFlow.ts);
   // solo `epp-inspection` (kebab, distinto del legacy `epp_inspection`) suma +1
   // al hueco hasta homologar el emisor on-device -> baseline 511.
-  // PR F9-1 (Ola 5) — 217 de 541 nodos emitidos en su producerHint (541 - 217 = 324).
-  it('emision real: los nodos sin emisor no crecen mas alla del baseline (324)', () => {
-    const NOT_EMITTED_BASELINE = 324;
+  // PR F9-2 (Ola 5) — 226 de 541 nodos emitidos en su producerHint (541 - 226 = 315).
+  it('emision real: los nodos sin emisor no crecen mas alla del baseline (315)', () => {
+    const NOT_EMITTED_BASELINE = 315;
     const srcCache = new Map<string, string>();
     const readHint = (hint: string): string => {
       if (!srcCache.has(hint)) {

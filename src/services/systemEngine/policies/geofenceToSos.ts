@@ -11,6 +11,49 @@
 // Already-active emergencies short-circuit the cascade.
 
 import type { Policy } from './policy.types';
+import type {
+  GeofencePolicyZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from '../../zettelkasten/types';
+
+/**
+ * PR F9-2 (Ola 5) — Pure zero-PII ZK node builder for geofence transitions.
+ * Never includes `workerId` in title, description, or metadata.
+ */
+export function buildGeofenceZkNode(payload: {
+  projectId: string;
+  zoneId: string;
+  zoneName: string;
+  zoneType: string;
+  direction: 'enter' | 'exit';
+}): RiskNodePayload {
+  let type: GeofencePolicyZkNodeType;
+  let severity: RiskNodeSeverity;
+  if (payload.direction === 'exit') {
+    type = 'geofence-breach-exit';
+    severity = 'medium';
+  } else if (payload.zoneType === 'HAZMAT' || payload.zoneType === 'RESTRICTED') {
+    type = 'geofence-restricted-zone-violation';
+    severity = 'critical';
+  } else {
+    type = 'geofence-breach-entry';
+    severity = 'high';
+  }
+  return {
+    type,
+    severity,
+    title: `Geocerca (${payload.zoneType}): ${payload.zoneName.slice(0, 80)}`,
+    description: `Evento de geocerca (${type}) en zona ${payload.zoneName} (${payload.direction}).`,
+    metadata: {
+      zoneId: payload.zoneId,
+      zoneType: payload.zoneType,
+      direction: payload.direction,
+    },
+    connections: [payload.projectId, payload.zoneId],
+    references: ['DS-132'],
+  };
+}
 
 export const geofenceToSosPolicy: Policy<'geofence_crossed'> = {
   id: 'geofence_to_sos',

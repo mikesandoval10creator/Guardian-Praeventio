@@ -290,4 +290,45 @@ describe('POST complete — P42-01 checklist validation & legacy compat', () => 
     expect(res.status).toBe(200);
     expect(res.body.inspection.status).toBe('completed');
   });
+
+  it('PR F9-2: emits canonical inspection ZK node on completion without leaking worker/responsible UID', async () => {
+    H.db!._seed(`${INSP}/i_zk_emit`, {
+      id: 'i_zk_emit',
+      templateId: 'tpl_loto_v1',
+      responsibleUid: 'secret-responsible-uid',
+      status: 'in_progress',
+      startedAt: '2026-05-01',
+      startedBy: 'secret-worker-uid',
+      observations: ['loto_1', 'loto_2', 'loto_3', 'loto_4', 'loto_5', 'loto_6'].map((itemId, idx) => ({
+        observationId: `ol_${idx}`,
+        itemId,
+        checklistAnswer: 'yes',
+        recordedAt: '2026-05-01',
+        recordedBy: 'secret-worker-uid',
+      })),
+    });
+    const res = await request(buildApp())
+      .post('/api/sprint-k/p1/inspections/i_zk_emit/complete')
+      .set(uid)
+      .send({});
+    expect(res.status).toBe(200);
+
+    const nodes = Object.entries(H.db!._dump())
+      .filter(([k]) => k.startsWith('nodes/'))
+      .map(([, v]) => v);
+    const inspNode = nodes.find(
+      (n) => (n.metadata as Record<string, unknown> | undefined)?.canonicalKind === 'inspection-equipment',
+    );
+    expect(inspNode).toBeTruthy();
+    expect(inspNode?.graphLayer).toBe('event');
+
+    const payloadView = JSON.stringify({
+      title: inspNode?.title,
+      description: inspNode?.description,
+      metadata: inspNode?.metadata,
+      tags: inspNode?.tags,
+    });
+    expect(payloadView).not.toContain('secret-responsible-uid');
+    expect(payloadView).not.toContain('secret-worker-uid');
+  });
 });
