@@ -199,3 +199,57 @@ describe('POST /sitebook/:projectId/entries — description length parity (P102-
     expect(r20.body.folio).toBe('SB-2026-000001');
   });
 });
+
+describe('POST /sitebook/:projectId/entries — ZK emission & located_in edge (PR F9-1)', () => {
+  it('emits site-* (structural) + libro-obras-entry (event) and located_in edge without PII', async () => {
+    const app = buildApp();
+    const res = await request(app)
+      .post(`${BASE}/entries`)
+      .set('x-test-uid', 'boss')
+      .set('x-test-role', 'supervisor')
+      .send({
+        kind: 'inspection',
+        occurredAt: '2026-05-30T10:00:00.000Z',
+        location: 'Zona ATEX Estanque Norte',
+        description: 'Inspección de estanqueidades y tierra de protección sin fugas.',
+        involvedWorkerUids: ['worker-secret-uid'],
+      });
+    expect(res.status).toBe(201);
+
+    const dump = H.db!._dump();
+    const nodes = Object.entries(dump)
+      .filter(([k]) => k.startsWith('nodes/'))
+      .map(([, v]) => v);
+    const siteNode = nodes.find(
+      (n) => (n.metadata as Record<string, unknown> | undefined)?.canonicalKind === 'site-zona-explosion-atex',
+    );
+    const entryNode = nodes.find(
+      (n) => (n.metadata as Record<string, unknown> | undefined)?.canonicalKind === 'libro-obras-entry',
+    );
+    expect(siteNode).toBeTruthy();
+    expect(entryNode).toBeTruthy();
+    expect(siteNode?.graphLayer).toBe('structural');
+    expect(entryNode?.graphLayer).toBe('event');
+
+    for (const node of [siteNode, entryNode]) {
+      const payloadView = JSON.stringify({
+        title: node?.title,
+        description: node?.description,
+        metadata: node?.metadata,
+        tags: node?.tags,
+      });
+      expect(payloadView).not.toContain('worker-secret-uid');
+      expect(payloadView).not.toContain('boss');
+    }
+
+    const edges = Object.entries(dump)
+      .filter(([k]) => k.startsWith('tenants/t1/zettelkasten_edges/'))
+      .map(([, v]) => v);
+    const locatedIn = edges.find(
+      (e) => e.type === 'located_in' && e.projectId === 'p1',
+    );
+    expect(locatedIn).toBeTruthy();
+    expect(locatedIn?.fromNodeId).toBeTruthy();
+    expect(locatedIn?.toNodeId).toBeTruthy();
+  });
+});

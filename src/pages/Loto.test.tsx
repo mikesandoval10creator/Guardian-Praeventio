@@ -9,11 +9,13 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
 import type { LotoApplication } from '../services/loto/lotoDigitalLight';
+import { NodeType, type RiskNode } from '../types';
 
 const H = vi.hoisted(() => ({
   selectedProject: { id: 'proj-1' } as { id: string } | null,
   user: { uid: 'u1' } as { uid: string } | null,
   lotoData: null as { applications: LotoApplication[] } | null,
+  riskNodes: [] as RiskNode[],
   loading: false,
   refetch: vi.fn(),
   create: vi.fn(),
@@ -24,6 +26,9 @@ const H = vi.hoisted(() => ({
 
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: H.selectedProject }),
+}));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: H.riskNodes }),
 }));
 vi.mock('../contexts/FirebaseContext', () => ({
   useFirebase: () => ({ user: H.user }),
@@ -43,7 +48,22 @@ vi.mock('../hooks/useLoto', () => ({
   releaseLoto: (...a: unknown[]) => H.release(...a),
 }));
 
-import { Loto } from './Loto';
+import { Loto, summarizeLotoZkNodes } from './Loto';
+
+function makeZkNode(id: string, projectId: string, canonicalKind: string, useSourceType = false): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.CONTROL,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
 
 function makeApp(over: Partial<LotoApplication> = {}): LotoApplication {
   return {
@@ -73,6 +93,7 @@ beforeEach(() => {
   H.selectedProject = { id: 'proj-1' };
   H.user = { uid: 'u1' };
   H.lotoData = { applications: [] };
+  H.riskNodes = [];
   H.loading = false;
   H.refetch.mockReset();
   H.create.mockReset().mockResolvedValue({ application: makeApp() });
@@ -147,5 +168,49 @@ describe('LOTO page', () => {
     });
     expect(H.release).toHaveBeenCalledWith('proj-1', 'app-1');
     expect(H.refetch).toHaveBeenCalled();
+  });
+
+  it('hides loto-zk-summary when there are no matching ZK nodes', () => {
+    H.riskNodes = [makeZkNode('n-other', 'proj-1', 'near-miss')];
+    render(<Loto />);
+    expect(screen.queryByTestId('loto-zk-summary')).toBeNull();
+  });
+
+  it('renders loto-zk-summary isolated to the selected project', () => {
+    H.riskNodes = [
+      makeZkNode('l1', 'proj-1', 'permit-aislamiento-loto'),
+      makeZkNode('l2', 'proj-1', 'permit-aislamiento-loto', true),
+      makeZkNode('h1', 'proj-1', 'worker-hv-electrical-permit'),
+      makeZkNode('l-other', 'proj-2', 'permit-aislamiento-loto'),
+    ];
+    render(<Loto />);
+    const strip = screen.getByTestId('loto-zk-summary');
+    expect(strip.textContent).toContain('Permisos LOTO: 2');
+    expect(strip.textContent).toContain('Autorizaciones AT/MT: 1');
+  });
+});
+
+describe('summarizeLotoZkNodes', () => {
+  it('returns zeros when projectId is missing', () => {
+    const nodes = [makeZkNode('l1', 'proj-1', 'permit-aislamiento-loto')];
+    expect(summarizeLotoZkNodes(nodes, null)).toEqual({
+      lotoPermits: 0,
+      hvElectricalAuths: 0,
+      total: 0,
+    });
+  });
+
+  it('counts permit-aislamiento-loto and worker-hv-electrical-permit per project', () => {
+    const nodes = [
+      makeZkNode('l1', 'proj-1', 'permit-aislamiento-loto'),
+      makeZkNode('h1', 'proj-1', 'worker-hv-electrical-permit', true),
+      makeZkNode('u1', 'proj-1', 'permit-trabajo-altura'),
+      makeZkNode('x1', 'proj-2', 'worker-hv-electrical-permit'),
+    ];
+    expect(summarizeLotoZkNodes(nodes, 'proj-1')).toEqual({
+      lotoPermits: 1,
+      hvElectricalAuths: 1,
+      total: 2,
+    });
   });
 });

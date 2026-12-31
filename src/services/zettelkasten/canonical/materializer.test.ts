@@ -820,4 +820,107 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
     expect(preUse.type).toBe('Inspección');
     expect(preUse.graphLayer).toBe('event');
   });
+
+  it('F8-6b: all 16 typed EPP items and 3 compliance/stockout signals map explicitly with graphLayer=event', () => {
+    const expected: Record<string, string> = {
+      'epp-helmet': 'EPP',
+      'epp-harness': 'EPP',
+      'epp-respirator-half': 'EPP',
+      'epp-respirator-full': 'EPP',
+      'epp-respirator-papr': 'EPP',
+      'epp-eye-protection': 'EPP',
+      'epp-hearing-double': 'EPP',
+      'epp-hearing-single': 'EPP',
+      'epp-gloves-cut-A': 'EPP',
+      'epp-gloves-chemical': 'EPP',
+      'epp-boots-dielectric': 'EPP',
+      'epp-boots-steel': 'EPP',
+      'epp-flame-retardant': 'EPP',
+      'epp-arc-flash': 'EPP',
+      'epp-hi-vis': 'EPP',
+      'epp-fall-arrest': 'EPP',
+      'epp-exposure-pairing': 'Control',
+      'epp-fit-test': 'Inspección',
+      'epp-stockout-warning': 'Hallazgo',
+    };
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'low',
+          metadata: {},
+          connections: [],
+          references: ['DS-594'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+  });
+
+  it('F9-1: all 16 site-* materialize on structural lane and libro-obras-entry on event lane', () => {
+    const expectedSite: Record<string, string> = {
+      'site-faena': 'Proyecto',
+      'site-zona': 'Activo',
+      'site-frente-trabajo': 'Activo',
+      'site-acceso': 'Activo',
+      'site-bodega': 'Activo',
+      'site-comedor': 'Activo',
+      'site-banos': 'Activo',
+      'site-enfermeria': 'Activo',
+      'site-sala-mando': 'Activo',
+      'site-helipuerto': 'Activo',
+      'site-punto-encuentro': 'Zona de Seguridad',
+      'site-via-evacuacion': 'Zona de Seguridad',
+      'site-zona-segura': 'Zona de Seguridad',
+      'site-zona-restringida': 'Activo',
+      'site-zona-explosion-atex': 'Activo',
+      'site-zona-confinada-declarada': 'Activo',
+    };
+    for (const [id, nodeType] of Object.entries(expectedSite)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'info',
+          metadata: {},
+          connections: [],
+          references: ['DS-76'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('structural');
+    }
+
+    expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, 'libro-obras-entry')).toBe(true);
+    const entryNode = materializeNode({
+      zkNodeId: 'zk-libro-obras-entry',
+      payload: {
+        title: 'Asiento Libro de Obra SB-2026-000001',
+        description: 'Registro de inspección',
+        type: 'libro-obras-entry',
+        severity: 'info',
+        metadata: { folio: 'SB-2026-000001' },
+        connections: [],
+        references: ['DS-132'],
+      },
+      projectId: 'p1',
+      now: NOW,
+    });
+    expect(entryNode.type).toBe('Documento');
+    expect(entryNode.graphLayer).toBe('event');
+  });
 });

@@ -86,6 +86,9 @@ vi.mock('../hooks/useDeepLinkProjectSync', () => ({
 vi.mock('../hooks/useSeismicMonitor', () => ({
   useSeismicMonitor: () => mocks.seismicMonitor(),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('../hooks/useFirestoreCollection', () => ({
   useFirestoreCollection: (path: string | null) => {

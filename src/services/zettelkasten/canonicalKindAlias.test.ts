@@ -23,6 +23,7 @@ describe('canonicalKindAlias', () => {
     expect(resolveCanonicalKind('slam-mesh')).toBe('slamflow-alert');
     expect(resolveCanonicalKind('dike-hydrostatic')).toBe('damflow-alert');
     expect(resolveCanonicalKind('gas-dispersion')).toBe('plumeflow-alert');
+    expect(resolveCanonicalKind('comite-paritario-acta')).toBe('acta-cphs');
     expect(resolveCanonicalKind('ergonomics-assessment')).toBe('ergonomics-assessment');
     expect(resolveCanonicalKind('toString')).toBe('toString');
     expect(resolveCanonicalKind('constructor')).toBe('constructor');

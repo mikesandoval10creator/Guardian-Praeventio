@@ -28,6 +28,8 @@ export const CANONICAL_KIND_ALIASES: Readonly<Record<string, string>> = {
   'slam-mesh': 'slamflow-alert',
   'dike-hydrostatic': 'damflow-alert',
   'gas-dispersion': 'plumeflow-alert',
+  // Limpieza paralela — homologa el duplicado semántico sin borrar nodos del catálogo.
+  'comite-paritario-acta': 'acta-cphs',
 };
 
 export function resolveCanonicalKind(rawType: string): string {

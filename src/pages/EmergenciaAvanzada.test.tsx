@@ -7,6 +7,7 @@
 import type { ReactNode, HTMLAttributes } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
+import { NodeType, type RiskNode } from '../types';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -62,6 +63,10 @@ vi.mock('../hooks/useFirestoreCollection', () => ({
   useFirestoreCollection: (path: string | null) => ({
     data: path ? collectionData.get(path) ?? [] : [],
   }),
+}));
+let mockRiskNodes: RiskNode[] = [];
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: mockRiskNodes }),
 }));
 
 vi.mock('../components/shared/Card', () => ({
@@ -142,7 +147,27 @@ vi.mock('../services/firebase', () => ({
   },
 }));
 
-import { EmergenciaAvanzada } from './EmergenciaAvanzada';
+import { EmergenciaAvanzada, summarizeEmergencyZkNodes } from './EmergenciaAvanzada';
+
+function makeEmergencyZkNode(
+  id: string,
+  projectId: string,
+  canonicalKind: string,
+  useSourceType = false,
+): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.EMERGENCY,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
 
 const sosDoc = (
   id: string,
@@ -164,6 +189,7 @@ const sosDoc = (
 beforeEach(() => {
   snapshotHandlers.clear();
   collectionData.clear();
+  mockRiskNodes = [];
   firebaseWrites.addDoc.mockReset().mockResolvedValue({ id: 'new-doc' });
   firebaseWrites.setDoc.mockReset().mockResolvedValue(undefined);
   firebaseWrites.updateDoc.mockReset().mockResolvedValue(undefined);
@@ -531,5 +557,53 @@ describe('<EmergenciaAvanzada /> — Audit-P21 roll-call, write errors, and proj
       Array.isArray(c[0]) ? c[0].map((n: { type?: string }) => n?.type) : [],
     );
     expect(emittedTypes).toContain('evacuation-triggered');
+  });
+
+  it('hides emergencia-zk-summary when there are no matching ZK nodes', () => {
+    mockRiskNodes = [makeEmergencyZkNode('n-other', 'p1', 'near-miss')];
+    render(<EmergenciaAvanzada />);
+    expect(screen.queryByTestId('emergencia-zk-summary')).toBeNull();
+  });
+
+  it('renders emergencia-zk-summary isolated to the active project', () => {
+    mockRiskNodes = [
+      makeEmergencyZkNode('e1', 'p1', 'evacuation-triggered'),
+      makeEmergencyZkNode('e2', 'p1', 'gas-dispersion-plume'),
+      makeEmergencyZkNode('e3', 'p1', 'seismic-event', true),
+      makeEmergencyZkNode('e4', 'p2', 'tsunami-warning'),
+    ];
+    render(<EmergenciaAvanzada />);
+    const strip = screen.getByTestId('emergencia-zk-summary');
+    expect(strip.textContent).toContain('Protocolos: 1');
+    expect(strip.textContent).toContain('Plumas/Hazmat: 1');
+    expect(strip.textContent).toContain('Amenazas naturales: 1');
+  });
+});
+
+describe('summarizeEmergencyZkNodes', () => {
+  it('returns zeros when projectId is missing', () => {
+    const nodes = [makeEmergencyZkNode('e1', 'p1', 'seismic-event')];
+    expect(summarizeEmergencyZkNodes(nodes, null)).toEqual({
+      protocols: 0,
+      plumes: 0,
+      naturalHazards: 0,
+      total: 0,
+    });
+  });
+
+  it('counts protocols, plumes and natural hazards per project and ignores unrelated kinds', () => {
+    const nodes = [
+      makeEmergencyZkNode('e1', 'p1', 'medevac-dispatched'),
+      makeEmergencyZkNode('e2', 'p1', 'plume-zone-red'),
+      makeEmergencyZkNode('e3', 'p1', 'wildfire-proximity', true),
+      makeEmergencyZkNode('e4', 'p1', 'permit-issued'),
+      makeEmergencyZkNode('e5', 'p2', 'lahar-corridor'),
+    ];
+    expect(summarizeEmergencyZkNodes(nodes, 'p1')).toEqual({
+      protocols: 1,
+      plumes: 1,
+      naturalHazards: 1,
+      total: 3,
+    });
   });
 });
