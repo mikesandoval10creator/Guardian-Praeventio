@@ -38,6 +38,10 @@ import {
 import { generateSafetyCapsule, generateTrainingQuiz } from '../services/geminiService';
 import type { SafetyCapsuleDto } from '../lib/safetyCapsule';
 import { TrainingSession, type RiskNode } from '../types';
+import type {
+  RiskNodePayload,
+  TrainingProgramZkNodeType,
+} from '../services/zettelkasten/types';
 import {
   resolveCanonicalKind,
   resolveEffectiveCanonicalKind,
@@ -87,6 +91,51 @@ export interface TrainingZkSummary {
   lessons: number;
   programs: number;
   total: number;
+}
+
+export type TrainingZkInputKind = 'plan' | 'evidence' | 'evaluation' | 'session';
+
+/**
+ * PR F9-4 (Ola 5) — Pure zero-PII ZK classifier & builder for Training programs.
+ * Never includes userId, userName, or workerUid.
+ */
+export function classifyTrainingZkType(
+  title?: string,
+  kind?: TrainingZkInputKind,
+): TrainingProgramZkNodeType {
+  if (kind === 'plan') return 'capacitacion-anual-plan';
+  if (kind === 'evidence') return 'capacitacion-evidencia';
+  if (kind === 'evaluation') return 'capacitacion-evaluacion';
+  const normalized = (title ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/charla|5\s*min|cinco\s*min/.test(normalized)) return 'training-charla-5min';
+  if (/evacuac|simulacro|emergencia/.test(normalized)) return 'training-evacuacion';
+  return 'training-induccion';
+}
+
+export function buildTrainingZkNode(input: {
+  projectId: string;
+  title: string;
+  kind?: TrainingZkInputKind;
+  durationMin?: number;
+}): RiskNodePayload {
+  const type = classifyTrainingZkType(input.title, input.kind);
+  return {
+    type,
+    severity: 'info',
+    title: input.title.trim().slice(0, 80) || type,
+    description: `Registro de capacitación (${type}).`,
+    metadata: {
+      trainingKind: input.kind ?? 'session',
+      ...(typeof input.durationMin === 'number' && Number.isFinite(input.durationMin)
+        ? { durationMin: input.durationMin }
+        : {}),
+    },
+    connections: [input.projectId],
+    references: ['DS-40', 'DS-594'],
+  };
 }
 
 export function summarizeTrainingZkNodes(

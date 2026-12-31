@@ -21,6 +21,69 @@ import { createGeminiClient } from '../ai/geminiClientFactory.js';
 import { parseGeminiJson } from './parsing';
 import { AI_MODEL_VISION, AI_MODEL_VISION_FAST } from '../../config/aiModels';
 import { getGeminiApiKey } from '../ai/geminiApiKey.js';
+import type {
+  RiskNodePayload,
+  RiskNodeSeverity,
+  VisionDetectionZkNodeType,
+} from '../zettelkasten/types';
+
+export type VisionDetectionInputKind =
+  | 'epp_non_compliance'
+  | 'epp_present'
+  | 'epp_missing'
+  | 'posture_bad'
+  | 'zone_intrusion'
+  | 'fire'
+  | 'smoke';
+
+/**
+ * PR F9-4 (Ola 5) — Pure zero-PII / zero-image ZK builder for vision detections.
+ * Never includes base64Image, raw image bytes, faces, or worker UIDs.
+ */
+export const VISION_DETECTION_KIND_MAP: Readonly<
+  Record<VisionDetectionInputKind, VisionDetectionZkNodeType>
+> = {
+  epp_non_compliance: 'epp-non-compliance-detected',
+  epp_present: 'vision-detection-epp-present',
+  epp_missing: 'vision-detection-epp-missing',
+  posture_bad: 'vision-detection-posture-bad',
+  zone_intrusion: 'vision-detection-zone-intrusion',
+  fire: 'vision-detection-fire',
+  smoke: 'vision-detection-smoke',
+};
+
+function visionSeverityForKind(kind: VisionDetectionInputKind): RiskNodeSeverity {
+  if (kind === 'fire' || kind === 'smoke' || kind === 'zone_intrusion') return 'critical';
+  if (kind === 'epp_present') return 'info';
+  return 'high';
+}
+
+export function buildVisionDetectionZkNodes(input: {
+  projectId: string;
+  detections: ReadonlyArray<{
+    kind: VisionDetectionInputKind;
+    label?: string;
+    confidence?: number;
+  }>;
+}): RiskNodePayload[] {
+  return input.detections.map((detection) => {
+    const type = VISION_DETECTION_KIND_MAP[detection.kind];
+    return {
+      type,
+      severity: visionSeverityForKind(detection.kind),
+      title: `Detección visión: ${detection.label?.trim().slice(0, 80) || type}`,
+      description: `Detección de visión (${type}) sin imagen persistida.`,
+      metadata: {
+        detectionKind: detection.kind,
+        ...(typeof detection.confidence === 'number' && Number.isFinite(detection.confidence)
+          ? { confidence: detection.confidence }
+          : {}),
+      },
+      connections: [input.projectId],
+      references: ['DS-594'],
+    };
+  });
+}
 
 
 export const analyzePostureWithAI = async (

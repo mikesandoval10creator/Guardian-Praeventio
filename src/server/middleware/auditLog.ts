@@ -39,6 +39,57 @@ import { logger } from '../../utils/logger.js';
 import { getErrorTracker } from '../../services/observability/index.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import type {
+  LlmAuditTrailZkNodeType,
+  RiskNodePayload,
+} from '../../services/zettelkasten/types.js';
+
+export type LlmAuditStage =
+  | 'prompt'
+  | 'response'
+  | 'tool_call'
+  | 'decision'
+  | 'human_override';
+
+/**
+ * PR F9-4 (Ola 5) — Pure zero-PII ZK builder for LLM audit-trail events.
+ * Never includes userId, userEmail, ip, userAgent, or raw prompt text.
+ */
+export const LLM_AUDIT_STAGE_TO_ZK_TYPE: Readonly<
+  Record<LlmAuditStage, LlmAuditTrailZkNodeType>
+> = {
+  prompt: 'audit-trail-prompt',
+  response: 'audit-trail-response',
+  tool_call: 'audit-trail-tool-call',
+  decision: 'audit-trail-decision',
+  human_override: 'audit-trail-override-by-human',
+};
+
+export function buildLlmAuditTrailZkNode(input: {
+  projectId: string;
+  stage: LlmAuditStage;
+  action: string;
+  module: string;
+  model?: string;
+  toolName?: string;
+}): RiskNodePayload {
+  const type = LLM_AUDIT_STAGE_TO_ZK_TYPE[input.stage];
+  return {
+    type,
+    severity: input.stage === 'human_override' ? 'medium' : 'info',
+    title: `Auditoría IA (${input.stage}): ${input.action.slice(0, 60)}`,
+    description: `Evento de trazabilidad IA (${type}) en módulo ${input.module}.`,
+    metadata: {
+      stage: input.stage,
+      action: input.action.slice(0, 80),
+      module: input.module.slice(0, 60),
+      ...(input.model ? { model: input.model.slice(0, 60) } : {}),
+      ...(input.toolName ? { toolName: input.toolName.slice(0, 60) } : {}),
+    },
+    connections: [input.projectId],
+    references: ['ISO-45001'],
+  };
+}
 
 export interface AuditServerEventOptions {
   /** Optional projectId tag for tenant-scoped events. */

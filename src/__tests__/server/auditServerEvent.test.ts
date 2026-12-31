@@ -28,7 +28,11 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }));
 
-import { auditServerEvent } from '../../server/middleware/auditLog.js';
+import {
+  auditServerEvent,
+  LLM_AUDIT_STAGE_TO_ZK_TYPE,
+  buildLlmAuditTrailZkNode,
+} from '../../server/middleware/auditLog.js';
 
 function fakeReq(uid?: string): Request {
   return {
@@ -75,5 +79,27 @@ describe('auditServerEvent', () => {
     await expect(
       auditServerEvent(fakeReq('uid-A'), 'a', 'm', {}, {}),
     ).resolves.toBe(false);
+  });
+});
+
+describe('buildLlmAuditTrailZkNode (PR F9-4)', () => {
+  it('maps all 5 canonical audit-trail-* IDs with zero PII', () => {
+    const stages = Object.keys(LLM_AUDIT_STAGE_TO_ZK_TYPE) as Array<keyof typeof LLM_AUDIT_STAGE_TO_ZK_TYPE>;
+    expect(stages).toHaveLength(5);
+    const nodes = stages.map((stage) =>
+      buildLlmAuditTrailZkNode({
+        projectId: 'proj-A',
+        stage,
+        action: 'gemini.ask',
+        module: 'gemini',
+        model: 'gemini-2.5',
+      }),
+    );
+    expect(nodes.map((n) => n.type)).toEqual(Object.values(LLM_AUDIT_STAGE_TO_ZK_TYPE));
+    const serialized = JSON.stringify(nodes);
+    expect(serialized).not.toContain('userId');
+    expect(serialized).not.toContain('userEmail');
+    expect(serialized).not.toContain('userAgent');
+    expect(serialized).not.toContain('127.0.0.1');
   });
 });

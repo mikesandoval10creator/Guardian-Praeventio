@@ -383,6 +383,40 @@ export type SensorEnvironmentHazardZkNodeType =
   | 'sinkhole-detected'
   | 'permafrost-thaw';
 
+/**
+ * PR F9-4 (Ola 5) — vision detections, LLM audit trail, MatrizIper, and
+ * Training program canonical IDs.
+ */
+export type VisionDetectionZkNodeType =
+  | 'epp-non-compliance-detected'
+  | 'vision-detection-epp-present'
+  | 'vision-detection-epp-missing'
+  | 'vision-detection-posture-bad'
+  | 'vision-detection-zone-intrusion'
+  | 'vision-detection-fire'
+  | 'vision-detection-smoke';
+
+export type LlmAuditTrailZkNodeType =
+  | 'audit-trail-prompt'
+  | 'audit-trail-response'
+  | 'audit-trail-tool-call'
+  | 'audit-trail-decision'
+  | 'audit-trail-override-by-human';
+
+export type MatrizIperZkNodeType =
+  | 'matriz-iper'
+  | 'iper-finding'
+  | 'iper-finding-closed'
+  | 'iper-corrective-action-overdue';
+
+export type TrainingProgramZkNodeType =
+  | 'training-induccion'
+  | 'training-charla-5min'
+  | 'training-evacuacion'
+  | 'capacitacion-anual-plan'
+  | 'capacitacion-evidencia'
+  | 'capacitacion-evaluacion';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -405,6 +439,10 @@ export type RiskNodeType =
   | ManDownLifecycleZkNodeType
   | SensorIotZkNodeType
   | SensorEnvironmentHazardZkNodeType
+  | VisionDetectionZkNodeType
+  | LlmAuditTrailZkNodeType
+  | MatrizIperZkNodeType
+  | TrainingProgramZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
