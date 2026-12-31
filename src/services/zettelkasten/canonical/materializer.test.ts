@@ -1204,4 +1204,85 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(['structural', 'event']).toContain(canonical.graphLayer);
     }
   });
+
+  it('F9-7: all 55 Compliance/Workflow types map explicitly', () => {
+    const expected: Record<string, string> = {
+      'acta-cphs': 'Documento',
+      'plan-evacuacion': 'Emergencia',
+      'plan-emergencia': 'Emergencia',
+      'plan-prevencion': 'Documento',
+      'simulacro-evacuacion': 'Emergencia',
+      'simulacro-incendio': 'Emergencia',
+      'simulacro-rescate-confinado': 'Emergencia',
+      'simulacro-derrame-quimico': 'Emergencia',
+      'simulacro-medevac': 'Emergencia',
+      'matriz-aspectos-ambientales': 'Impacto Ambiental',
+      'matriz-legal-aplicable': 'Normativa',
+      'procedimiento-trabajo-seguro': 'Documento',
+      'instructivo-tarea': 'Documento',
+      'estandar-operacional': 'Documento',
+      'check-list-cinco-pasos': 'Inspección',
+      'ats-analisis-trabajo-seguro': 'Inspección',
+      'certificacion-iso-45001': 'Normativa',
+      'certificacion-ohsas-18001': 'Normativa',
+      'mutual-rate-cotizacion': 'Informe',
+      'investigacion-causa-raiz': 'Incidente',
+      'plan-accion-correctivo': 'Tarea',
+      'plan-accion-preventivo': 'Tarea',
+      'verificacion-eficacia-accion': 'Auditoría',
+      'reglamento-interno': 'Documento',
+      'mof-manual-organizacion-funciones': 'Documento',
+      'organigrama-prevencion': 'Documento',
+      'comite-paritario-acta': 'Documento',
+      'comite-paritario-eleccion': 'Documento',
+      'comite-paritario-capacitacion': 'Capacitación',
+      'derecho-saber': 'Capacitación',
+      'derecho-saber-recibido': 'Capacitación',
+      'odi-obligacion-informar': 'Capacitación',
+      'kpi-tasa-frecuencia': 'Informe',
+      'kpi-tasa-gravedad': 'Informe',
+      'kpi-tasa-accidentabilidad': 'Informe',
+      'kpi-cumplimiento-ipercs': 'Informe',
+      'kpi-cumplimiento-charlas': 'Informe',
+      'kpi-cumplimiento-inspecciones': 'Informe',
+      'reporte-mensual-cphs': 'Informe',
+      'reporte-mensual-mutual': 'Informe',
+      'reporte-anual-superintendencia': 'Informe',
+      'multa-recibida': 'Hallazgo',
+      'fiscalizacion-dt': 'Auditoría',
+      'fiscalizacion-seremi': 'Auditoría',
+      'fiscalizacion-sernageomin': 'Auditoría',
+      'observacion-seremi': 'Hallazgo',
+      'cierre-faena': 'Proyecto',
+      'apertura-faena': 'Proyecto',
+      'aviso-faena-dt': 'Documento',
+      'aviso-faena-seremi': 'Documento',
+      'contrato-trabajador': 'Documento',
+      'finiquito-trabajador': 'Documento',
+      'historial-medico-pre-ocupacional': 'Medicina',
+      'historial-medico-ocupacional': 'Medicina',
+      'historial-medico-egreso': 'Medicina',
+    };
+    expect(Object.keys(expected)).toHaveLength(55);
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-f97-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'medium',
+          metadata: {},
+          connections: [],
+          references: ['DS 44/2024'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(['structural', 'event']).toContain(canonical.graphLayer);
+    }
+  });
 });
