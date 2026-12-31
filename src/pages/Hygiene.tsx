@@ -15,7 +15,11 @@ import {
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { subscribeObligations } from '../services/legalCalendar/legalCalendarStore';
 import { computeCalendar } from '../services/legalCalendar/legalObligationsCalendar';
 import type { LegalObligation } from '../services/legalCalendar/legalObligationsCalendar';
@@ -39,11 +43,79 @@ const iconMap: Record<string, any> = {
   'Particulado (PM10)': Wind,
 };
 
+const HYGIENE_SANITARY_KINDS = new Set([
+  'norma-DS-594-Art-3',
+  'norma-DS-594-Art-9',
+  'norma-DS-594-Art-21',
+]);
+
+const HYGIENE_VENTILATION_KINDS = new Set([
+  'norma-DS-594-Art-32',
+  'norma-DS-594-Art-33',
+  'norma-DS-594-Art-35',
+  'norma-DS-594-Art-61',
+  'norma-DS-132-Art-74',
+  'norma-DS-132-Art-75',
+]);
+
+const HYGIENE_RESPIRATORY_ATMOSPHERE_KINDS = new Set([
+  'norma-NIOSH-42-CFR-84',
+  'norma-NIOSH-42-CFR-84-N95',
+  'norma-DS-144',
+  'norma-Pasquill-Gifford',
+]);
+
+export interface HygieneZkSummary {
+  total: number;
+  sanitary: number;
+  ventilation: number;
+  respiratoryAtmosphere: number;
+}
+
+export function summarizeHygieneZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): HygieneZkSummary {
+  let sanitary = 0;
+  let ventilation = 0;
+  let respiratoryAtmosphere = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (HYGIENE_SANITARY_KINDS.has(kind)) {
+      sanitary += 1;
+    } else if (HYGIENE_VENTILATION_KINDS.has(kind)) {
+      ventilation += 1;
+    } else if (HYGIENE_RESPIRATORY_ATMOSPHERE_KINDS.has(kind)) {
+      respiratoryAtmosphere += 1;
+    }
+  }
+
+  return {
+    total: sanitary + ventilation + respiratoryAtmosphere,
+    sanitary,
+    ventilation,
+    respiratoryAtmosphere,
+  };
+}
+
 export function Hygiene() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { nodes, loading } = useRiskEngine();
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const hygieneZkSummary = useMemo(
+    () => summarizeHygieneZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
 
   const hygieneNodes = nodes.filter(node =>
     node.type === NodeType.HYGIENE &&
@@ -95,6 +167,32 @@ export function Hygiene() {
           <span>{t('hygiene.new_record')}</span>
         </button>
       </div>
+
+      {hygieneZkSummary.total > 0 && (
+        <div
+          data-testid="hygiene-zk-summary"
+          className="mb-6 flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Normas de higiene en grafo ({hygieneZkSummary.total})
+          </span>
+          {hygieneZkSummary.sanitary > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Condiciones sanitarias DS 594: {hygieneZkSummary.sanitary}
+            </span>
+          )}
+          {hygieneZkSummary.ventilation > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Ventilación/Confinados: {hygieneZkSummary.ventilation}
+            </span>
+          )}
+          {hygieneZkSummary.respiratoryAtmosphere > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Respiratorio/Atmósfera: {hygieneZkSummary.respiratoryAtmosphere}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Environmental Monitoring */}

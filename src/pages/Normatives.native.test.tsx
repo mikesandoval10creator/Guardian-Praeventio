@@ -6,6 +6,7 @@ const H = vi.hoisted(() => ({ legacy: vi.fn(), auth: vi.fn(), online: true, proj
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (_key: string, fallback: string) => fallback }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('../contexts/ProjectContext', () => ({ useProject: () => ({ selectedProject: H.project }) }));
+vi.mock('../hooks/useRiskEngine', () => ({ useRiskEngine: () => ({ nodes: [] }) }));
 vi.mock('../hooks/useFirestoreCollection', () => ({ useFirestoreCollection: () => ({ data: [], loading: false }) }));
 vi.mock('../hooks/useOnlineStatus', () => ({ useOnlineStatus: () => H.online }));
 vi.mock('../hooks/useToast', () => ({ useToast: () => ({ toasts: [], show: vi.fn(), dismiss: vi.fn() }) }));

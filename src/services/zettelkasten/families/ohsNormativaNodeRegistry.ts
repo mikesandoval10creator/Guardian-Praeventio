@@ -158,6 +158,81 @@ const MATRIZ_IPER_ANCHORED_TRUNKS: ReadonlySet<string> = new Set([
   'norma-Ley-16744',
 ]);
 
+const MINSAL_PROTOCOLS_ANCHORED_NODES: ReadonlySet<string> = new Set([
+  'norma-SUSESO-Circular-3241',
+  'norma-DS-594-Art-57',
+  'norma-DS-594-Art-103',
+  'norma-SUSESO-Circular-3596',
+  'norma-DS-594-Art-110',
+  'norma-SUSESO-Protocolo-PLANESI',
+  'norma-DS-594-Art-65',
+  'norma-DS-594-Art-53',
+  'norma-DS-594-Art-72',
+  'norma-DS-594-Art-49',
+  'norma-DS-28',
+  'norma-DS-28-Art-4',
+]);
+
+const HYGIENE_ANCHORED_NODES: ReadonlySet<string> = new Set([
+  'norma-DS-594-Art-3',
+  'norma-DS-594-Art-9',
+  'norma-DS-594-Art-21',
+  'norma-DS-594-Art-32',
+  'norma-DS-594-Art-33',
+  'norma-DS-594-Art-35',
+  'norma-DS-594-Art-61',
+  'norma-DS-132-Art-74',
+  'norma-DS-132-Art-75',
+  'norma-NIOSH-42-CFR-84',
+  'norma-NIOSH-42-CFR-84-N95',
+  'norma-DS-144',
+  'norma-Pasquill-Gifford',
+]);
+
+const NORMATIVES_ANCHORED_NODES: ReadonlySet<string> = new Set([
+  'norma-DS-248',
+  'norma-DS-248-Art-12',
+  'norma-DS-248-Art-31',
+  'norma-resolucion-1500-SERNAGEOMIN',
+  'norma-resolucion-1500-Art-5',
+  'norma-DS-132-Art-32',
+  'norma-DS-132-Art-201',
+  'norma-DS-132-Art-220',
+  'norma-Eurocodigo-7',
+  'norma-Eurocodigo-7-Sec-2',
+  'norma-IEC-61400-2',
+  'norma-IEC-61400-2-Cap-7',
+  'norma-NCh-432',
+  'norma-NCh-432-Cap-5',
+  'norma-NCh-1646',
+  'norma-NCh-1646-Cap-3',
+  'norma-NFPA-14',
+  'norma-NFPA-14-Cap-7',
+  'norma-NFPA-30',
+  'norma-NFPA-30-Cap-9',
+  'norma-DS-43-Art-22',
+  'norma-DS-43-Art-46',
+  'norma-DS-66-Art-43',
+  'norma-DS-594-Art-23',
+  'norma-DS-594-Art-41',
+  'norma-NCh-Elec-4-Sec-9',
+  'norma-NCh-Elec-4-Sec-13',
+  'norma-DS-594-Art-78',
+  'norma-OSHA-1926-451-b',
+  'norma-OSHA-1910-146-c',
+  'norma-DS-40-Art-14',
+  'norma-DS-40-Art-21',
+  'norma-DS-54-Art-1',
+  'norma-DS-54-Art-24',
+  'norma-DS-76-Art-3',
+  'norma-DS-76-Art-7',
+  'norma-Ley-16744-Art-66',
+  'norma-Ley-16744-Art-68',
+  'norma-ISO-45001-Cap-6',
+  'norma-ISO-45001-Cap-8',
+  'norma-ISO-45001-Cap-10',
+]);
+
 export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ...TRUNKS.map<FamilyNodeSpec>((t) => {
     const consumers: string[] = [];
@@ -166,6 +241,15 @@ export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
     }
     if (MATRIZ_IPER_ANCHORED_TRUNKS.has(t.id)) {
       consumers.push('src/pages/MatrizIper.tsx');
+    }
+    if (MINSAL_PROTOCOLS_ANCHORED_NODES.has(t.id)) {
+      consumers.push('src/pages/MinsalProtocols.tsx');
+    }
+    if (HYGIENE_ANCHORED_NODES.has(t.id)) {
+      consumers.push('src/pages/Hygiene.tsx');
+    }
+    if (NORMATIVES_ANCHORED_NODES.has(t.id)) {
+      consumers.push('src/pages/Normatives.tsx');
     }
     consumers.push('src/pages/RiskNetwork.tsx', 'src/services/orchestratorService.ts');
     return {
@@ -176,11 +260,24 @@ export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
       source: t.source,
     };
   }),
-  ...ARTICLES.map<FamilyNodeSpec>((a) => ({
-    id: a.id,
-    description: a.title,
-    producerHint: 'src/server/routes/normatives.ts',
-    consumerHints: ['src/pages/RiskNetwork.tsx', 'src/pages/Audits.tsx'],
-    source: a.source,
-  })),
+  ...ARTICLES.map<FamilyNodeSpec>((a) => {
+    const consumers: string[] = [];
+    if (MINSAL_PROTOCOLS_ANCHORED_NODES.has(a.id)) {
+      consumers.push('src/pages/MinsalProtocols.tsx');
+    }
+    if (HYGIENE_ANCHORED_NODES.has(a.id)) {
+      consumers.push('src/pages/Hygiene.tsx');
+    }
+    if (NORMATIVES_ANCHORED_NODES.has(a.id)) {
+      consumers.push('src/pages/Normatives.tsx');
+    }
+    consumers.push('src/pages/RiskNetwork.tsx', 'src/pages/Audits.tsx');
+    return {
+      id: a.id,
+      description: a.title,
+      producerHint: 'src/server/routes/normatives.ts',
+      consumerHints: consumers,
+      source: a.source,
+    };
+  }),
 ];

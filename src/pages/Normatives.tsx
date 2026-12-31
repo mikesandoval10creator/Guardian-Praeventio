@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { logger } from '../utils/logger';
 import { Iso45001Catalog } from '../components/regulatory/Iso45001Catalog';
@@ -18,6 +18,12 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { suggestNormativesWithAI, downloadSpecificNormative } from '../services/geminiService';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useToast } from '../hooks/useToast';
@@ -38,6 +44,97 @@ interface Normative {
 }
 
 import { get, set } from 'idb-keyval';
+
+const NORMATIVES_MINING_GEOTECH_KINDS = new Set([
+  'norma-DS-248',
+  'norma-DS-248-Art-12',
+  'norma-DS-248-Art-31',
+  'norma-resolucion-1500-SERNAGEOMIN',
+  'norma-resolucion-1500-Art-5',
+  'norma-DS-132-Art-32',
+  'norma-DS-132-Art-201',
+  'norma-DS-132-Art-220',
+  'norma-Eurocodigo-7',
+  'norma-Eurocodigo-7-Sec-2',
+  'norma-IEC-61400-2',
+  'norma-IEC-61400-2-Cap-7',
+]);
+
+const NORMATIVES_FIRE_HAZMAT_ELEC_KINDS = new Set([
+  'norma-NCh-432',
+  'norma-NCh-432-Cap-5',
+  'norma-NCh-1646',
+  'norma-NCh-1646-Cap-3',
+  'norma-NFPA-14',
+  'norma-NFPA-14-Cap-7',
+  'norma-NFPA-30',
+  'norma-NFPA-30-Cap-9',
+  'norma-DS-43-Art-22',
+  'norma-DS-43-Art-46',
+  'norma-DS-66-Art-43',
+  'norma-DS-594-Art-23',
+  'norma-DS-594-Art-41',
+  'norma-NCh-Elec-4-Sec-9',
+  'norma-NCh-Elec-4-Sec-13',
+]);
+
+const NORMATIVES_GOVERNANCE_HEIGHT_KINDS = new Set([
+  'norma-DS-594-Art-78',
+  'norma-OSHA-1926-451-b',
+  'norma-OSHA-1910-146-c',
+  'norma-DS-40-Art-14',
+  'norma-DS-40-Art-21',
+  'norma-DS-54-Art-1',
+  'norma-DS-54-Art-24',
+  'norma-DS-76-Art-3',
+  'norma-DS-76-Art-7',
+  'norma-Ley-16744-Art-66',
+  'norma-Ley-16744-Art-68',
+  'norma-ISO-45001-Cap-6',
+  'norma-ISO-45001-Cap-8',
+  'norma-ISO-45001-Cap-10',
+]);
+
+export interface NormativesZkSummary {
+  total: number;
+  miningGeotech: number;
+  fireHazmatElec: number;
+  governanceHeight: number;
+}
+
+export function summarizeNormativesZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): NormativesZkSummary {
+  let miningGeotech = 0;
+  let fireHazmatElec = 0;
+  let governanceHeight = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (NORMATIVES_MINING_GEOTECH_KINDS.has(kind)) {
+      miningGeotech += 1;
+    } else if (NORMATIVES_FIRE_HAZMAT_ELEC_KINDS.has(kind)) {
+      fireHazmatElec += 1;
+    } else if (NORMATIVES_GOVERNANCE_HEIGHT_KINDS.has(kind)) {
+      governanceHeight += 1;
+    }
+  }
+
+  return {
+    total: miningGeotech + fireHazmatElec + governanceHeight,
+    miningGeotech,
+    fireHazmatElec,
+    governanceHeight,
+  };
+}
 
 export function Normatives() {
   const { t } = useTranslation();
@@ -60,6 +157,11 @@ export function Normatives() {
 
   const { data: normatives, loading } = useFirestoreCollection<Normative>('normatives');
   const { selectedProject } = useProject();
+  const { nodes: zkNodes } = useRiskEngine();
+  const normativeZkSummary = useMemo(
+    () => summarizeNormativesZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [industryProtocols, setIndustryProtocols] = useState<any[]>([]);
   const [loadingProtocols, setLoadingProtocols] = useState(false);
   const isOnline = useOnlineStatus();
@@ -176,6 +278,32 @@ export function Normatives() {
           </button>
         </div>
       </div>
+
+      {normativeZkSummary.total > 0 && (
+        <div
+          data-testid="normatives-zk-summary"
+          className="mb-6 flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Anclas normativas en grafo ({normativeZkSummary.total})
+          </span>
+          {normativeZkSummary.miningGeotech > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Minería/Geotecnia: {normativeZkSummary.miningGeotech}
+            </span>
+          )}
+          {normativeZkSummary.fireHazmatElec > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Incendio/Eléctrico/Sustancias: {normativeZkSummary.fireHazmatElec}
+            </span>
+          )}
+          {normativeZkSummary.governanceHeight > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Gobernanza DS 44/ISO 45001: {normativeZkSummary.governanceHeight}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* ISO 45001:2018 — catálogo de controles baseline. Reubicado del
           dashboard (2026-06-28): pertenece a la biblioteca de estándares de
