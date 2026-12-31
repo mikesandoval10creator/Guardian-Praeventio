@@ -246,3 +246,28 @@ describe('orchestratorService.fetchWeatherData — real weather via Open-Meteo',
     expect(data.recommendations.some((r) => r.toLowerCase().includes('viento'))).toBe(true);
   });
 });
+
+describe('buildOrchestratorHazardZkSignal (PR F9-5, zero PII)', () => {
+  it('builds valid payloads for all 17 canonical climate/geophysical hazard IDs', async () => {
+    const { ORCHESTRATOR_HAZARD_NODE_META, buildOrchestratorHazardZkSignal } = await import('./orchestratorService');
+    const allKinds = Object.keys(ORCHESTRATOR_HAZARD_NODE_META) as Array<keyof typeof ORCHESTRATOR_HAZARD_NODE_META>;
+    expect(allKinds).toHaveLength(17);
+    for (const kind of allKinds) {
+      const payload = buildOrchestratorHazardZkSignal({
+        projectId: 'proj-geo-1',
+        kind,
+        measuredValue: 5.2,
+        unit: 'Mw',
+      });
+      expect(payload, kind).not.toBeNull();
+      expect(payload?.type).toBe(kind);
+      expect(payload?.connections).toEqual(['proj-geo-1']);
+      expect(payload?.metadata).toEqual({
+        source: 'orchestrator',
+        measuredValue: 5.2,
+        unit: 'Mw',
+      });
+    }
+    expect(buildOrchestratorHazardZkSignal({ projectId: '  ', kind: 'seismic-event' })).toBeNull();
+  });
+});

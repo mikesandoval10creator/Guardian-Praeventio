@@ -417,6 +417,52 @@ export type TrainingProgramZkNodeType =
   | 'capacitacion-evidencia'
   | 'capacitacion-evaluacion';
 
+/**
+ * PR F9-5 (Ola 5) — worker lifecycle/certifications, audit lifecycle,
+ * orchestrator climate/geophysical hazards, and sustained respirator fatigue.
+ */
+export type WorkerLifecycleZkNodeType =
+  | 'worker-profile'
+  | 'cert-iperc'
+  | 'cert-altura'
+  | 'cert-confinado'
+  | 'cert-rigger'
+  | 'cert-grua'
+  | 'cert-soldador'
+  | 'manual-handling-load'
+  | 'worker-vacation-window'
+  | 'worker-shift-pattern'
+  | 'worker-overtime-alert'
+  | 'subcontractor-credential'
+  | 'visitor-induction';
+
+export type AuditLifecycleZkNodeType =
+  | 'audit-finding'
+  | 'audit-non-conformity'
+  | 'audit-observation'
+  | 'auditoria-externa';
+
+export type OrchestratorHazardZkNodeType =
+  | 'seismic-event'
+  | 'seismic-aftershock-window'
+  | 'uv-extreme-window'
+  | 'volcanic-ash-fallout'
+  | 'tsunami-warning'
+  | 'flood-watch'
+  | 'wildfire-proximity'
+  | 'hail-event'
+  | 'river-flood-stage'
+  | 'tide-extreme'
+  | 'storm-surge'
+  | 'dust-storm-event'
+  | 'sandstorm-event'
+  | 'avalanche-corridor'
+  | 'lahar-corridor'
+  | 'ozone-depletion-local'
+  | 'glacier-retreat-marker';
+
+export type WorkerFatigueZkNodeType = 'fatigue-alert';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -443,6 +489,10 @@ export type RiskNodeType =
   | LlmAuditTrailZkNodeType
   | MatrizIperZkNodeType
   | TrainingProgramZkNodeType
+  | WorkerLifecycleZkNodeType
+  | AuditLifecycleZkNodeType
+  | OrchestratorHazardZkNodeType
+  | WorkerFatigueZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

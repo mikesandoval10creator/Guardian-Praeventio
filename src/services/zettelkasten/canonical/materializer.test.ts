@@ -1063,4 +1063,69 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(canonical.graphLayer, id).toBe(spec.layer);
     }
   });
+
+  it('F9-5: all 35 Workers, Audits, Orchestrator hazard and fatigue-alert types map explicitly', () => {
+    const expected: Record<string, string> = {
+      // Workers (13)
+      'worker-profile': 'Trabajador',
+      'cert-iperc': 'Capacitación',
+      'cert-altura': 'Capacitación',
+      'cert-confinado': 'Capacitación',
+      'cert-rigger': 'Capacitación',
+      'cert-grua': 'Capacitación',
+      'cert-soldador': 'Capacitación',
+      'manual-handling-load': 'Ergonomía',
+      'worker-vacation-window': 'Asistencia',
+      'worker-shift-pattern': 'Asistencia',
+      'worker-overtime-alert': 'Riesgo',
+      'subcontractor-credential': 'Contratista',
+      'visitor-induction': 'Capacitación',
+      // Audits (4)
+      'audit-finding': 'Hallazgo',
+      'audit-non-conformity': 'Hallazgo',
+      'audit-observation': 'Auditoría',
+      'auditoria-externa': 'Auditoría',
+      // Orchestrator climate/geophysical (17)
+      'seismic-event': 'Emergencia',
+      'seismic-aftershock-window': 'Riesgo',
+      'uv-extreme-window': 'Riesgo',
+      'volcanic-ash-fallout': 'Emergencia',
+      'tsunami-warning': 'Emergencia',
+      'flood-watch': 'Riesgo',
+      'wildfire-proximity': 'Emergencia',
+      'hail-event': 'Riesgo',
+      'river-flood-stage': 'Riesgo',
+      'tide-extreme': 'Riesgo',
+      'storm-surge': 'Emergencia',
+      'dust-storm-event': 'Riesgo',
+      'sandstorm-event': 'Riesgo',
+      'avalanche-corridor': 'Riesgo',
+      'lahar-corridor': 'Emergencia',
+      'ozone-depletion-local': 'Riesgo',
+      'glacier-retreat-marker': 'Impacto Ambiental',
+      // Respirator fatigue (1)
+      'fatigue-alert': 'Hallazgo',
+    };
+    expect(Object.keys(expected)).toHaveLength(35);
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-f95-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'medium',
+          metadata: {},
+          connections: [],
+          references: ['DS-594'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(['structural', 'event']).toContain(canonical.graphLayer);
+    }
+  });
 });

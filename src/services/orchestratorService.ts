@@ -1,4 +1,9 @@
 import { WeatherData, SeismicData, EnvironmentContext } from '../types';
+import type {
+  OrchestratorHazardZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from './zettelkasten/types';
 
 const OPENWEATHER_API_KEY = (() => {
   try {
@@ -58,6 +63,64 @@ export function resolveCanonicalClimateNodeTypes(
   }
 
   return Array.from(out);
+}
+
+export const ORCHESTRATOR_HAZARD_NODE_META: Readonly<
+  Record<
+    OrchestratorHazardZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'seismic-event': { title: 'Sismo M>=4.0 en radio de faena', reference: 'USGS', defaultSeverity: 'high' },
+  'seismic-aftershock-window': { title: 'Ventana de réplicas sísmicas (72h)', reference: 'USGS', defaultSeverity: 'medium' },
+  'uv-extreme-window': { title: 'Ventana de radiación UV extrema', reference: 'DS-594', defaultSeverity: 'medium' },
+  'volcanic-ash-fallout': { title: 'Caída de ceniza volcánica', reference: 'SERNAGEOMIN', defaultSeverity: 'high' },
+  'tsunami-warning': { title: 'Aviso de tsunami en faena costera', reference: 'SHOA', defaultSeverity: 'critical' },
+  'flood-watch': { title: 'Aviso de crecida o inundación local', reference: 'DGA', defaultSeverity: 'medium' },
+  'wildfire-proximity': { title: 'Incendio forestal próximo (<=10 km)', reference: 'CONAF', defaultSeverity: 'high' },
+  'hail-event': { title: 'Evento de granizo en faena', reference: 'DMC', defaultSeverity: 'medium' },
+  'river-flood-stage': { title: 'Etapa de crecida fluvial', reference: 'DGA', defaultSeverity: 'medium' },
+  'tide-extreme': { title: 'Marea extrema sobre referencia', reference: 'SHOA', defaultSeverity: 'medium' },
+  'storm-surge': { title: 'Marejada por temporal', reference: 'SHOA', defaultSeverity: 'high' },
+  'dust-storm-event': { title: 'Tormenta de polvo en faena', reference: 'DMC', defaultSeverity: 'medium' },
+  'sandstorm-event': { title: 'Tormenta de arena en faena', reference: 'DMC', defaultSeverity: 'medium' },
+  'avalanche-corridor': { title: 'Alerta en corredor de avalancha', reference: 'internal', defaultSeverity: 'high' },
+  'lahar-corridor': { title: 'Alerta en corredor de lahar volcánico', reference: 'SERNAGEOMIN', defaultSeverity: 'critical' },
+  'ozone-depletion-local': { title: 'Depresión local de ozono (UV elevado)', reference: 'DMC', defaultSeverity: 'medium' },
+  'glacier-retreat-marker': { title: 'Marcador de retroceso glaciar', reference: 'DGA', defaultSeverity: 'low' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for orchestrator climate/geophysical hazards (PR F9-5).
+ * Never embeds raw GPS coordinates or personal identifiers.
+ */
+export function buildOrchestratorHazardZkSignal(input: {
+  projectId: string;
+  kind: OrchestratorHazardZkNodeType;
+  severity?: RiskNodeSeverity;
+  measuredValue?: number;
+  unit?: string;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = ORCHESTRATOR_HAZARD_NODE_META[input.kind];
+  const description = input.summary?.trim() || `${meta.title} (${meta.reference}).`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'orchestrator',
+      measuredValue: typeof input.measuredValue === 'number' && Number.isFinite(input.measuredValue)
+        ? input.measuredValue
+        : null,
+      unit: input.unit?.trim() || null,
+    },
+    connections: [projectId],
+    references: [meta.reference],
+  };
 }
 
 function normalizeCoordinates(

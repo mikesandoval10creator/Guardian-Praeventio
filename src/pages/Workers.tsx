@@ -30,6 +30,11 @@ import {
   resolveCanonicalKind,
   resolveEffectiveCanonicalKind,
 } from '../services/zettelkasten/canonicalKindAlias';
+import type {
+  RiskNodePayload,
+  RiskNodeSeverity,
+  WorkerLifecycleZkNodeType,
+} from '../services/zettelkasten/types';
 import { AddWorkerModal } from '../components/workers/AddWorkerModal';
 import { EditWorkerModal } from '../components/workers/EditWorkerModal';
 import { EPPModal } from '../components/workers/EPPModal';
@@ -95,6 +100,61 @@ export function summarizeWorkersZkNodes(
     eppSignals,
     trainingSignals,
     certifications,
+  };
+}
+
+export const WORKERS_ZK_NODE_META: Readonly<
+  Record<
+    WorkerLifecycleZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'worker-profile': { title: 'Perfil operacional de trabajador', reference: 'DS-44/2024', defaultSeverity: 'info' },
+  'cert-iperc': { title: 'Certificación IPERC', reference: 'DS-44/2024', defaultSeverity: 'info' },
+  'cert-altura': { title: 'Certificación trabajo en altura', reference: 'DS-594', defaultSeverity: 'info' },
+  'cert-confinado': { title: 'Certificación espacio confinado', reference: 'OSHA-1910-146', defaultSeverity: 'info' },
+  'cert-rigger': { title: 'Certificación rigger/aparejador', reference: 'ASME-B30', defaultSeverity: 'info' },
+  'cert-grua': { title: 'Certificación operador de grúa', reference: 'ASME-B30', defaultSeverity: 'info' },
+  'cert-soldador': { title: 'Certificación soldador', reference: 'AWS-D1.1', defaultSeverity: 'info' },
+  'manual-handling-load': { title: 'Carga de manipulación manual sobre límite', reference: 'Ley-20949', defaultSeverity: 'medium' },
+  'worker-vacation-window': { title: 'Ventana de vacaciones registrada', reference: 'internal', defaultSeverity: 'info' },
+  'worker-shift-pattern': { title: 'Patrón de turno operacional', reference: 'Ley-20949', defaultSeverity: 'info' },
+  'worker-overtime-alert': { title: 'Alerta de sobretiempo sostenido', reference: 'Ley-20949', defaultSeverity: 'high' },
+  'subcontractor-credential': { title: 'Credencial vigente de subcontratista', reference: 'DS-76', defaultSeverity: 'info' },
+  'visitor-induction': { title: 'Inducción de visitante en faena', reference: 'DS-44/2024', defaultSeverity: 'info' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for worker lifecycle/certification events (PR F9-5).
+ * Never embeds worker names, RUTs, emails, UIDs, or phone numbers.
+ */
+export function buildWorkersZkSignal(input: {
+  projectId: string;
+  kind: WorkerLifecycleZkNodeType;
+  roleCategory?: string;
+  summary?: string;
+  severity?: RiskNodeSeverity;
+  metricValue?: number;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = WORKERS_ZK_NODE_META[input.kind];
+  const roleCategory = input.roleCategory?.trim();
+  const description = input.summary?.trim() || `${meta.title} (${meta.reference}).`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'workers',
+      roleCategory: roleCategory || null,
+      metricValue: typeof input.metricValue === 'number' && Number.isFinite(input.metricValue)
+        ? input.metricValue
+        : null,
+    },
+    connections: [projectId],
+    references: [meta.reference],
   };
 }
 
