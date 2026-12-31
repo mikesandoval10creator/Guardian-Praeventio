@@ -22,6 +22,9 @@ let mockSelectedProject: { id: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 type Pending = { data: { precursors: SIFAlertItem[] } | null; loading: boolean; error: Error | null; refetch: () => void };
 let mockPending: Pending;

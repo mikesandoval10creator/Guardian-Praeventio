@@ -42,6 +42,12 @@ import {
   Shield,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   useEmergencyBrigade,
@@ -565,11 +571,81 @@ function InspectResourceModal({
   );
 }
 
+export interface EmergencyBrigadeZkSummary {
+  total: number;
+  dispatchesResources: number;
+  drillsPlans: number;
+  activeEmergencies: number;
+}
+
+const BRIGADE_DISPATCH_RESOURCE_KINDS = new Set([
+  'brigade-resource-expired',
+  'rescue-team-dispatched',
+  'medevac-dispatched',
+  'first-aid-event',
+]);
+
+const BRIGADE_DRILL_PLAN_KINDS = new Set([
+  'simulacro-evacuacion',
+  'simulacro-incendio',
+  'simulacro-rescate-confinado',
+  'simulacro-derrame-quimico',
+  'simulacro-medevac',
+  'plan-emergencia',
+  'plan-evacuacion',
+]);
+
+const BRIGADE_ACTIVE_EMERGENCY_KINDS = new Set([
+  'evacuation-triggered',
+  'evacuation-completed',
+  'shelter-in-place-triggered',
+  'lockdown-triggered',
+]);
+
+export function summarizeEmergencyBrigadeZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): EmergencyBrigadeZkSummary {
+  let dispatchesResources = 0;
+  let drillsPlans = 0;
+  let activeEmergencies = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (BRIGADE_DISPATCH_RESOURCE_KINDS.has(kind)) {
+      dispatchesResources += 1;
+    } else if (BRIGADE_DRILL_PLAN_KINDS.has(kind)) {
+      drillsPlans += 1;
+    } else if (BRIGADE_ACTIVE_EMERGENCY_KINDS.has(kind)) {
+      activeEmergencies += 1;
+    }
+  }
+
+  return {
+    total: dispatchesResources + drillsPlans + activeEmergencies,
+    dispatchesResources,
+    drillsPlans,
+    activeEmergencies,
+  };
+}
+
 export function EmergencyBrigade() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const brigadeZkSummary = useMemo(
+    () => summarizeEmergencyBrigadeZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
   const { data, loading, error, refetch } = useEmergencyBrigade(projectId);
   const [showAddMember, setShowAddMember] = useState(false);
   const [showAddResource, setShowAddResource] = useState(false);
@@ -746,6 +822,32 @@ export function EmergencyBrigade() {
           </span>
         )}
       </header>
+
+      {brigadeZkSummary.total > 0 && (
+        <div
+          data-testid="emergency-brigade-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Brigada ({brigadeZkSummary.total})
+          </span>
+          {brigadeZkSummary.dispatchesResources > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Despachos/Recursos: {brigadeZkSummary.dispatchesResources}
+            </span>
+          )}
+          {brigadeZkSummary.drillsPlans > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Simulacros/Planes: {brigadeZkSummary.drillsPlans}
+            </span>
+          )}
+          {brigadeZkSummary.activeEmergencies > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Activaciones emergencia: {brigadeZkSummary.activeEmergencies}
+            </span>
+          )}
+        </div>
+      )}
 
       {loading && (
         <div

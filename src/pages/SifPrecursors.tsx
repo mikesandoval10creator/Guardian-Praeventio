@@ -9,11 +9,17 @@
 // Both stamp identity + timestamp server-side (B4). SIF = Serious Injury or
 // Fatality precursor review; a life-safety/compliance surface (free, no gating).
 
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Skull, Loader2, AlertTriangle } from 'lucide-react';
 import { SIFAlert, type SIFAlertItem } from '../components/sif/SIFAlert';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import {
   useSifPendingReview,
   recordSifExecutiveReview,
@@ -23,10 +29,79 @@ import { logger } from '../utils/logger';
 import { humanErrorMessage } from '../lib/humanError';
 
 
+export interface SifPrecursorsZkSummary {
+  total: number;
+  precursors: number;
+  highEnergyEvents: number;
+  stopWorkActions: number;
+}
+
+const SIF_PRECURSOR_KINDS = new Set([
+  'sif-precursor',
+  'near-miss',
+  'fatality',
+  'lost-time-injury',
+]);
+
+const SIF_HIGH_ENERGY_KINDS = new Set([
+  'fall-from-height',
+  'electric-arc-event',
+  'explosion-event',
+  'asphyxiation-risk-event',
+  'crush-event',
+  'gas-release-event',
+]);
+
+const SIF_STOPWORK_KINDS = new Set([
+  'stop-work-issued',
+  'stop-work-lifted',
+  'orden-paralizacion',
+  'levantamiento-paralizacion',
+]);
+
+export function summarizeSifPrecursorsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): SifPrecursorsZkSummary {
+  let precursors = 0;
+  let highEnergyEvents = 0;
+  let stopWorkActions = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (SIF_PRECURSOR_KINDS.has(kind)) {
+      precursors += 1;
+    } else if (SIF_HIGH_ENERGY_KINDS.has(kind)) {
+      highEnergyEvents += 1;
+    } else if (SIF_STOPWORK_KINDS.has(kind)) {
+      stopWorkActions += 1;
+    }
+  }
+
+  return {
+    total: precursors + highEnergyEvents + stopWorkActions,
+    precursors,
+    highEnergyEvents,
+    stopWorkActions,
+  };
+}
+
 export function SifPrecursors() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const sifZkSummary = useMemo(
+    () => summarizeSifPrecursorsZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const { data, loading, error, refetch } = useSifPendingReview(projectId);
   const [busy, setBusy] = useState<boolean>(false);
@@ -85,6 +160,33 @@ export function SifPrecursors() {
         <Skull className="w-5 h-5 text-rose-600" aria-hidden="true" />
         <h1 className="text-lg font-bold">{t('sif_page.title', 'Precursores SIF')}</h1>
       </header>
+
+      {sifZkSummary.total > 0 && (
+        <div
+          data-testid="sif-precursors-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK SIF ({sifZkSummary.total})
+          </span>
+          {sifZkSummary.precursors > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Precursores/SIF: {sifZkSummary.precursors}
+            </span>
+          )}
+          {sifZkSummary.highEnergyEvents > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Eventos alta energía: {sifZkSummary.highEnergyEvents}
+            </span>
+          )}
+          {sifZkSummary.stopWorkActions > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Stop Work/Paralizaciones: {sifZkSummary.stopWorkActions}
+            </span>
+          )}
+        </div>
+      )}
+
       <p className="text-xs text-muted-token">
         {t(
           'sif_page.subtitle',
