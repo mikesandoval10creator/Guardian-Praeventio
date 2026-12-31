@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAutoCalendarEvents } from '../hooks/useAutoCalendarEvents';
@@ -19,6 +19,12 @@ import {
 } from 'lucide-react';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { scanLegalUpdates, suggestMeetingAgenda, summarizeAgreements } from '../services/geminiService';
@@ -45,9 +51,78 @@ interface Acuerdo {
   estado: 'Pendiente' | 'En Progreso' | 'Completado';
 }
 
+export interface ComiteParitarioZkSummary {
+  total: number;
+  cphsActs: number;
+  ds44Anchors: number;
+  sgiInputs: number;
+}
+
+const CPHS_PAGE_ACTS_KINDS = new Set([
+  'acta-cphs',
+  'comunicado-cphs',
+  'reporte-mensual-cphs',
+  'comite-paritario-eleccion',
+  'comite-paritario-capacitacion',
+]);
+
+const CPHS_PAGE_DS44_KINDS = new Set([
+  'norma-DS-54',
+  'norma-DS-54-Art-1',
+  'norma-DS-54-Art-24',
+  'norma-Ley-16744-Art-66',
+]);
+
+const CPHS_PAGE_INPUT_KINDS = new Set([
+  'incident-reported',
+  'investigacion-causa-raiz',
+  'plan-accion-correctivo',
+  'audit-finding',
+  'annual-sgi-review',
+]);
+
+export function summarizeComiteParitarioZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): ComiteParitarioZkSummary {
+  let cphsActs = 0;
+  let ds44Anchors = 0;
+  let sgiInputs = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (CPHS_PAGE_ACTS_KINDS.has(kind)) {
+      cphsActs += 1;
+    } else if (CPHS_PAGE_DS44_KINDS.has(kind)) {
+      ds44Anchors += 1;
+    } else if (CPHS_PAGE_INPUT_KINDS.has(kind)) {
+      sgiInputs += 1;
+    }
+  }
+
+  return {
+    total: cphsActs + ds44Anchors + sgiInputs,
+    cphsActs,
+    ds44Anchors,
+    sgiInputs,
+  };
+}
+
 export function ComiteParitario() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const cphsZkSummary = useMemo(
+    () => summarizeComiteParitarioZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [activeTab, setActiveTab] = useState<'actas' | 'acuerdos'>('actas');
   useAutoCalendarEvents();
   const [legalScanResult, setLegalScanResult] = useState<any>(null);
@@ -244,6 +319,32 @@ export function ComiteParitario() {
           </button>
         </div>
       </div>
+
+      {cphsZkSummary.total > 0 && (
+        <div
+          data-testid="comite-paritario-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Comité Paritario ({cphsZkSummary.total})
+          </span>
+          {cphsZkSummary.cphsActs > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Actas/Reportes CPHS: {cphsZkSummary.cphsActs}
+            </span>
+          )}
+          {cphsZkSummary.ds44Anchors > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Anclas DS 44/2024: {cphsZkSummary.ds44Anchors}
+            </span>
+          )}
+          {cphsZkSummary.sgiInputs > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Insumos incidentes/CAPA: {cphsZkSummary.sgiInputs}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Tabs — WCAG 4.1.2 (A11Y-012, 13th wave). Implements the
           ARIA tablist pattern with roving tabindex + arrow-key cycling

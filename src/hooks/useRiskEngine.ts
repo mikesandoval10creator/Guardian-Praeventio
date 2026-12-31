@@ -138,7 +138,14 @@ export const useRiskEngine = () => {
       setError(null);
       setLoading(false);
     }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, 'nodes');
+      try {
+        handleFirestoreError(err, OperationType.LIST, 'nodes');
+      } catch (handledErr) {
+        logger.warn('useRiskEngine: recent nodes lane failed', {
+          projectId: activeProjectId,
+          error: String(handledErr),
+        });
+      }
       setError(err as Error);
       setLoading(false);
     });

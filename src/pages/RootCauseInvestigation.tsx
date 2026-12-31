@@ -14,6 +14,12 @@ import { Layers, Plus, Save, Loader2, AlertTriangle } from 'lucide-react';
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { RootCauseClassifierCard } from '../components/rootCause/RootCauseClassifierCard';
 import { RootCauseTreeSummary } from '../components/researchMode/RootCauseTreeSummary';
 import { CustodyChainTimelineCard } from '../components/evidenceChain/CustodyChainTimelineCard';
@@ -74,11 +80,81 @@ function analysisToTree(a: RootCauseAnalysis): RootCauseTree {
   return { incidentId: a.incidentId, nodes };
 }
 
+export interface RootCauseZkSummary {
+  total: number;
+  investigations: number;
+  capaAudit: number;
+  incidents: number;
+}
+
+const RCA_INVESTIGATION_KINDS = new Set([
+  'investigacion-causa-raiz',
+  'root-cause-identified',
+  'incident-investigation-opened',
+  'incident-investigation-closed',
+]);
+
+const RCA_CAPA_KINDS = new Set([
+  'plan-accion-correctivo',
+  'plan-accion-preventivo',
+  'verificacion-eficacia-accion',
+  'audit-finding',
+  'audit-non-conformity',
+  'audit-observation',
+]);
+
+const RCA_INCIDENT_KINDS = new Set([
+  'incident-reported',
+  'near-miss',
+  'lost-time-injury',
+  'fatality',
+  'odor-anomaly-report',
+]);
+
+export function summarizeRootCauseZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): RootCauseZkSummary {
+  let investigations = 0;
+  let capaAudit = 0;
+  let incidents = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (RCA_INVESTIGATION_KINDS.has(kind)) {
+      investigations += 1;
+    } else if (RCA_CAPA_KINDS.has(kind)) {
+      capaAudit += 1;
+    } else if (RCA_INCIDENT_KINDS.has(kind)) {
+      incidents += 1;
+    }
+  }
+
+  return {
+    total: investigations + capaAudit + incidents,
+    investigations,
+    capaAudit,
+    incidents,
+  };
+}
+
 // Plan 2026-05-24 §Fase B.6 batch2 — i18n sweep RootCauseInvestigation.
 export function RootCauseInvestigation() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const rcaZkSummary = useMemo(
+    () => summarizeRootCauseZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
 
   const FACTOR_LABELS: Record<CauseFactor, string> = {
     condicion_subestandar: t('root_cause.factor.condicion_subestandar', 'Condición sub-estándar'),
@@ -245,6 +321,32 @@ export function RootCauseInvestigation() {
             {t('root_cause.cta_new', 'Nuevo análisis')}
           </button>
         </header>
+
+        {rcaZkSummary.total > 0 && (
+          <div
+            data-testid="root-cause-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Contexto ZK Causa Raíz ({rcaZkSummary.total})
+            </span>
+            {rcaZkSummary.investigations > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Investigaciones RCA: {rcaZkSummary.investigations}
+              </span>
+            )}
+            {rcaZkSummary.capaAudit > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                CAPA/Auditorías: {rcaZkSummary.capaAudit}
+              </span>
+            )}
+            {rcaZkSummary.incidents > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Incidentes origen: {rcaZkSummary.incidents}
+              </span>
+            )}
+          </div>
+        )}
 
         {!selectedProject ? (
           <div className="rounded-2xl border border-default-token bg-elevated p-6 text-center text-sm text-zinc-500">

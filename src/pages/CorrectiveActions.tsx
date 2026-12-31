@@ -23,6 +23,12 @@ import { humanErrorMessage } from '../lib/humanError';
 import { useTranslation } from 'react-i18next';
 import { ListChecks, WifiOff } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   useCorrectiveActions,
@@ -123,11 +129,79 @@ function adaptPdcaNcToEngineNc(nc: PdcaNonConformityRecord): NonConformity {
   };
 }
 
+export interface CorrectiveActionsZkSummary {
+  total: number;
+  capaPlans: number;
+  findings: number;
+  investigations: number;
+}
+
+const CAPA_ACTION_KINDS = new Set([
+  'plan-accion-correctivo',
+  'plan-accion-preventivo',
+  'verificacion-eficacia-accion',
+  'iper-corrective-action-overdue',
+]);
+
+const CAPA_FINDING_KINDS = new Set([
+  'iper-finding',
+  'iper-finding-closed',
+  'audit-finding',
+  'audit-non-conformity',
+  'audit-observation',
+]);
+
+const CAPA_INVESTIGATION_KINDS = new Set([
+  'investigacion-causa-raiz',
+  'root-cause-identified',
+  'incident-investigation-opened',
+  'incident-investigation-closed',
+]);
+
+export function summarizeCorrectiveActionsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): CorrectiveActionsZkSummary {
+  let capaPlans = 0;
+  let findings = 0;
+  let investigations = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (CAPA_ACTION_KINDS.has(kind)) {
+      capaPlans += 1;
+    } else if (CAPA_FINDING_KINDS.has(kind)) {
+      findings += 1;
+    } else if (CAPA_INVESTIGATION_KINDS.has(kind)) {
+      investigations += 1;
+    }
+  }
+
+  return {
+    total: capaPlans + findings + investigations,
+    capaPlans,
+    findings,
+    investigations,
+  };
+}
+
 export function CorrectiveActions() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const capaZkSummary = useMemo(
+    () => summarizeCorrectiveActionsZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   // Codex P2 round 1 + 3 (PR #309): fetch every F.4 status (open +
   // in_progress + closed + verified + reopened), not just 'open'. The
@@ -258,6 +332,32 @@ export function CorrectiveActions() {
           </span>
         )}
       </header>
+
+      {capaZkSummary.total > 0 && (
+        <div
+          data-testid="corrective-actions-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK CAPA ({capaZkSummary.total})
+          </span>
+          {capaZkSummary.capaPlans > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Planes/Eficacia: {capaZkSummary.capaPlans}
+            </span>
+          )}
+          {capaZkSummary.findings > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Hallazgos IPER/Auditoría: {capaZkSummary.findings}
+            </span>
+          )}
+          {capaZkSummary.investigations > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Causas raíz/Investigaciones: {capaZkSummary.investigations}
+            </span>
+          )}
+        </div>
+      )}
 
       {loading && (
         <div

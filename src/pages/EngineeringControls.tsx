@@ -29,6 +29,12 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Layers, WifiOff, Plus, X, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { auth } from '../services/firebase';
 import {
@@ -179,11 +185,111 @@ const LEVEL_FILTERS: ReadonlyArray<{
   { filter: 'epp', labelKey: 'engCtrl.filter.epp', labelFallback: 'EPP' },
 ];
 
+export interface EngineeringControlsZkSummary {
+  total: number;
+  dynamicPressure: number;
+  staticDeltaP: number;
+  volumetricFlow: number;
+}
+
+const PHYSICS_Q_DYNAMIC_KINDS = new Set([
+  'hydrant-q-dynamic',
+  'misting-q-dynamic',
+  'uplift-q-dynamic',
+  'hvac-q-dynamic',
+  'gasleak-q-dynamic',
+  'mineventuri-q-dynamic',
+  'hazmatpipe-q-dynamic',
+  'windload-q-dynamic',
+  'respirator-q-dynamic',
+  'altitude-resp-q-dynamic',
+  'microwind-q-dynamic',
+  'soilflow-q-dynamic',
+  'slamflow-q-dynamic',
+  'damflow-q-dynamic',
+  'plumeflow-q-dynamic',
+]);
+
+const PHYSICS_DP_STATIC_KINDS = new Set([
+  'hydrant-dp-static',
+  'misting-dp-static',
+  'uplift-dp-static',
+  'hvac-dp-static',
+  'gasleak-dp-static',
+  'mineventuri-dp-static',
+  'hazmatpipe-dp-static',
+  'windload-dp-static',
+  'respirator-dp-static',
+  'altitude-resp-dp-static',
+  'microwind-dp-static',
+  'soilflow-dp-static',
+  'slamflow-dp-static',
+  'damflow-dp-static',
+  'plumeflow-dp-static',
+]);
+
+const PHYSICS_Q_FLOW_KINDS = new Set([
+  'hydrant-q-flow',
+  'misting-q-flow',
+  'uplift-q-flow',
+  'hvac-q-flow',
+  'gasleak-q-flow',
+  'mineventuri-q-flow',
+  'hazmatpipe-q-flow',
+  'windload-q-flow',
+  'respirator-q-flow',
+  'altitude-resp-q-flow',
+  'microwind-q-flow',
+  'soilflow-q-flow',
+  'slamflow-q-flow',
+  'damflow-q-flow',
+  'plumeflow-q-flow',
+]);
+
+export function summarizeEngineeringControlsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): EngineeringControlsZkSummary {
+  let dynamicPressure = 0;
+  let staticDeltaP = 0;
+  let volumetricFlow = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (PHYSICS_Q_DYNAMIC_KINDS.has(kind)) {
+      dynamicPressure += 1;
+    } else if (PHYSICS_DP_STATIC_KINDS.has(kind)) {
+      staticDeltaP += 1;
+    } else if (PHYSICS_Q_FLOW_KINDS.has(kind)) {
+      volumetricFlow += 1;
+    }
+  }
+
+  return {
+    total: dynamicPressure + staticDeltaP + volumetricFlow,
+    dynamicPressure,
+    staticDeltaP,
+    volumetricFlow,
+  };
+}
+
 export function EngineeringControls() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const physicsZkSummary = useMemo(
+    () => summarizeEngineeringControlsZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [levelFilter, setLevelFilter] = useState<LevelFilter>('all');
   const [riskFilter, setRiskFilter] = useState<string | null>(null);
@@ -447,6 +553,32 @@ export function EngineeringControls() {
           </span>
         )}
       </header>
+
+      {physicsZkSummary.total > 0 && (
+        <div
+          data-testid="engineering-controls-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Telemetría Física ({physicsZkSummary.total})
+          </span>
+          {physicsZkSummary.dynamicPressure > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Presión dinámica: {physicsZkSummary.dynamicPressure}
+            </span>
+          )}
+          {physicsZkSummary.staticDeltaP > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Delta P estático: {physicsZkSummary.staticDeltaP}
+            </span>
+          )}
+          {physicsZkSummary.volumetricFlow > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Caudal volumétrico: {physicsZkSummary.volumetricFlow}
+            </span>
+          )}
+        </div>
+      )}
 
       <EngineeringInventoryCard
         controls={inventoryControls}

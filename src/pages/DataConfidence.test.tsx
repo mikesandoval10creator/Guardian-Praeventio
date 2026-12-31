@@ -21,6 +21,9 @@ import type {
   DataConfidenceSnapshot,
   DataConfidenceRecommendationsResponse,
 } from '../hooks/useDataConfidence';
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({

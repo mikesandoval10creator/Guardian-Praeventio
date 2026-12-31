@@ -144,6 +144,22 @@ describe('useRiskEngine — subscription', () => {
     expect(h.handleFirestoreError).toHaveBeenCalled();
   });
 
+  it('P8: catches synchronous throw from handleFirestoreError so error state updates and loading stops', () => {
+    h.handleFirestoreError.mockImplementation(() => {
+      throw new Error('{"error":"permission-denied"}');
+    });
+    const { result } = renderHook(() => useRiskEngine());
+    const permErr = new Error('permission-denied');
+    expect(() => {
+      act(() => {
+        h.onErr?.(permErr);
+      });
+    }).not.toThrow();
+    expect(h.handleFirestoreError).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toBe(permErr);
+    expect(result.current.loading).toBe(false);
+  });
+
   it('F6-6b: merges structural anchors and recent events without duplicating shared IDs', () => {
     const { result } = renderHook(() => useRiskEngine());
     expect(h.listeners).toHaveLength(2);

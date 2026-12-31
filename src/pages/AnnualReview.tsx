@@ -33,6 +33,12 @@ import {
   Users,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { randomId } from '../utils/randomId';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -128,12 +134,84 @@ function ProgressBar({ percent }: { percent: number }) {
   );
 }
 
+export interface AnnualReviewZkSummary {
+  total: number;
+  sgiStandards: number;
+  legalAnchors: number;
+  reviewArtifacts: number;
+}
+
+const ANNUAL_SGI_STANDARD_KINDS = new Set([
+  'norma-ISO-45001',
+  'norma-OHSAS-18001',
+  'norma-ISO-45001-Cap-6',
+  'norma-ISO-45001-Cap-8',
+  'norma-ISO-45001-Cap-10',
+  'certificacion-iso-45001',
+  'certificacion-ohsas-18001',
+]);
+
+const ANNUAL_LEGAL_ANCHOR_KINDS = new Set([
+  'norma-art',
+  'norma-Ley-16744',
+  'norma-DS-76',
+  'norma-DS-40',
+  'norma-DS-54',
+]);
+
+const ANNUAL_REVIEW_ARTIFACT_KINDS = new Set([
+  'annual-sgi-review',
+  'audit-chain-verified',
+  'auditoria-interna',
+  'auditoria-externa',
+  'reporte-anual-superintendencia',
+]);
+
+export function summarizeAnnualReviewZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): AnnualReviewZkSummary {
+  let sgiStandards = 0;
+  let legalAnchors = 0;
+  let reviewArtifacts = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (ANNUAL_SGI_STANDARD_KINDS.has(kind)) {
+      sgiStandards += 1;
+    } else if (ANNUAL_LEGAL_ANCHOR_KINDS.has(kind)) {
+      legalAnchors += 1;
+    } else if (ANNUAL_REVIEW_ARTIFACT_KINDS.has(kind)) {
+      reviewArtifacts += 1;
+    }
+  }
+
+  return {
+    total: sgiStandards + legalAnchors + reviewArtifacts,
+    sgiStandards,
+    legalAnchors,
+    reviewArtifacts,
+  };
+}
+
 export function AnnualReview() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const annualZkSummary = useMemo(
+    () => summarizeAnnualReviewZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [year, setYear] = useState<number>(CURRENT_YEAR_UTC);
   const reviewResp = useCurrentAnnualReview(projectId, { year });
@@ -445,6 +523,32 @@ export function AnnualReview() {
           </span>
         )}
       </header>
+
+      {annualZkSummary.total > 0 && (
+        <div
+          data-testid="annual-review-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Revisión SGI ({annualZkSummary.total})
+          </span>
+          {annualZkSummary.sgiStandards > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Estándares ISO/OHSAS: {annualZkSummary.sgiStandards}
+            </span>
+          )}
+          {annualZkSummary.legalAnchors > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Anclas normativas: {annualZkSummary.legalAnchors}
+            </span>
+          )}
+          {annualZkSummary.reviewArtifacts > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Auditorías/Reportes anuales: {annualZkSummary.reviewArtifacts}
+            </span>
+          )}
+        </div>
+      )}
 
       {reviewResp.loading && (
         <div

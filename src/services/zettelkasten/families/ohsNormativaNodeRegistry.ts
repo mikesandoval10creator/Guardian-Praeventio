@@ -233,6 +233,14 @@ const NORMATIVES_ANCHORED_NODES: ReadonlySet<string> = new Set([
   'norma-ISO-45001-Cap-10',
 ]);
 
+const ANNUAL_REVIEW_ANCHORED_TRUNKS: ReadonlySet<string> = new Set([
+  'norma-OHSAS-18001',
+  'norma-art',
+  'norma-ISO-45001',
+  'norma-Ley-16744',
+  'norma-DS-76',
+]);
+
 export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ...TRUNKS.map<FamilyNodeSpec>((t) => {
     const consumers: string[] = [];
@@ -250,6 +258,9 @@ export const OHS_NORMATIVA_NODES: ReadonlyArray<FamilyNodeSpec> = [
     }
     if (NORMATIVES_ANCHORED_NODES.has(t.id)) {
       consumers.push('src/pages/Normatives.tsx');
+    }
+    if (ANNUAL_REVIEW_ANCHORED_TRUNKS.has(t.id)) {
+      consumers.push('src/pages/AnnualReview.tsx');
     }
     consumers.push('src/pages/RiskNetwork.tsx', 'src/services/orchestratorService.ts');
     return {

@@ -46,6 +46,9 @@ let mockSelectedProject: { id: string; name: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('../contexts/FirebaseContext', () => ({
   useFirebase: () => ({ user: { uid: 'u-1' } }),
