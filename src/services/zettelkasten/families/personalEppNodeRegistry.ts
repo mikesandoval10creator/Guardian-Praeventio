@@ -62,8 +62,8 @@ export const PERSONAL_EPP_NODES: ReadonlyArray<FamilyNodeSpec> = [
   ROW('worker-vacation-window', 'Ventana de vacaciones del trabajador.', 'internal', 'src/pages/Workers.tsx', ['src/pages/PreShiftRisk.tsx', 'src/pages/RiskNetwork.tsx']),
   ROW('worker-shift-pattern', 'Patron de turnos del trabajador.', 'Ley-20949', 'src/pages/Workers.tsx', ['src/pages/PreShiftRisk.tsx', 'src/pages/RiskNetwork.tsx']),
   ROW('worker-overtime-alert', 'Alerta de sobretiempo sostenido.', 'Ley-20949', 'src/pages/Workers.tsx', ['src/pages/PreShiftRisk.tsx', 'src/pages/RiskNetwork.tsx']),
-  ROW('subcontractor-credential', 'Credencial vigente de subcontratista.', 'DS-76'),
-  ROW('visitor-induction', 'Induccion entregada a visitante en faena.', 'DS-40'),
+  ROW('subcontractor-credential', 'Credencial vigente de subcontratista.', 'DS-76', 'src/pages/Workers.tsx', ['src/pages/WorkerPortableHistory.tsx', 'src/pages/RiskNetwork.tsx']),
+  ROW('visitor-induction', 'Induccion entregada a visitante en faena.', 'DS-40', 'src/pages/Workers.tsx', ['src/pages/WorkerPortableHistory.tsx', 'src/pages/RiskNetwork.tsx']),
   // PR 1C-2 — epp-inspection + las 7 etapas EPP (eppInventoryPurchaseFlow.ts, size 7)
   ROW('epp-inspection', 'Inspeccion de EPP en dispositivo (VisionAnalyzer/BioAnalysis).', 'internal', 'src/services/ai/eppDetectorOnDevice.ts', ['src/pages/Attendance.tsx', 'src/pages/Workers.tsx', 'src/pages/RiskNetwork.tsx']),
   ROW('epp-inspection-event', 'Etapa 1: inspeccion EPP completa.', 'internal', 'src/services/zettelkasten/flows/eppInventoryPurchaseFlow.ts', ['src/hooks/useEppFlow.ts', 'src/pages/RiskNetwork.tsx']),

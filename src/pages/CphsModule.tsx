@@ -23,6 +23,72 @@ import {
 } from '../services/cphs/types';
 import { RegulatoryCitation } from '../components/shared/RegulatoryCitation';
 import { CphsCommitteeStatusCard } from '../components/cphs/CphsCommitteeStatusCard';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
+
+export interface CphsModuleZkSummary {
+  total: number;
+  cphsMinutes: number;
+  cphsGovernance: number;
+  ds44Anchors: number;
+}
+
+const CPHS_MODULE_MINUTES_KINDS = new Set([
+  'acta-cphs',
+  'comite-paritario-acta',
+  'comunicado-cphs',
+  'reporte-mensual-cphs',
+]);
+
+const CPHS_MODULE_GOV_KINDS = new Set([
+  'comite-paritario-eleccion',
+  'comite-paritario-capacitacion',
+]);
+
+const CPHS_MODULE_DS44_KINDS = new Set([
+  'norma-DS-54',
+  'norma-DS-54-Art-1',
+  'norma-DS-54-Art-24',
+  'norma-Ley-16744-Art-66',
+]);
+
+export function summarizeCphsModuleZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): CphsModuleZkSummary {
+  let cphsMinutes = 0;
+  let cphsGovernance = 0;
+  let ds44Anchors = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (CPHS_MODULE_MINUTES_KINDS.has(kind)) {
+      cphsMinutes += 1;
+    } else if (CPHS_MODULE_GOV_KINDS.has(kind)) {
+      cphsGovernance += 1;
+    } else if (CPHS_MODULE_DS44_KINDS.has(kind)) {
+      ds44Anchors += 1;
+    }
+  }
+
+  return {
+    total: cphsMinutes + cphsGovernance + ds44Anchors,
+    cphsMinutes,
+    cphsGovernance,
+    ds44Anchors,
+  };
+}
 
 // ───────────────────────────────────────────────────────────────────────
 // Public exports (consumidos por los tests + por consumers externos del
@@ -341,6 +407,7 @@ interface CphsModuleProps {
    * inject a stub that returns synthetic credentials.
    */
   signCeremony?: (meetingId: string, uid: string) => Promise<{ credentialId: string; signature: string }>;
+  zkSummary?: CphsModuleZkSummary;
 }
 
 /**
@@ -358,6 +425,7 @@ export function CphsModule({
   onSignMinutes,
   onExportPdf,
   signCeremony,
+  zkSummary,
 }: CphsModuleProps) {
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -370,6 +438,32 @@ export function CphsModule({
   return (
     <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
       <CphsRegulatoryHeader />
+
+      {zkSummary && zkSummary.total > 0 && (
+        <div
+          data-testid="cphs-module-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK CPHS ({zkSummary.total})
+          </span>
+          {zkSummary.cphsMinutes > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Actas/Reportes: {zkSummary.cphsMinutes}
+            </span>
+          )}
+          {zkSummary.cphsGovernance > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Elección/Capacitación: {zkSummary.cphsGovernance}
+            </span>
+          )}
+          {zkSummary.ds44Anchors > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Anclas DS 44/2024: {zkSummary.ds44Anchors}
+            </span>
+          )}
+        </div>
+      )}
 
       {statusCommittee && (
         <CphsCommitteeStatusCard
@@ -439,6 +533,7 @@ interface CommitteeCardProps {
   onSignMinutes: (meetingId: string, params: { credentialId: string; signature: string }) => Promise<void>;
   onExportPdf: (meeting: CphsMeeting) => void;
   signCeremony?: (meetingId: string, uid: string) => Promise<{ credentialId: string; signature: string }>;
+  zkSummary?: CphsModuleZkSummary;
 }
 
 function CommitteeCard({
@@ -735,6 +830,11 @@ export function CphsModulePageContainer({ buildDb, ceremony }: CphsModulePageDep
   const projectId = selectedProject?.id ?? '';
   const currentUid = user?.uid ?? '';
   const { roster } = useProjectRoster(projectId || null);
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const cphsZkSummary = useMemo(
+    () => summarizeCphsModuleZkNodes(zkNodes, projectId || undefined),
+    [zkNodes, projectId],
+  );
 
   const dbRef = useMemo(() => (buildDb ?? makeWebSdkCphsDb)(), [buildDb]);
   const [committees, setCommittees] = useState<CphsCommittee[]>([]);
@@ -835,6 +935,7 @@ export function CphsModulePageContainer({ buildDb, ceremony }: CphsModulePageDep
         onSignMinutes={handleSignMinutes}
         onExportPdf={handleExportPdf}
         signCeremony={effectiveCeremony}
+        zkSummary={cphsZkSummary}
       />
     </>
   );

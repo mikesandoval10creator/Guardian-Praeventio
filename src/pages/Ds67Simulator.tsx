@@ -31,6 +31,12 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import {
   useDs67Prefill,
   requestDs67Simulation,
@@ -86,8 +92,74 @@ function fmtDeltaPp(value: number): string {
   return `${sign}${String(value).replace('.', ',')} pp`;
 }
 
+export interface Ds67SimulatorZkSummary {
+  total: number;
+  mutualCotizacion: number;
+  accidentRates: number;
+  regulatoryReports: number;
+}
+
+const DS67_MUTUAL_KINDS = new Set([
+  'mutual-rate-cotizacion',
+  'denuncia-mutual',
+  'diat',
+  'diep',
+]);
+
+const DS67_KPI_RATE_KINDS = new Set([
+  'kpi-tasa-frecuencia',
+  'kpi-tasa-gravedad',
+  'kpi-tasa-accidentabilidad',
+]);
+
+const DS67_REPORT_KINDS = new Set([
+  'reporte-mensual-mutual',
+  'reporte-anual-superintendencia',
+  'lost-time-injury',
+  'fatality',
+]);
+
+export function summarizeDs67SimulatorZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): Ds67SimulatorZkSummary {
+  let mutualCotizacion = 0;
+  let accidentRates = 0;
+  let regulatoryReports = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (DS67_MUTUAL_KINDS.has(kind)) {
+      mutualCotizacion += 1;
+    } else if (DS67_KPI_RATE_KINDS.has(kind)) {
+      accidentRates += 1;
+    } else if (DS67_REPORT_KINDS.has(kind)) {
+      regulatoryReports += 1;
+    }
+  }
+
+  return {
+    total: mutualCotizacion + accidentRates + regulatoryReports,
+    mutualCotizacion,
+    accidentRates,
+    regulatoryReports,
+  };
+}
+
 export function Ds67Simulator() {
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const ds67ZkSummary = useMemo(
+    () => summarizeDs67SimulatorZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const projectId = selectedProject?.id ?? null;
   const prefill = useDs67Prefill(projectId);
 
@@ -199,6 +271,32 @@ export function Ds67Simulator() {
           anual (1 de julio al 30 de junio), invalideces y muertes.
         </p>
       </header>
+
+      {ds67ZkSummary.total > 0 && (
+        <div
+          data-testid="ds67-simulator-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Siniestralidad DS 67 ({ds67ZkSummary.total})
+          </span>
+          {ds67ZkSummary.mutualCotizacion > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Mutual/DIAT-DIEP: {ds67ZkSummary.mutualCotizacion}
+            </span>
+          )}
+          {ds67ZkSummary.accidentRates > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Tasas KPI: {ds67ZkSummary.accidentRates}
+            </span>
+          )}
+          {ds67ZkSummary.regulatoryReports > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Reportes SUSESO/Lesiones: {ds67ZkSummary.regulatoryReports}
+            </span>
+          )}
+        </div>
+      )}
 
       {prefill.error ? (
         <div

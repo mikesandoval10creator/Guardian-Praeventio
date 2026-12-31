@@ -42,6 +42,12 @@ import {
   Ban,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
@@ -83,11 +89,76 @@ const PASSPORT_FIELD_LABELS: Record<PassportShareableField, string> = {
   taskExperience: 'Experiencia en tareas',
 };
 
+export interface WorkerPortableHistoryZkSummary {
+  total: number;
+  laborContracts: number;
+  medicalMilestones: number;
+  accessCredentials: number;
+}
+
+const HISTORY_LABOR_KINDS = new Set([
+  'contrato-trabajador',
+  'finiquito-trabajador',
+  'worker-profile',
+]);
+
+const HISTORY_MEDICAL_KINDS = new Set([
+  'historial-medico-pre-ocupacional',
+  'historial-medico-ocupacional',
+  'historial-medico-egreso',
+]);
+
+const HISTORY_ACCESS_KINDS = new Set([
+  'subcontractor-credential',
+  'visitor-induction',
+  'derecho-saber-recibido',
+  'odi-obligacion-informar',
+]);
+
+export function summarizeWorkerPortableHistoryZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): WorkerPortableHistoryZkSummary {
+  let laborContracts = 0;
+  let medicalMilestones = 0;
+  let accessCredentials = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (HISTORY_LABOR_KINDS.has(kind)) {
+      laborContracts += 1;
+    } else if (HISTORY_MEDICAL_KINDS.has(kind)) {
+      medicalMilestones += 1;
+    } else if (HISTORY_ACCESS_KINDS.has(kind)) {
+      accessCredentials += 1;
+    }
+  }
+
+  return {
+    total: laborContracts + medicalMilestones + accessCredentials,
+    laborContracts,
+    medicalMilestones,
+    accessCredentials,
+  };
+}
+
 export function WorkerPortableHistory() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { user, isAdmin } = useFirebase();
   const isOnline = useOnlineStatus();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const historyZkSummary = useMemo(
+    () => summarizeWorkerPortableHistoryZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const projectId = selectedProject?.id ?? null;
 
   // Worker selection:
@@ -403,6 +474,32 @@ export function WorkerPortableHistory() {
           </span>
         )}
       </header>
+
+      {historyZkSummary.total > 0 && (
+        <div
+          data-testid="worker-portable-history-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Historial Laboral ({historyZkSummary.total})
+          </span>
+          {historyZkSummary.laborContracts > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Contratos/Finiquitos: {historyZkSummary.laborContracts}
+            </span>
+          )}
+          {historyZkSummary.medicalMilestones > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Hitos médicos: {historyZkSummary.medicalMilestones}
+            </span>
+          )}
+          {historyZkSummary.accessCredentials > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Credenciales/Inducciones: {historyZkSummary.accessCredentials}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Ley 19.628 privacy banner — always present. */}
       <section

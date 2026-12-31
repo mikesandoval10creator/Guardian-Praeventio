@@ -35,6 +35,9 @@ const mockRequestSimulation = vi.fn<(...args: unknown[]) => Promise<Ds67Simulate
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 vi.mock('../hooks/useDs67Simulator', async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
