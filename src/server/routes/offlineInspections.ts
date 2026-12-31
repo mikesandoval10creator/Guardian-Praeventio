@@ -20,10 +20,12 @@ import {
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
 import {
+  buildOfflineInspectionZkNode,
   getInspectionTemplate,
   validateSession,
   type InspectionSession,
 } from '../../services/inspections/offlineInspectionService.js';
+import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 
 
@@ -516,6 +518,28 @@ router.post(
         { inspectionId, completedAt },
         { projectId },
       );
+      try {
+        const zkPayload = buildOfflineInspectionZkNode({
+          id: inspectionId,
+          templateId: existing.templateId ?? 'custom',
+          projectId,
+          observationCount: Array.isArray(existing.observations)
+            ? existing.observations.length
+            : 0,
+          completedAt,
+        });
+        await serverWriteNodes(
+          [zkPayload],
+          { projectId },
+          { createdBy: callerUid, createdByEmail: req.user!.email ?? null },
+        );
+      } catch (zkErr) {
+        logger.warn?.('offlineInspections.complete.zk_emit_failed', {
+          projectId,
+          inspectionId,
+          err: zkErr instanceof Error ? zkErr.message : String(zkErr),
+        });
+      }
       return res.status(200).json({
         ok: true,
         inspection: {

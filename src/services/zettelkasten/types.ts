@@ -325,6 +325,23 @@ export type SiteTopologyZkNodeType =
  */
 export type SiteBookEntryZkNodeType = 'libro-obras-entry';
 
+/**
+ * PR F9-2 (Ola 5) — offline inspection, geofence policy, and man-down lifecycle IDs.
+ */
+export type OfflineInspectionZkNodeType =
+  | 'inspection-pre-task'
+  | 'inspection-equipment'
+  | 'inspection-area';
+
+export type GeofencePolicyZkNodeType =
+  | 'geofence-breach-entry'
+  | 'geofence-breach-exit'
+  | 'geofence-restricted-zone-violation';
+
+export type ManDownLifecycleZkNodeType =
+  | 'man-down-event'
+  | 'man-down-cancelled-by-user';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -342,6 +359,9 @@ export type RiskNodeType =
   | EppComplianceZkNodeType
   | SiteTopologyZkNodeType
   | SiteBookEntryZkNodeType
+  | OfflineInspectionZkNodeType
+  | GeofencePolicyZkNodeType
+  | ManDownLifecycleZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

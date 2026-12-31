@@ -10,6 +10,10 @@
 
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
+import type {
+  OfflineInspectionZkNodeType,
+  RiskNodePayload,
+} from '../zettelkasten/types';
 
 // ────────────────────────────────────────────────────────────────────────
 // Public types
@@ -297,4 +301,47 @@ function computeSessionId(
     startedAt: ctx.startedAt,
   });
   return bytesToHex(sha256(new TextEncoder().encode(canonical))).slice(0, 32);
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// PR F9-2 (Ola 5) — Pure Zettelkasten inspection builder (type-only import).
+// ZERO PII: never copies workerUid / responsibleUid / emails.
+// ────────────────────────────────────────────────────────────────────────
+
+export function classifyInspectionZkType(
+  templateId?: string,
+): OfflineInspectionZkNodeType {
+  if (!templateId) return 'inspection-pre-task';
+  const normalized = templateId.toLowerCase();
+  if (/equip|maquin|vehic|herram|grua|loto/.test(normalized)) {
+    return 'inspection-equipment';
+  }
+  if (/area|zona|orden|aseo|bodega|faena|altura|excav|confin/.test(normalized)) {
+    return 'inspection-area';
+  }
+  return 'inspection-pre-task';
+}
+
+export function buildOfflineInspectionZkNode(input: {
+  id: string;
+  templateId: string;
+  projectId: string;
+  observationCount: number;
+  completedAt?: string;
+}): RiskNodePayload {
+  const type = classifyInspectionZkType(input.templateId);
+  return {
+    type,
+    severity: 'info',
+    title: `Inspección completada (${input.templateId})`,
+    description: `Inspección offline completada (${type}) con ${input.observationCount} observación(es).`,
+    metadata: {
+      inspectionId: input.id,
+      templateId: input.templateId,
+      observationCount: input.observationCount,
+      ...(input.completedAt ? { completedAt: input.completedAt } : {}),
+    },
+    connections: [input.projectId, input.id],
+    references: ['DS-594', 'NCh-432'],
+  };
 }

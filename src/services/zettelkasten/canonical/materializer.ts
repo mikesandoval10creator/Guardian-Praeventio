@@ -518,6 +518,15 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   'site-zona-explosion-atex': 'Activo',
   'site-zona-confinada-declarada': 'Activo',
   'libro-obras-entry': 'Documento',
+  // PR F9-2 (Ola 5) — inspecciones offline, geofence policy y man-down lifecycle.
+  'inspection-pre-task': 'Inspección',
+  'inspection-equipment': 'Inspección',
+  'inspection-area': 'Inspección',
+  'geofence-breach-entry': 'Riesgo',
+  'geofence-breach-exit': 'Riesgo',
+  'geofence-restricted-zone-violation': 'Emergencia',
+  'man-down-event': 'Emergencia',
+  'man-down-cancelled-by-user': 'Control',
   // PR F8-1 (Ola 4) — Catálogo OHS & Normativa (80 tipos `norma-*`).
   // Evita que las normas sembradas caigan al fallback 'Riesgo'.
   ...Object.fromEntries(OHS_NORMATIVA_NODES.map((n) => [n.id, 'Normativa'])),
