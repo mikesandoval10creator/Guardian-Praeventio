@@ -37,7 +37,11 @@ import {
 } from '../services/spacedRepetition/spacedRepetitionScheduler';
 import { generateSafetyCapsule, generateTrainingQuiz } from '../services/geminiService';
 import type { SafetyCapsuleDto } from '../lib/safetyCapsule';
-import { TrainingSession } from '../types';
+import { TrainingSession, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { FindTheGuardian } from '../components/gamification/FindTheGuardian';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { saveForSync } from '../utils/pwa-offline';
@@ -69,11 +73,67 @@ const getYoutubeVideoId = (url: string) => {
   return (match && match[2].length === 11) ? match[2] : null;
 };
 
+export const TRAINING_MICRO_ZK_KINDS = new Set([
+  'microtraining-assigned',
+  'microtraining-completed',
+]);
+
+export const TRAINING_LESSON_ZK_KINDS = new Set([
+  'lessons-learned-published',
+]);
+
+export interface TrainingZkSummary {
+  microtrainings: number;
+  lessons: number;
+  programs: number;
+  total: number;
+}
+
+export function summarizeTrainingZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): TrainingZkSummary {
+  if (!projectId) {
+    return { microtrainings: 0, lessons: 0, programs: 0, total: 0 };
+  }
+  let microtrainings = 0;
+  let lessons = 0;
+  let programs = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (TRAINING_MICRO_ZK_KINDS.has(resolved)) microtrainings += 1;
+    else if (TRAINING_LESSON_ZK_KINDS.has(resolved)) lessons += 1;
+    else if (resolved.startsWith('capacitacion-') || resolved.startsWith('training-')) {
+      programs += 1;
+    }
+  }
+  return {
+    microtrainings,
+    lessons,
+    programs,
+    total: microtrainings + lessons + programs,
+  };
+}
+
 export function Training() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const { nodes, loading: nodesLoading } = useUniversalKnowledge();
+  const zkSummary = useMemo(
+    () => summarizeTrainingZkNodes(nodes, selectedProject?.id ?? null),
+    [nodes, selectedProject?.id],
+  );
   const [activeTab, setActiveTab] = useState<'all' | 'upcoming' | 'completed' | 'library' | 'gamification'>('all');
   const [generatingCapsule, setGeneratingCapsule] = useState(false);
   const [capsule, setCapsule] = useState<SafetyCapsuleDto | null>(null);
@@ -513,6 +573,20 @@ export function Training() {
           </button>
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="training-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK de capacitación:
+          </span>
+          <span>Micro-cápsulas: {zkSummary.microtrainings}</span>
+          <span>Lecciones aprendidas: {zkSummary.lessons}</span>
+          <span>Programas/Inducciones: {zkSummary.programs}</span>
+        </div>
+      )}
 
       {/* Repaso programado (SM-2) — monta el huérfano SpacedRepetitionReviewQueue.
           Cierra el loop: las tarjetas que esta página crea al completar una

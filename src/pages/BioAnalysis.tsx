@@ -1,10 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
 import { Activity, Camera, AlertTriangle, CheckCircle2, RefreshCw, Eye, User, Shield, Zap, Save, LineChart as LineChartIcon, HeartPulse } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { CompensatoryExercisesModal } from '../components/bio/CompensatoryExercisesModal';
 import { MedicalIcon } from '../components/medical/MedicalIcon';
 
@@ -41,11 +45,69 @@ const PEF_FATIGUE_THRESHOLD_PA = 1.0;
 const ALTITUDE_THIN_AIR_MULTIPLIER = 1.3;
 const ALTITUDE_THRESHOLD_MASL = 3000;
 
+export const BIO_RESPIRATORY_ZK_KINDS = new Set([
+  'altitude-hypoxia-risk',
+  'altitude-resp-alert',
+  'respirator-alert',
+]);
+
+export const BIO_ERGO_CIRCADIAN_ZK_KINDS = new Set([
+  'ergonomics-assessment',
+  'circadian-alertness-assessment',
+]);
+
+export const BIO_EPP_VISION_ZK_KINDS = new Set(['epp-inspection']);
+
+export interface BioAnalysisZkSummary {
+  respiratory: number;
+  ergoCircadian: number;
+  eppInspections: number;
+  total: number;
+}
+
+export function summarizeBioAnalysisZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): BioAnalysisZkSummary {
+  if (!projectId) {
+    return { respiratory: 0, ergoCircadian: 0, eppInspections: 0, total: 0 };
+  }
+  let respiratory = 0;
+  let ergoCircadian = 0;
+  let eppInspections = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (BIO_RESPIRATORY_ZK_KINDS.has(resolved)) respiratory += 1;
+    else if (BIO_ERGO_CIRCADIAN_ZK_KINDS.has(resolved)) ergoCircadian += 1;
+    else if (BIO_EPP_VISION_ZK_KINDS.has(resolved)) eppInspections += 1;
+  }
+  return {
+    respiratory,
+    ergoCircadian,
+    eppInspections,
+    total: respiratory + ergoCircadian + eppInspections,
+  };
+}
+
 export function BioAnalysis() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
-  const { addNode } = useRiskEngine();
+  const { nodes: zkNodes = [], addNode } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeBioAnalysisZkNodes(zkNodes, selectedProject?.id ?? null),
+    [zkNodes, selectedProject?.id],
+  );
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -601,6 +663,20 @@ export function BioAnalysis() {
           )}
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="bio-analysis-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK Bio-Análisis:
+          </span>
+          <span>Respiratorio/Altura: {zkSummary.respiratory}</span>
+          <span>Ergonomía/Circadiano: {zkSummary.ergoCircadian}</span>
+          <span>Inspecciones EPP: {zkSummary.eppInspections}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Camera Feed */}
