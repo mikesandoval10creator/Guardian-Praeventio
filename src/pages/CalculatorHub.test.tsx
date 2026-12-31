@@ -9,6 +9,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
+import { NodeType, type RiskNode } from '../types';
 
 // Mocks ────────────────────────────────────────────────────────────────────
 
@@ -24,6 +25,11 @@ vi.mock('../contexts/FirebaseContext', () => ({
   useFirebase: () => firebaseContextMock.useFirebase(),
 }));
 
+let mockRiskNodes: RiskNode[] = [];
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: mockRiskNodes }),
+}));
+
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({
     selectedProject: { id: 'proj-test-1', name: 'Test', createdBy: 'u1' },
@@ -31,10 +37,31 @@ vi.mock('../contexts/ProjectContext', () => ({
 }));
 
 // Stub framer-motion / lucide is fine to render; cite uses pure data.
-import { CalculatorHub } from './CalculatorHub';
+import { CalculatorHub, summarizeCalculatorHubZkNodes } from './CalculatorHub';
+
+function makeCalcZkNode(
+  id: string,
+  projectId: string,
+  canonicalKind: string,
+  useSourceType = false,
+): RiskNode {
+  return {
+    id,
+    projectId,
+    type: NodeType.RISK,
+    title: id,
+    description: '',
+    tags: [],
+    connections: [],
+    metadata: useSourceType ? { sourceType: canonicalKind } : { canonicalKind },
+    createdAt: '2026-12-30T00:00:00.000Z',
+    updatedAt: '2026-12-30T00:00:00.000Z',
+  };
+}
 
 beforeEach(() => {
   writeNodesDebouncedMock.mockClear();
+  mockRiskNodes = [];
   firebaseContextMock.useFirebase.mockReturnValue({ user: { uid: 'u1' } });
 });
 
@@ -111,5 +138,47 @@ describe('CalculatorHub — guest/demo persistence guard', () => {
     await Promise.resolve();
 
     expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CalculatorHub — ZK summary receiver', () => {
+  it('hides calculator-hub-zk-summary when there are no matching ZK nodes', () => {
+    mockRiskNodes = [makeCalcZkNode('n-other', 'proj-test-1', 'near-miss')];
+    const { queryByTestId } = render(<CalculatorHub />);
+    expect(queryByTestId('calculator-hub-zk-summary')).toBeNull();
+  });
+
+  it('renders calculator-hub-zk-summary with alias resolution and project isolation', () => {
+    mockRiskNodes = [
+      makeCalcZkNode('b1', 'proj-test-1', 'hidrante-pressure'),
+      makeCalcZkNode('g1', 'proj-test-1', 'piezometer-anomaly'),
+      makeCalcZkNode('g2', 'proj-test-1', 'seepage-zone', true),
+      makeCalcZkNode('a1', 'proj-test-1', 'altitude-hypoxia-risk'),
+      makeCalcZkNode('x1', 'proj-other', 'slope-instability'),
+    ];
+    const { getByTestId } = render(<CalculatorHub />);
+    const strip = getByTestId('calculator-hub-zk-summary');
+    expect(strip.textContent).toContain('Alertas Bernoulli: 1');
+    expect(strip.textContent).toContain('Geotecnia: 2');
+    expect(strip.textContent).toContain('Atmósfera/Altura: 1');
+  });
+
+  it('summarizeCalculatorHubZkNodes returns zeros without projectId and ignores unrelated kinds', () => {
+    const nodes = [
+      makeCalcZkNode('b1', 'proj-test-1', 'uplift-alert'),
+      makeCalcZkNode('u1', 'proj-test-1', 'permit-issued'),
+    ];
+    expect(summarizeCalculatorHubZkNodes(nodes, null)).toEqual({
+      bernoulliAlerts: 0,
+      geotech: 0,
+      atmosphere: 0,
+      total: 0,
+    });
+    expect(summarizeCalculatorHubZkNodes(nodes, 'proj-test-1')).toEqual({
+      bernoulliAlerts: 1,
+      geotech: 0,
+      atmosphere: 0,
+      total: 1,
+    });
   });
 });

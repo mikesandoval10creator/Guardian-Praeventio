@@ -57,9 +57,70 @@ import {
 import { writeNodesDebounced } from "../services/zettelkasten/persistence/writeNode";
 import { useProject } from "../contexts/ProjectContext";
 import { useFirebase } from "../contexts/FirebaseContext";
+import { useRiskEngine } from "../hooks/useRiskEngine";
 import { cite } from "../services/regulatory/registry";
+import type { RiskNode } from "../types";
 import type { RiskNodePayload } from "../services/zettelkasten/types";
 import type { JurisdictionCode } from "../services/regulatory/types";
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from "../services/zettelkasten/canonicalKindAlias";
+
+export const CALC_GEOTECH_ZK_KINDS = new Set([
+  "piezometer-anomaly",
+  "seepage-zone",
+  "slope-instability",
+]);
+
+export const CALC_ATMOS_ZK_KINDS = new Set([
+  "altitude-hypoxia-risk",
+  "gas-dispersion-plume",
+  "plume-zone-red",
+  "plume-zone-orange",
+  "plume-zone-yellow",
+]);
+
+export interface CalculatorHubZkSummary {
+  bernoulliAlerts: number;
+  geotech: number;
+  atmosphere: number;
+  total: number;
+}
+
+export function summarizeCalculatorHubZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): CalculatorHubZkSummary {
+  if (!projectId) {
+    return { bernoulliAlerts: 0, geotech: 0, atmosphere: 0, total: 0 };
+  }
+  let bernoulliAlerts = 0;
+  let geotech = 0;
+  let atmosphere = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === "string"
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (resolved.endsWith("-alert")) bernoulliAlerts += 1;
+    else if (CALC_GEOTECH_ZK_KINDS.has(resolved)) geotech += 1;
+    else if (CALC_ATMOS_ZK_KINDS.has(resolved)) atmosphere += 1;
+  }
+  return {
+    bernoulliAlerts,
+    geotech,
+    atmosphere,
+    total: bernoulliAlerts + geotech + atmosphere,
+  };
+}
 
 type TabKey =
   "atmospheres" | "hydraulics" | "structural" | "aero" | "engineering";
@@ -926,7 +987,13 @@ const SlamCalc: React.FC = () => {
 
 export const CalculatorHub: React.FC = () => {
   const { t } = useTranslation();
+  const { selectedProject } = useProject();
+  const { nodes } = useRiskEngine();
   const [tab, setTab] = useState<TabKey>("atmospheres");
+  const zkSummary = useMemo(
+    () => summarizeCalculatorHubZkNodes(nodes, selectedProject?.id ?? null),
+    [nodes, selectedProject?.id],
+  );
 
   const localizedTabs = useMemo(
     () => [
@@ -972,6 +1039,20 @@ export const CalculatorHub: React.FC = () => {
           )}
         </p>
       </header>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="calculator-hub-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300"
+        >
+          <span className="font-black uppercase tracking-wider text-slate-900 dark:text-white">
+            Grafo ZK de ingeniería:
+          </span>
+          <span>Alertas Bernoulli: {zkSummary.bernoulliAlerts}</span>
+          <span>Geotecnia: {zkSummary.geotech}</span>
+          <span>Atmósfera/Altura: {zkSummary.atmosphere}</span>
+        </div>
+      )}
 
       <nav className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-700">
         {localizedTabs.map(({ key, label, icon: Icon }) => {
