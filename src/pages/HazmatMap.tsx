@@ -5,6 +5,12 @@ import { GoogleMap, useJsApiLoader, Marker, Circle, Polygon } from '@react-googl
 import { getMapLoaderConfig } from '../components/maps/mapConfig';
 import { useTranslation } from 'react-i18next';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useEmergency } from '../contexts/EmergencyContext';
 import { humanErrorMessage } from '../lib/humanError';
 import {
@@ -59,9 +65,80 @@ function resolveProjectLocation(
   return null;
 }
 
+export interface HazmatMapZkSummary {
+  total: number;
+  hazmatAssets: number;
+  releasesPlumes: number;
+  ds43Compliance: number;
+}
+
+const HAZMAT_ASSET_KINDS = new Set([
+  'asset-tanque-hazmat',
+  'asset-tanque-combustible',
+  'asset-tanque-glp',
+  'asset-cilindro-gas',
+  'asset-tuberia-proceso',
+]);
+
+const HAZMAT_RELEASE_PLUME_KINDS = new Set([
+  'environmental-spill',
+  'gas-release-event',
+  'burn-chemical',
+  'exposure-acute',
+  'hazmatpipe-alert',
+  'gasleak-alert',
+  'plumeflow-alert',
+]);
+
+const HAZMAT_DS43_KINDS = new Set([
+  'simulacro-derrame-quimico',
+  'norma-DS-43',
+  'norma-DS-43-Art-22',
+  'norma-DS-43-Art-46',
+]);
+
+export function summarizeHazmatMapZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): HazmatMapZkSummary {
+  let hazmatAssets = 0;
+  let releasesPlumes = 0;
+  let ds43Compliance = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (HAZMAT_ASSET_KINDS.has(kind)) {
+      hazmatAssets += 1;
+    } else if (HAZMAT_RELEASE_PLUME_KINDS.has(kind)) {
+      releasesPlumes += 1;
+    } else if (HAZMAT_DS43_KINDS.has(kind)) {
+      ds43Compliance += 1;
+    }
+  }
+
+  return {
+    total: hazmatAssets + releasesPlumes + ds43Compliance,
+    hazmatAssets,
+    releasesPlumes,
+    ds43Compliance,
+  };
+}
+
 export function HazmatMap() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const hazmatZkSummary = useMemo(
+    () => summarizeHazmatMapZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const { triggerEmergency, emergencyDeliveryStatus } = useEmergency();
 
   // Audit-P28: center strictly on the selected project's real coordinates
@@ -238,6 +315,32 @@ export function HazmatMap() {
           </div>
         </div>
       </div>
+
+      {hazmatZkSummary.total > 0 && (
+        <div
+          data-testid="hazmat-map-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Hazmat ({hazmatZkSummary.total})
+          </span>
+          {hazmatZkSummary.hazmatAssets > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Activos/Tanques: {hazmatZkSummary.hazmatAssets}
+            </span>
+          )}
+          {hazmatZkSummary.releasesPlumes > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Derrames/Plumas: {hazmatZkSummary.releasesPlumes}
+            </span>
+          )}
+          {hazmatZkSummary.ds43Compliance > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Normativa DS 43/Simulacros: {hazmatZkSummary.ds43Compliance}
+            </span>
+          )}
+        </div>
+      )}
 
       {!incidentLocation && (
         <div

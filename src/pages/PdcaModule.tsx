@@ -26,6 +26,12 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, WifiOff, Plus, X, ArrowRight, AlertCircle } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PdcaSummaryCard } from '../components/pdca/PdcaSummaryCard';
 import {
@@ -518,11 +524,79 @@ function NewCycleModal({
   );
 }
 
+export interface PdcaModuleZkSummary {
+  total: number;
+  capaPlans: number;
+  nonConformities: number;
+  learningClosure: number;
+}
+
+const PDCA_CAPA_KINDS = new Set([
+  'plan-accion-correctivo',
+  'plan-accion-preventivo',
+  'verificacion-eficacia-accion',
+  'iper-corrective-action-overdue',
+]);
+
+const PDCA_NC_KINDS = new Set([
+  'audit-non-conformity',
+  'audit-finding',
+  'audit-observation',
+  'investigacion-causa-raiz',
+  'root-cause-identified',
+]);
+
+const PDCA_LEARNING_CLOSURE_KINDS = new Set([
+  'incident-investigation-closed',
+  'lessons-learned-published',
+  'annual-sgi-review',
+  'norma-ISO-45001-Cap-10',
+]);
+
+export function summarizePdcaModuleZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): PdcaModuleZkSummary {
+  let capaPlans = 0;
+  let nonConformities = 0;
+  let learningClosure = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (PDCA_CAPA_KINDS.has(kind)) {
+      capaPlans += 1;
+    } else if (PDCA_NC_KINDS.has(kind)) {
+      nonConformities += 1;
+    } else if (PDCA_LEARNING_CLOSURE_KINDS.has(kind)) {
+      learningClosure += 1;
+    }
+  }
+
+  return {
+    total: capaPlans + nonConformities + learningClosure,
+    capaPlans,
+    nonConformities,
+    learningClosure,
+  };
+}
+
 export function PdcaModule() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const pdcaZkSummary = useMemo(
+    () => summarizePdcaModuleZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const cyclesResp = usePdcaCycles(projectId);
   const summaryResp = usePdcaSummary(projectId);
@@ -634,6 +708,32 @@ export function PdcaModule() {
           </span>
         )}
       </header>
+
+      {pdcaZkSummary.total > 0 && (
+        <div
+          data-testid="pdca-module-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK PDCA ({pdcaZkSummary.total})
+          </span>
+          {pdcaZkSummary.capaPlans > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Acciones CAPA: {pdcaZkSummary.capaPlans}
+            </span>
+          )}
+          {pdcaZkSummary.nonConformities > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              NC/Hallazgos/RCA: {pdcaZkSummary.nonConformities}
+            </span>
+          )}
+          {pdcaZkSummary.learningClosure > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Cierre/Lecciones ISO 45001: {pdcaZkSummary.learningClosure}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* PDCA Summary Card — NC distribution by phase */}
       {ncs.length > 0 && <PdcaSummaryCard items={ncs} />}

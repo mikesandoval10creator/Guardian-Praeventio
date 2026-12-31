@@ -35,6 +35,9 @@ vi.mock('react-i18next', () => ({
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mocks.selectedProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('../contexts/EmergencyContext', () => ({
   useEmergency: () => ({

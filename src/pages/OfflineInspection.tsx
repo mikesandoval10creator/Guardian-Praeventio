@@ -23,6 +23,12 @@ import {
   CloudOff,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   useInspections,
@@ -138,11 +144,77 @@ function formatDate(iso: string): string {
 // Page
 // ────────────────────────────────────────────────────────────────────────
 
+export interface OfflineInspectionZkSummary {
+  total: number;
+  inspections: number;
+  checklists: number;
+  findingsEpp: number;
+}
+
+const OFFLINE_INSPECTION_KINDS = new Set([
+  'inspection-pre-task',
+  'inspection-equipment',
+  'inspection-area',
+  'kpi-cumplimiento-inspecciones',
+]);
+
+const OFFLINE_CHECKLIST_KINDS = new Set([
+  'check-list-pre-uso',
+  'check-list-cinco-pasos',
+  'ats-analisis-trabajo-seguro',
+]);
+
+const OFFLINE_FINDING_EPP_KINDS = new Set([
+  'iper-finding',
+  'audit-finding',
+  'epp-inspection',
+  'epp-non-compliance-detected',
+]);
+
+export function summarizeOfflineInspectionZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): OfflineInspectionZkSummary {
+  let inspections = 0;
+  let checklists = 0;
+  let findingsEpp = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (OFFLINE_INSPECTION_KINDS.has(kind)) {
+      inspections += 1;
+    } else if (OFFLINE_CHECKLIST_KINDS.has(kind)) {
+      checklists += 1;
+    } else if (OFFLINE_FINDING_EPP_KINDS.has(kind)) {
+      findingsEpp += 1;
+    }
+  }
+
+  return {
+    total: inspections + checklists + findingsEpp,
+    inspections,
+    checklists,
+    findingsEpp,
+  };
+}
+
 export function OfflineInspection() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const offlineZkSummary = useMemo(
+    () => summarizeOfflineInspectionZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [statusFilter, setStatusFilter] = useState<InspectionStatusAPI | 'all'>(
     'in_progress',
@@ -542,6 +614,32 @@ export function OfflineInspection() {
             : t('inspections.chip.offline', 'Sin señal — sync diferido')}
         </span>
       </header>
+
+      {offlineZkSummary.total > 0 && (
+        <div
+          data-testid="offline-inspection-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Inspecciones ({offlineZkSummary.total})
+          </span>
+          {offlineZkSummary.inspections > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Inspecciones/KPI: {offlineZkSummary.inspections}
+            </span>
+          )}
+          {offlineZkSummary.checklists > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Checklists/ATS: {offlineZkSummary.checklists}
+            </span>
+          )}
+          {offlineZkSummary.findingsEpp > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Hallazgos/EPP: {offlineZkSummary.findingsEpp}
+            </span>
+          )}
+        </div>
+      )}
 
       <div
         className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface p-3"
