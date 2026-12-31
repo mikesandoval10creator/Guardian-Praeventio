@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { 
@@ -16,7 +16,11 @@ import {
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { evaluateMinsalCompliance } from '../services/geminiService';
 import { PremiumFeatureGuard } from '../components/shared/PremiumFeatureGuard';
 import ReactMarkdown from 'react-markdown';
@@ -70,10 +74,95 @@ const PROTOCOLS = [
   }
 ];
 
+const MINSAL_PREXOR_KINDS = new Set([
+  'norma-SUSESO-Circular-3241',
+  'norma-DS-594-Art-57',
+  'norma-DS-594-Art-103',
+]);
+
+const MINSAL_TMERT_KINDS = new Set([
+  'norma-SUSESO-Circular-3596',
+  'norma-DS-594-Art-110',
+]);
+
+const MINSAL_PLANESI_KINDS = new Set([
+  'norma-SUSESO-Protocolo-PLANESI',
+  'norma-DS-594-Art-65',
+  'norma-DS-594-Art-53',
+]);
+
+const MINSAL_ALTITUDE_THERMAL_KINDS = new Set([
+  'norma-DS-594-Art-72',
+  'norma-DS-594-Art-49',
+  'norma-DS-28',
+  'norma-DS-28-Art-4',
+]);
+
+const MINSAL_PROTOCOL_KIND_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
+  prexor: MINSAL_PREXOR_KINDS,
+  tmert: MINSAL_TMERT_KINDS,
+  planesi: MINSAL_PLANESI_KINDS,
+  uv: MINSAL_ALTITUDE_THERMAL_KINDS,
+};
+
+function resolveMinsalNodeKind(node: RiskNode): string | null {
+  const rawKind =
+    resolveEffectiveCanonicalKind(
+      typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+      typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+    ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+  return rawKind ? resolveCanonicalKind(rawKind) : null;
+}
+
+export interface MinsalZkSummary {
+  total: number;
+  prexor: number;
+  tmert: number;
+  planesi: number;
+  altitudeThermal: number;
+}
+
+export function summarizeMinsalZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): MinsalZkSummary {
+  let prexor = 0;
+  let tmert = 0;
+  let planesi = 0;
+  let altitudeThermal = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const kind = resolveMinsalNodeKind(node);
+    if (!kind) continue;
+    if (MINSAL_PREXOR_KINDS.has(kind)) {
+      prexor += 1;
+    } else if (MINSAL_TMERT_KINDS.has(kind)) {
+      tmert += 1;
+    } else if (MINSAL_PLANESI_KINDS.has(kind)) {
+      planesi += 1;
+    } else if (MINSAL_ALTITUDE_THERMAL_KINDS.has(kind)) {
+      altitudeThermal += 1;
+    }
+  }
+
+  return {
+    total: prexor + tmert + planesi + altitudeThermal,
+    prexor,
+    tmert,
+    planesi,
+    altitudeThermal,
+  };
+}
+
 export function MinsalProtocols() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { nodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeMinsalZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
   const [selectedProtocol, setSelectedProtocol] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<string | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -86,11 +175,18 @@ export function MinsalProtocols() {
     try {
       // Gather context from Zettelkasten
       const projectNodes = nodes.filter(n => !selectedProject || n.projectId === selectedProject.id);
-      const relevantNodes = projectNodes.filter(n => 
-        (n.title || '').toLowerCase().includes(String(protocolId || '').toLowerCase()) || 
-        (n.description || '').toLowerCase().includes(String(protocolId || '').toLowerCase()) ||
-        (n.tags || []).some(t => String(t || '').toLowerCase().includes(String(protocolId || '').toLowerCase()))
-      );
+      const protocolKinds = MINSAL_PROTOCOL_KIND_SETS[protocolId];
+      const relevantNodes = projectNodes.filter(n => {
+        const needle = String(protocolId || '').toLowerCase();
+        const textMatch =
+          (n.title || '').toLowerCase().includes(needle) ||
+          (n.description || '').toLowerCase().includes(needle) ||
+          (n.tags || []).some(t => String(t || '').toLowerCase().includes(needle));
+        if (textMatch) return true;
+        if (!protocolKinds) return false;
+        const kind = resolveMinsalNodeKind(n);
+        return kind !== null && protocolKinds.has(kind);
+      });
 
       const context = relevantNodes.map(n => `[${n.type}] ${n.title}: ${n.description}`).join('\n');
       
@@ -116,6 +212,37 @@ export function MinsalProtocols() {
             <p className="text-secondary mt-1">{t('minsalProtocols.subtitle', 'Gestión de cumplimiento normativo de salud ocupacional en Chile')}</p>
           </div>
         </div>
+
+        {zkSummary.total > 0 && (
+          <div
+            data-testid="minsal-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary"
+          >
+            <span className="font-semibold">
+              Normas MINSAL en grafo ({zkSummary.total})
+            </span>
+            {zkSummary.prexor > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-secondary">
+                PREXOR: {zkSummary.prexor}
+              </span>
+            )}
+            {zkSummary.tmert > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-secondary">
+                TMERT: {zkSummary.tmert}
+              </span>
+            )}
+            {zkSummary.planesi > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-secondary">
+                PLANESI: {zkSummary.planesi}
+              </span>
+            )}
+            {zkSummary.altitudeThermal > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-secondary">
+                Altura/Térmico: {zkSummary.altitudeThermal}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Protocols List */}
