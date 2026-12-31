@@ -18,6 +18,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LeadershipDecisions } from './LeadershipDecisions';
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 import * as sprintKHooks from '../hooks/useLeadership';
 import type {
   LeadershipDecisionsResponse,

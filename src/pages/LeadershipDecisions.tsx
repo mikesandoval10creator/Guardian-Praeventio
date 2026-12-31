@@ -40,6 +40,12 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   useLeadershipDecisions,
@@ -172,11 +178,79 @@ function formatDecisionDate(iso: string): string {
   }
 }
 
+export interface LeadershipDecisionsZkSummary {
+  total: number;
+  stopWorkDecisions: number;
+  humanAiOverrides: number;
+  sgiGovernance: number;
+}
+
+const LEADERSHIP_STOPWORK_KINDS = new Set([
+  'stop-work-issued',
+  'stop-work-lifted',
+  'orden-paralizacion',
+  'levantamiento-paralizacion',
+]);
+
+const LEADERSHIP_OVERRIDE_KINDS = new Set([
+  'audit-trail-override-by-human',
+  'audit-trail-decision',
+  'ai-alert-acknowledged',
+  'ai-alert-dismissed',
+  'ai-alert-false-positive-flag',
+]);
+
+const LEADERSHIP_SGI_KINDS = new Set([
+  'bbs-observation',
+  'annual-sgi-review',
+  'audit-finding',
+  'operational-change-declared',
+]);
+
+export function summarizeLeadershipDecisionsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): LeadershipDecisionsZkSummary {
+  let stopWorkDecisions = 0;
+  let humanAiOverrides = 0;
+  let sgiGovernance = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (LEADERSHIP_STOPWORK_KINDS.has(kind)) {
+      stopWorkDecisions += 1;
+    } else if (LEADERSHIP_OVERRIDE_KINDS.has(kind)) {
+      humanAiOverrides += 1;
+    } else if (LEADERSHIP_SGI_KINDS.has(kind)) {
+      sgiGovernance += 1;
+    }
+  }
+
+  return {
+    total: stopWorkDecisions + humanAiOverrides + sgiGovernance,
+    stopWorkDecisions,
+    humanAiOverrides,
+    sgiGovernance,
+  };
+}
+
 export function LeadershipDecisions() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const leadershipZkSummary = useMemo(
+    () => summarizeLeadershipDecisionsZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [activeTab, setActiveTab] = useState<'bitacora' | 'ranking'>('bitacora');
   const [supervisorFilter, setSupervisorFilter] = useState<string>('');
@@ -268,6 +342,32 @@ export function LeadershipDecisions() {
           {t('leadershipDecisions.action.new', 'Registrar decisión')}
         </button>
       </header>
+
+      {leadershipZkSummary.total > 0 && (
+        <div
+          data-testid="leadership-decisions-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Liderazgo Preventivo ({leadershipZkSummary.total})
+          </span>
+          {leadershipZkSummary.stopWorkDecisions > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Stop Work/Paralizaciones: {leadershipZkSummary.stopWorkDecisions}
+            </span>
+          )}
+          {leadershipZkSummary.humanAiOverrides > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Decisiones/Overrides IA: {leadershipZkSummary.humanAiOverrides}
+            </span>
+          )}
+          {leadershipZkSummary.sgiGovernance > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              BBS/Revisión SGI: {leadershipZkSummary.sgiGovernance}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Tabs */}
       <div

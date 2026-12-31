@@ -31,6 +31,9 @@ vi.mock('../contexts/FirebaseContext', () => ({
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: { id: 'p1' } }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 import { CphsModulePageContainer } from './CphsModule';
 import type { MinimalCphsDb } from '../services/cphs/cphsService';
