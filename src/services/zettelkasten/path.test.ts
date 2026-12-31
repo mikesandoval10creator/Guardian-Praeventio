@@ -6,6 +6,9 @@ import {
   reachableWithin,
   extractNeighborhood,
   extractZkNeighborhood,
+  extractCausalChains,
+  extractZkCausalChains,
+  CAUSAL_EDGE_TYPES,
 } from "./path.js";
 import type { ZkEdge } from "./edges.js";
 
@@ -263,5 +266,87 @@ describe("extractZkNeighborhood", () => {
     expect(res.depths.get("B")).toBe(1);
     expect(res.depths.get("D")).toBe(1);
     expect(res.truncated).toBe(false);
+  });
+});
+
+describe("extractNeighborhood edgeTypes filter (Z5)", () => {
+  it("filters traversal to only the requested edge types", () => {
+    const links = [
+      { source: "ctrl", target: "risk", type: "mitigates" },
+      { source: "risk", target: "inc", type: "causes" },
+      { source: "ctrl", target: "worker", type: "assigned_to" },
+    ];
+    const res = extractNeighborhood(["ctrl", "risk", "inc", "worker"], links, "ctrl", {
+      maxDepth: 3,
+      edgeTypes: CAUSAL_EDGE_TYPES,
+    });
+    expect(res.nodeIds).toEqual(new Set(["ctrl", "risk", "inc"]));
+  });
+});
+
+describe("extractCausalChains (Z5)", () => {
+  it("returns full control -> risk -> incident <- lesson causal chain at maxDepth 3", () => {
+    const links = [
+      { source: "control", target: "risk", type: "mitigates" },
+      { source: "risk", target: "incident", type: "causes" },
+      { source: "lesson", target: "incident", type: "derived_from" },
+      { source: "control", target: "worker", type: "assigned_to" },
+    ];
+    const chains = extractCausalChains(
+      ["control", "risk", "incident", "lesson", "worker"],
+      links,
+      "control",
+      { maxDepth: 3, direction: "both" },
+    );
+    expect(chains).toHaveLength(1);
+    expect(chains[0].nodeIds).toEqual(["control", "risk", "incident", "lesson"]);
+    expect(chains[0].depth).toBe(3);
+    expect(chains[0].steps).toEqual([
+      { from: "control", to: "risk", edgeType: "mitigates", direction: "outgoing" },
+      { from: "risk", to: "incident", edgeType: "causes", direction: "outgoing" },
+      { from: "incident", to: "lesson", edgeType: "derived_from", direction: "incoming" },
+    ]);
+  });
+
+  it("stops at outgoing boundary when direction is outgoing", () => {
+    const links = [
+      { source: "control", target: "risk", type: "mitigates" },
+      { source: "risk", target: "incident", type: "causes" },
+      { source: "lesson", target: "incident", type: "derived_from" },
+    ];
+    const chains = extractCausalChains(
+      ["control", "risk", "incident", "lesson"],
+      links,
+      "control",
+      { maxDepth: 3, direction: "outgoing" },
+    );
+    expect(chains).toHaveLength(1);
+    expect(chains[0].nodeIds).toEqual(["control", "risk", "incident"]);
+    expect(chains[0].steps.map((s) => s.edgeType)).toEqual(["mitigates", "causes"]);
+  });
+
+  it("resists cycles, respects maxDepth/maxNodes, and ignores expired edges in extractZkCausalChains", () => {
+    const now = Date.now();
+    const edges = [
+      e("A", "B", "mitigates"),
+      e("B", "C", "causes"),
+      e("C", "A", "precedes"),
+      expiredEdge("C", "D", now),
+    ];
+    const chains = extractZkCausalChains([A, B, C, D], edges, "A", {
+      maxDepth: 3,
+      direction: "outgoing",
+      now,
+    });
+    expect(chains.length).toBeGreaterThanOrEqual(1);
+    expect(chains[0].nodeIds).toEqual(["A", "B", "C"]);
+
+    const capped = extractZkCausalChains([A, B, C, D], edges, "A", {
+      maxDepth: 3,
+      maxNodes: 2,
+      direction: "outgoing",
+      now,
+    });
+    expect(capped[0].nodeIds).toEqual(["A", "B"]);
   });
 });

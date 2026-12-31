@@ -268,6 +268,58 @@ describe('POST /api/zettelkasten/neighborhood', () => {
     expect(res.body.found).toBe(false);
     expect(res.body.nodes).toEqual([]);
     expect(res.body.edges).toEqual([]);
+    expect(res.body.causalChains).toEqual([]);
     expect(res.body.neighborhoodTruncated).toBe(false);
+  });
+
+  it('Z5: returns full causalChains (mitigates -> causes -> derived_from), filters causalOnly, and isolates project/PII', async () => {
+    seedNode('doc-ctrl', 'zk-ctrl');
+    seedNode('doc-risk', 'zk-risk');
+    seedNode('doc-inc', 'zk-inc');
+    seedNode('doc-lesson', 'zk-lesson');
+    seedNode('doc-other-ref', 'zk-other-ref');
+    seedNode('doc-pii', 'zk-pii', { metadata: { workerRut: '12.345.678-9' } });
+    seedNode('doc-foreign', 'zk-foreign', { projectId: OTHER_PROJECT_ID });
+
+    seedEdge('e1', 'zk-ctrl', 'zk-risk', 'mitigates');
+    seedEdge('e2', 'zk-risk', 'zk-inc', 'causes');
+    seedEdge('e3', 'zk-lesson', 'zk-inc', 'derived_from');
+    seedEdge('e4', 'zk-ctrl', 'zk-other-ref', 'references');
+    seedEdge('e5', 'zk-ctrl', 'zk-pii', 'causes');
+    seedEdge('e6', 'zk-ctrl', 'zk-foreign', 'causes', { projectId: OTHER_PROJECT_ID });
+
+    const res = await request(buildApp())
+      .post('/api/zettelkasten/neighborhood')
+      .set('x-test-uid', MEMBER_UID)
+      .send({
+        projectId: PROJECT_ID,
+        centerNodeId: 'zk-ctrl',
+        maxDepth: 3,
+        causalOnly: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.found).toBe(true);
+    expect(res.body.causalOnly).toBe(true);
+    expect(res.body.nodes.map((n: { id: string }) => n.id).sort()).toEqual([
+      'doc-ctrl',
+      'doc-inc',
+      'doc-lesson',
+      'doc-risk',
+    ]);
+    expect(res.body.causalChains).toHaveLength(1);
+    expect(res.body.causalChains[0].nodeIds).toEqual([
+      'doc-ctrl',
+      'doc-risk',
+      'doc-inc',
+      'doc-lesson',
+    ]);
+    expect(res.body.causalChains[0].steps.map((s: { edgeType: string }) => s.edgeType)).toEqual([
+      'mitigates',
+      'causes',
+      'derived_from',
+    ]);
+    expect(JSON.stringify(res.body)).not.toContain('workerRut');
+    expect(JSON.stringify(res.body)).not.toContain('doc-foreign');
   });
 });
