@@ -12,6 +12,7 @@
 //   - Historial reciente de charlas dadas.
 
 import { useEffect, useMemo, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   MessageCircle,
@@ -115,6 +116,7 @@ export function summarizeSafetyTalksZkNodes(
 // Plan 2026-05-24 §Fase B.6 batch4 — i18n sweep SafetyTalks.
 export function SafetyTalks() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
   const { nodes: zkNodes = [] } = useRiskEngine();
@@ -259,19 +261,34 @@ export function SafetyTalks() {
               Señales ZK para charlas ({talksZkSummary.total})
             </span>
             {talksZkSummary.sessions > 0 && (
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-muted-token">
-                Charlas/Inducciones: {talksZkSummary.sessions}
-              </span>
+              <button
+                type="button"
+                data-testid="safety-talks-zk-action-sessions"
+                onClick={() => navigate('/knowledge-base')}
+                className="min-h-11 rounded-full border border-default-token bg-surface px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+              >
+                Charlas/Inducciones: {talksZkSummary.sessions} →
+              </button>
             )}
             {talksZkSummary.lessonsAndMicrotraining > 0 && (
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-muted-token">
-                Lecciones/Microcapacitaciones: {talksZkSummary.lessonsAndMicrotraining}
-              </span>
+              <button
+                type="button"
+                data-testid="safety-talks-zk-action-lessons"
+                onClick={() => navigate('/lessons')}
+                className="min-h-11 rounded-full border border-default-token bg-surface px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+              >
+                Lecciones/Microcapacitaciones: {talksZkSummary.lessonsAndMicrotraining} →
+              </button>
             )}
             {talksZkSummary.riskTriggers > 0 && (
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-muted-token">
-                Disparadores de riesgo: {talksZkSummary.riskTriggers}
-              </span>
+              <button
+                type="button"
+                data-testid="safety-talks-zk-action-incidents"
+                onClick={() => navigate('/incidents/report')}
+                className="min-h-11 rounded-full border border-default-token bg-surface px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+              >
+                Disparadores de riesgo: {talksZkSummary.riskTriggers} →
+              </button>
             )}
           </div>
         )}
