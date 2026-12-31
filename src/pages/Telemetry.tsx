@@ -14,7 +14,11 @@ import {
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { useUniversalKnowledge } from '../contexts/UniversalKnowledgeContext';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { collection, addDoc, serverTimestamp, orderBy, limit, where } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../services/firebase';
@@ -63,11 +67,98 @@ import { randomId } from '../utils/randomId';
 import { usgsEarthquakeAdapter } from '../services/external';
 import { processProjectSeismicEvent } from '../services/emergency/seismicEmergencyPolicy';
 
+export const TELEMETRY_IOT_ZK_KINDS = new Set([
+  'sensor-iot-co',
+  'sensor-iot-co2',
+  'sensor-iot-h2s',
+  'sensor-iot-o2',
+  'sensor-iot-lel',
+  'sensor-iot-pm25',
+  'sensor-iot-pm10',
+  'sensor-iot-noise',
+  'sensor-iot-vibration',
+  'sensor-iot-temperatura',
+  'sensor-iot-humedad',
+  'sensor-iot-presion',
+  'sensor-iot-flujo',
+  'sensor-iot-piezometro',
+  'sensor-iot-uv',
+  'sensor-iot-radiacion',
+]);
+
+export const TELEMETRY_ENV_ZK_KINDS = new Set([
+  'air-quality-pm10',
+  'air-quality-pm25',
+  'air-quality-co',
+  'air-quality-so2',
+  'air-quality-no2',
+  'air-quality-o3',
+  'humidity-extreme',
+  'pressure-anomaly-baro',
+  'noise-environmental',
+  'vibration-environmental',
+  'lel-proximity-warning',
+]);
+
+export const TELEMETRY_GEOHAZARD_ZK_KINDS = new Set([
+  'soil-moisture-saturation',
+  'frost-heave-zone',
+  'icefall-zone',
+  'rockfall-zone',
+  'sinkhole-detected',
+  'permafrost-thaw',
+]);
+
+export interface TelemetryZkSummary {
+  iotSensors: number;
+  environmental: number;
+  geohazards: number;
+  total: number;
+}
+
+export function summarizeTelemetryZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): TelemetryZkSummary {
+  if (!projectId) {
+    return { iotSensors: 0, environmental: 0, geohazards: 0, total: 0 };
+  }
+  let iotSensors = 0;
+  let environmental = 0;
+  let geohazards = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (TELEMETRY_IOT_ZK_KINDS.has(resolved)) iotSensors += 1;
+    else if (TELEMETRY_ENV_ZK_KINDS.has(resolved)) environmental += 1;
+    else if (TELEMETRY_GEOHAZARD_ZK_KINDS.has(resolved)) geohazards += 1;
+  }
+  return {
+    iotSensors,
+    environmental,
+    geohazards,
+    total: iotSensors + environmental + geohazards,
+  };
+}
+
 export function Telemetry() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
-  const { addNode } = useRiskEngine();
+  const { nodes: zkNodes = [], addNode } = useRiskEngine();
   const { environment } = useUniversalKnowledge();
+  const zkSummary = useMemo(
+    () => summarizeTelemetryZkNodes(zkNodes, selectedProject?.id ?? null),
+    [zkNodes, selectedProject?.id],
+  );
   const [earthquakes, setEarthquakes] = useState<Earthquake[]>([]);
   const [loading, setLoading] = useState(true);
   const [alerts, setAlerts] = useState<string[]>([]);
@@ -757,6 +848,20 @@ export function Telemetry() {
           </div>
         )}
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="telemetry-zk-summary"
+          className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
+        >
+          <span className="font-black uppercase tracking-wider text-primary-token">
+            Grafo ZK de telemetría:
+          </span>
+          <span>Sensores IoT: {zkSummary.iotSensors}</span>
+          <span>Ambiente/LEL: {zkSummary.environmental}</span>
+          <span>Geohazards: {zkSummary.geohazards}</span>
+        </div>
+      )}
 
       <ZoneAtmospherePanel gas={gasResult} />
 

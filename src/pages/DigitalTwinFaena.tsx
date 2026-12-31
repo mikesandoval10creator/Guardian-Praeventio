@@ -1,5 +1,5 @@
 import { randomId } from "../utils/randomId";
-import React, { useState, useRef, useEffect, Suspense } from "react";
+import React, { useState, useRef, useEffect, useMemo, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { useReducedMotion } from "../hooks/useReducedMotion";
 import { useTenantId } from "../hooks/useTenantId";
@@ -48,6 +48,12 @@ import type {
 import type { ReconstructionStage } from "../services/digitalTwin/onDeviceReconstruction";
 import { useProject } from "../contexts/ProjectContext";
 import { useFirebase } from "../contexts/FirebaseContext";
+import { useRiskEngine } from "../hooks/useRiskEngine";
+import type { RiskNode } from "../types";
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from "../services/zettelkasten/canonicalKindAlias";
 import { EmptyState } from "../components/shared/EmptyState";
 import { ToastContainer } from "../components/shared/ToastContainer";
 import { useToast } from "../hooks/useToast";
@@ -282,13 +288,70 @@ function RiskMarkers({ markers = [] }: { markers?: RiskMarker[] }) {
   );
 }
 
+export interface DigitalTwinZkSummary {
+  slamMeshes: number;
+  topologyAnchors: number;
+  assetsAndBeacons: number;
+  iotSensors: number;
+  total: number;
+}
+
+export function summarizeDigitalTwinZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): DigitalTwinZkSummary {
+  if (!projectId) {
+    return {
+      slamMeshes: 0,
+      topologyAnchors: 0,
+      assetsAndBeacons: 0,
+      iotSensors: 0,
+      total: 0,
+    };
+  }
+  let slamMeshes = 0;
+  let topologyAnchors = 0;
+  let assetsAndBeacons = 0;
+  let iotSensors = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === "string"
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (resolved === "slamflow-alert") slamMeshes += 1;
+    else if (resolved.startsWith("site-")) topologyAnchors += 1;
+    else if (resolved.startsWith("asset-") || resolved.startsWith("beacon-ble-")) {
+      assetsAndBeacons += 1;
+    } else if (resolved.startsWith("sensor-iot-")) iotSensors += 1;
+  }
+  return {
+    slamMeshes,
+    topologyAnchors,
+    assetsAndBeacons,
+    iotSensors,
+    total: slamMeshes + topologyAnchors + assetsAndBeacons + iotSensors,
+  };
+}
+
 export function DigitalTwinFaena() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
   const { user } = useFirebase();
   const { tenantId } = useTenantId();
   const { toasts, show, dismiss } = useToast();
   const reducedMotion = useReducedMotion();
+  const zkSummary = useMemo(
+    () => summarizeDigitalTwinZkNodes(zkNodes, selectedProject?.id ?? null),
+    [zkNodes, selectedProject?.id],
+  );
 
   const [activeTab, setActiveTab] = useState<
     "reconstruction" | "site25d" | "scene3d" | "integration"
@@ -738,6 +801,21 @@ export function DigitalTwinFaena() {
           </div>
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="digital-twin-zk-summary"
+          className="mx-4 sm:mx-6 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-surface px-4 py-2 text-xs text-secondary"
+        >
+          <span className="font-black uppercase tracking-wider text-primary">
+            Grafo ZK gemelo digital:
+          </span>
+          <span>Mallas SLAM: {zkSummary.slamMeshes}</span>
+          <span>Zonas: {zkSummary.topologyAnchors}</span>
+          <span>Activos/Beacons: {zkSummary.assetsAndBeacons}</span>
+          <span>Sensores IoT: {zkSummary.iotSensors}</span>
+        </div>
+      )}
 
       {/* Tabs */}
       <div
