@@ -52,6 +52,9 @@ let mockCustody: {
 vi.mock('../contexts/FirebaseContext', () => ({
   useFirebase: () => ({ user: mockUser }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));

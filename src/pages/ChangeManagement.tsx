@@ -24,11 +24,17 @@
 // Vida-safety: leer/confirmar tu propio cambio operacional NO es tier-gated
 // (CLAUDE.md #11). El dato viene del proyecto seleccionado vía ProjectContext.
 
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GitCompare, Inbox, ListChecks, PlusCircle } from 'lucide-react';
 
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { ChangeDeclarationForm } from '../components/changeMgmt/ChangeDeclarationForm';
 import { MOCStatusPanel } from '../components/changeMgmt/MOCStatusPanel';
 import { AcknowledgmentBanner } from '../components/changeMgmt/AcknowledgmentBanner';
@@ -38,10 +44,85 @@ import { logger } from '../utils/logger';
 
 type Tab = 'declare' | 'overview';
 
+export interface ChangeManagementZkSummary {
+  total: number;
+  mocLifecycle: number;
+  governanceDocs: number;
+  inspectionsCompliance: number;
+}
+
+const MOC_LIFECYCLE_KINDS = new Set([
+  'operational-change-declared',
+  'apertura-faena',
+  'cierre-faena',
+  'aviso-faena-dt',
+  'aviso-faena-seremi',
+]);
+
+const MOC_GOVERNANCE_KINDS = new Set([
+  'matriz-aspectos-ambientales',
+  'matriz-legal-aplicable',
+  'reglamento-interno',
+  'mof-manual-organizacion-funciones',
+  'organigrama-prevencion',
+  'certificacion-iso-45001',
+  'certificacion-ohsas-18001',
+]);
+
+const MOC_COMPLIANCE_KINDS = new Set([
+  'derecho-saber',
+  'derecho-saber-recibido',
+  'odi-obligacion-informar',
+  'fiscalizacion-dt',
+  'fiscalizacion-seremi',
+  'fiscalizacion-sernageomin',
+  'observacion-seremi',
+  'multa-recibida',
+]);
+
+export function summarizeChangeManagementZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): ChangeManagementZkSummary {
+  let mocLifecycle = 0;
+  let governanceDocs = 0;
+  let inspectionsCompliance = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (MOC_LIFECYCLE_KINDS.has(kind)) {
+      mocLifecycle += 1;
+    } else if (MOC_GOVERNANCE_KINDS.has(kind)) {
+      governanceDocs += 1;
+    } else if (MOC_COMPLIANCE_KINDS.has(kind)) {
+      inspectionsCompliance += 1;
+    }
+  }
+
+  return {
+    total: mocLifecycle + governanceDocs + inspectionsCompliance,
+    mocLifecycle,
+    governanceDocs,
+    inspectionsCompliance,
+  };
+}
+
 export function ChangeManagement() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const mocZkSummary = useMemo(
+    () => summarizeChangeManagementZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [tab, setTab] = useState<Tab>('overview');
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -111,6 +192,32 @@ export function ChangeManagement() {
             )}
           </p>
         </header>
+
+        {mocZkSummary.total > 0 && (
+          <div
+            data-testid="change-management-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Contexto ZK Gestión de Cambios ({mocZkSummary.total})
+            </span>
+            {mocZkSummary.mocLifecycle > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Cambios/Faena: {mocZkSummary.mocLifecycle}
+              </span>
+            )}
+            {mocZkSummary.governanceDocs > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Gobernanza SGI: {mocZkSummary.governanceDocs}
+              </span>
+            )}
+            {mocZkSummary.inspectionsCompliance > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                ODI/Fiscalizaciones: {mocZkSummary.inspectionsCompliance}
+              </span>
+            )}
+          </div>
+        )}
 
         {!projectId ? (
           <div

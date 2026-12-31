@@ -18,6 +18,9 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { PreShiftRisk, deriveShift, localIsoDate } from './PreShiftRisk';
 import type { ShiftRiskReport } from '../services/shiftRiskPanel/preShiftRiskComposer';
 import type { PreShiftRiskOptions } from '../hooks/usePreShiftRisk';
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
