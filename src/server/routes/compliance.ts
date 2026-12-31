@@ -85,6 +85,105 @@ import {
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
+import type {
+  ComplianceWorkflowZkNodeType,
+  RiskNodePayload,
+  RiskNodeSeverity,
+} from '../../services/zettelkasten/types.js';
+
+export const COMPLIANCE_WORKFLOW_ZK_NODE_META: Readonly<
+  Record<
+    ComplianceWorkflowZkNodeType,
+    { title: string; reference: string; defaultSeverity: RiskNodeSeverity }
+  >
+> = {
+  'acta-cphs': { title: 'Acta de Comité Paritario (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'plan-evacuacion': { title: 'Plan de evacuación de faena', reference: 'DS-594', defaultSeverity: 'info' },
+  'plan-emergencia': { title: 'Plan de emergencia de faena', reference: 'DS-594', defaultSeverity: 'info' },
+  'plan-prevencion': { title: 'Plan de prevención de riesgos (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'simulacro-evacuacion': { title: 'Simulacro de evacuación registrado', reference: 'DS-594', defaultSeverity: 'info' },
+  'simulacro-incendio': { title: 'Simulacro de incendio registrado', reference: 'NFPA-14', defaultSeverity: 'info' },
+  'simulacro-rescate-confinado': { title: 'Simulacro de rescate en espacio confinado', reference: 'OSHA-1910-146', defaultSeverity: 'info' },
+  'simulacro-derrame-quimico': { title: 'Simulacro de derrame químico', reference: 'DS-43', defaultSeverity: 'info' },
+  'simulacro-medevac': { title: 'Simulacro de evacuación médica (MEDEVAC)', reference: 'Ley-16744', defaultSeverity: 'info' },
+  'matriz-aspectos-ambientales': { title: 'Matriz de aspectos e impactos ambientales', reference: 'ISO-14001', defaultSeverity: 'info' },
+  'matriz-legal-aplicable': { title: 'Matriz de legislación aplicable', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'procedimiento-trabajo-seguro': { title: 'Procedimiento de trabajo seguro (PTS)', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'instructivo-tarea': { title: 'Instructivo de tarea específica', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'estandar-operacional': { title: 'Estándar operacional SST', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'check-list-cinco-pasos': { title: 'Checklist de 5 pasos pre-tarea', reference: 'internal', defaultSeverity: 'info' },
+  'ats-analisis-trabajo-seguro': { title: 'Análisis de trabajo seguro (ATS)', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'certificacion-iso-45001': { title: 'Certificación ISO 45001 vigente', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'certificacion-ohsas-18001': { title: 'Certificación OHSAS 18001 (referencia histórica)', reference: 'OHSAS-18001', defaultSeverity: 'low' },
+  'mutual-rate-cotizacion': { title: 'Tasa de cotización adicional Mutual (DS 110)', reference: 'DS-110', defaultSeverity: 'info' },
+  'investigacion-causa-raiz': { title: 'Investigación de causa raíz (RCA)', reference: 'Ley-16744', defaultSeverity: 'medium' },
+  'plan-accion-correctivo': { title: 'Plan de acción correctivo (CAPA)', reference: 'ISO-45001', defaultSeverity: 'medium' },
+  'plan-accion-preventivo': { title: 'Plan de acción preventivo', reference: 'ISO-45001', defaultSeverity: 'low' },
+  'verificacion-eficacia-accion': { title: 'Verificación de eficacia de acción', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'reglamento-interno': { title: 'Reglamento Interno RIOHS', reference: 'Ley-16744', defaultSeverity: 'info' },
+  'mof-manual-organizacion-funciones': { title: 'Manual de organización y funciones (MOF)', reference: 'internal', defaultSeverity: 'info' },
+  'organigrama-prevencion': { title: 'Organigrama del área de prevención (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'comite-paritario-acta': { title: 'Acta de sesión de Comité Paritario (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'comite-paritario-eleccion': { title: 'Elección de Comité Paritario (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'comite-paritario-capacitacion': { title: 'Capacitación a Comité Paritario (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'derecho-saber': { title: 'Obligación de informar / Derecho a saber (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'derecho-saber-recibido': { title: 'Constancia de recepción Derecho a saber (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'odi-obligacion-informar': { title: 'Registro ODI — Obligación de informar (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'kpi-tasa-frecuencia': { title: 'KPI tasa de frecuencia de accidentes', reference: 'Ley-16744', defaultSeverity: 'info' },
+  'kpi-tasa-gravedad': { title: 'KPI tasa de gravedad de accidentes', reference: 'Ley-16744', defaultSeverity: 'info' },
+  'kpi-tasa-accidentabilidad': { title: 'KPI tasa de accidentabilidad', reference: 'Ley-16744', defaultSeverity: 'info' },
+  'kpi-cumplimiento-ipercs': { title: 'KPI cumplimiento de IPERCs', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'kpi-cumplimiento-charlas': { title: 'KPI cumplimiento de charlas diarias', reference: 'internal', defaultSeverity: 'info' },
+  'kpi-cumplimiento-inspecciones': { title: 'KPI cumplimiento de inspecciones planificadas', reference: 'ISO-45001', defaultSeverity: 'info' },
+  'reporte-mensual-cphs': { title: 'Reporte mensual del Comité Paritario (DS 44/2024)', reference: 'DS 44/2024', defaultSeverity: 'info' },
+  'reporte-mensual-mutual': { title: 'Reporte mensual a Mutual', reference: 'Ley-16744', defaultSeverity: 'info' },
+  'reporte-anual-superintendencia': { title: 'Reporte anual a Superintendencia (SUSESO)', reference: 'SUSESO', defaultSeverity: 'info' },
+  'multa-recibida': { title: 'Multa recibida por fiscalización', reference: 'internal', defaultSeverity: 'high' },
+  'fiscalizacion-dt': { title: 'Fiscalización de la Dirección del Trabajo', reference: 'Ley-16744', defaultSeverity: 'medium' },
+  'fiscalizacion-seremi': { title: 'Fiscalización de la SEREMI de Salud', reference: 'DS-594', defaultSeverity: 'medium' },
+  'fiscalizacion-sernageomin': { title: 'Fiscalización de SERNAGEOMIN', reference: 'DS-132', defaultSeverity: 'medium' },
+  'observacion-seremi': { title: 'Observación emitida por la SEREMI', reference: 'DS-594', defaultSeverity: 'medium' },
+  'cierre-faena': { title: 'Cierre formal de faena', reference: 'DS-76', defaultSeverity: 'info' },
+  'apertura-faena': { title: 'Apertura formal de faena', reference: 'DS-76', defaultSeverity: 'info' },
+  'aviso-faena-dt': { title: 'Aviso de faena a la Dirección del Trabajo', reference: 'DS-76', defaultSeverity: 'info' },
+  'aviso-faena-seremi': { title: 'Aviso de faena a la SEREMI de Salud', reference: 'DS-594', defaultSeverity: 'info' },
+  'contrato-trabajador': { title: 'Hito de contrato laboral registrado', reference: 'Codigo-Trabajo', defaultSeverity: 'info' },
+  'finiquito-trabajador': { title: 'Hito de finiquito laboral registrado', reference: 'Codigo-Trabajo', defaultSeverity: 'info' },
+  'historial-medico-pre-ocupacional': { title: 'Hito historial médico pre-ocupacional', reference: 'DS-594', defaultSeverity: 'info' },
+  'historial-medico-ocupacional': { title: 'Hito historial médico ocupacional', reference: 'DS-594', defaultSeverity: 'info' },
+  'historial-medico-egreso': { title: 'Hito historial médico de egreso', reference: 'DS-594', defaultSeverity: 'info' },
+};
+
+/**
+ * Pure zero-PII ZK payload builder for workflow & compliance lifecycle events (PR F9-7).
+ * Never embeds worker names, RUTs, UIDs, emails, salaries, or clinical diagnoses.
+ */
+export function buildComplianceWorkflowZkSignal(input: {
+  projectId: string;
+  kind: ComplianceWorkflowZkNodeType;
+  severity?: RiskNodeSeverity;
+  status?: string;
+  period?: string;
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  const meta = COMPLIANCE_WORKFLOW_ZK_NODE_META[input.kind];
+  const description = input.summary?.trim() || `${meta.title} (${meta.reference}).`;
+  return {
+    title: meta.title,
+    description,
+    type: input.kind,
+    severity: input.severity ?? meta.defaultSeverity,
+    metadata: {
+      source: 'compliance-workflow',
+      status: input.status?.trim() || null,
+      period: input.period?.trim() || null,
+    },
+    connections: [projectId],
+    references: [meta.reference],
+  };
+}
 
 
 const VALID_PURPOSES: ConsentPurpose[] = [

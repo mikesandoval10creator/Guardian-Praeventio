@@ -521,6 +521,67 @@ export type TopographicWindZkNodeType = 'wind-funnel-topographic';
 
 export type EnvContextSnapshotZkNodeType = 'env-context-snapshot';
 
+/**
+ * PR F9-7 (Ola 5) — workflow & compliance lifecycle node types (55).
+ * Join-keys retained for backward compatibility; visible citations use DS 44/2024.
+ */
+export type ComplianceWorkflowZkNodeType =
+  | 'acta-cphs'
+  | 'plan-evacuacion'
+  | 'plan-emergencia'
+  | 'plan-prevencion'
+  | 'simulacro-evacuacion'
+  | 'simulacro-incendio'
+  | 'simulacro-rescate-confinado'
+  | 'simulacro-derrame-quimico'
+  | 'simulacro-medevac'
+  | 'matriz-aspectos-ambientales'
+  | 'matriz-legal-aplicable'
+  | 'procedimiento-trabajo-seguro'
+  | 'instructivo-tarea'
+  | 'estandar-operacional'
+  | 'check-list-cinco-pasos'
+  | 'ats-analisis-trabajo-seguro'
+  | 'certificacion-iso-45001'
+  | 'certificacion-ohsas-18001'
+  | 'mutual-rate-cotizacion'
+  | 'investigacion-causa-raiz'
+  | 'plan-accion-correctivo'
+  | 'plan-accion-preventivo'
+  | 'verificacion-eficacia-accion'
+  | 'reglamento-interno'
+  | 'mof-manual-organizacion-funciones'
+  | 'organigrama-prevencion'
+  | 'comite-paritario-acta'
+  | 'comite-paritario-eleccion'
+  | 'comite-paritario-capacitacion'
+  | 'derecho-saber'
+  | 'derecho-saber-recibido'
+  | 'odi-obligacion-informar'
+  | 'kpi-tasa-frecuencia'
+  | 'kpi-tasa-gravedad'
+  | 'kpi-tasa-accidentabilidad'
+  | 'kpi-cumplimiento-ipercs'
+  | 'kpi-cumplimiento-charlas'
+  | 'kpi-cumplimiento-inspecciones'
+  | 'reporte-mensual-cphs'
+  | 'reporte-mensual-mutual'
+  | 'reporte-anual-superintendencia'
+  | 'multa-recibida'
+  | 'fiscalizacion-dt'
+  | 'fiscalizacion-seremi'
+  | 'fiscalizacion-sernageomin'
+  | 'observacion-seremi'
+  | 'cierre-faena'
+  | 'apertura-faena'
+  | 'aviso-faena-dt'
+  | 'aviso-faena-seremi'
+  | 'contrato-trabajador'
+  | 'finiquito-trabajador'
+  | 'historial-medico-pre-ocupacional'
+  | 'historial-medico-ocupacional'
+  | 'historial-medico-egreso';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -556,6 +617,7 @@ export type RiskNodeType =
   | RagProvenanceZkNodeType
   | TopographicWindZkNodeType
   | EnvContextSnapshotZkNodeType
+  | ComplianceWorkflowZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
