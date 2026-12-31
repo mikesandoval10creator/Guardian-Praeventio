@@ -66,7 +66,9 @@ const highConfidenceInput: ExplainInput = {
     id: 'rec-1',
     action: 'Detener excavación hasta verificar talud',
     responsibleRole: 'Supervisor de Terreno',
-    validUntil: '2026-12-31',
+    // Relative future date: `partitionByActionability` checks `validUntil < Date.now()`,
+    // so a hardcoded calendar date breaks CI once UTC passes it.
+    validUntil: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
     category: 'geotecnia',
   },
   evidences: [
