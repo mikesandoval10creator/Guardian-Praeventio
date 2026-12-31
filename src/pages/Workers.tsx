@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import { PersonalizedSafetyPlan } from '../components/workers/PersonalizedSafetyPlan';
@@ -23,8 +23,13 @@ import {
 } from 'lucide-react';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
 import { DataLoadErrorBanner } from '../components/shared/DataLoadErrorBanner';
-import { Worker } from '../types';
+import { Worker, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { AddWorkerModal } from '../components/workers/AddWorkerModal';
 import { EditWorkerModal } from '../components/workers/EditWorkerModal';
 import { EPPModal } from '../components/workers/EPPModal';
@@ -41,6 +46,57 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { logger } from '../utils/logger';
 import { EmptyState } from '../components/shared/EmptyState';
 import { humanErrorFromBody } from '../lib/humanError';
+
+export interface WorkersZkSummary {
+  total: number;
+  medicalClearances: number;
+  hvPermits: number;
+  eppSignals: number;
+  trainingSignals: number;
+  certifications: number;
+}
+
+export function summarizeWorkersZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): WorkersZkSummary {
+  let medicalClearances = 0;
+  let hvPermits = 0;
+  let eppSignals = 0;
+  let trainingSignals = 0;
+  let certifications = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (kind === 'worker-medical-clearance') {
+      medicalClearances += 1;
+    } else if (kind === 'worker-hv-electrical-permit') {
+      hvPermits += 1;
+    } else if (kind === 'epp-replacement-due' || kind === 'epp-inspection') {
+      eppSignals += 1;
+    } else if (kind === 'microtraining-assigned' || kind === 'microtraining-completed') {
+      trainingSignals += 1;
+    } else if (kind.startsWith('cert-')) {
+      certifications += 1;
+    }
+  }
+
+  return {
+    total: medicalClearances + hvPermits + eppSignals + trainingSignals + certifications,
+    medicalClearances,
+    hvPermits,
+    eppSignals,
+    trainingSignals,
+    certifications,
+  };
+}
 
 export function Workers() {
   const { selectedProject } = useProject();
@@ -113,6 +169,11 @@ function ProjectWorkers({ selectedProject }: {
 
   // Query workers for the selected project (now automatically includes pending actions)
   const { data: workers, loading, error: workersError } = useFirestoreCollection<Worker & { isPendingSync?: boolean }>(collectionPath);
+  const { nodes: zkNodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeWorkersZkNodes(zkNodes, selectedProject.id),
+    [zkNodes, selectedProject.id],
+  );
   
   const filteredWorkers = workers.filter(worker => {
     const matchesSearch = (worker.name || '').toLowerCase().includes(String(searchTerm || '').toLowerCase()) ||
@@ -156,6 +217,42 @@ function ProjectWorkers({ selectedProject }: {
       </div>
 
       <DataLoadErrorBanner error={workersError} resourceLabel={t('workers.resource_label')} />
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="workers-zk-summary"
+          className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-default-token bg-surface px-3.5 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Señales ZK de personal ({zkSummary.total})
+          </span>
+          {zkSummary.medicalClearances > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Aptitud médica: {zkSummary.medicalClearances}
+            </span>
+          )}
+          {zkSummary.hvPermits > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Permisos AT: {zkSummary.hvPermits}
+            </span>
+          )}
+          {zkSummary.eppSignals > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Señales EPP: {zkSummary.eppSignals}
+            </span>
+          )}
+          {zkSummary.trainingSignals > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Microcapacitaciones: {zkSummary.trainingSignals}
+            </span>
+          )}
+          {zkSummary.certifications > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Certificaciones: {zkSummary.certifications}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Filters & Search */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4 mb-6">
