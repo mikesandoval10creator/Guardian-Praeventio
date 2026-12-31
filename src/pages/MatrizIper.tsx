@@ -28,6 +28,10 @@ import { useRiskEngine } from '../hooks/useRiskEngine';
 import { useProject } from '../contexts/ProjectContext';
 import { useFirebase } from '../contexts/FirebaseContext';
 import type { RiskNode } from '../types';
+import type {
+  MatrizIperZkNodeType,
+  RiskNodePayload,
+} from '../services/zettelkasten/types';
 import { calculateIper, type IperInput, type IperResult } from '../services/protocols/iper';
 import { recordIperAssessment } from '../services/safety/iperAssessments';
 import {
@@ -39,6 +43,58 @@ import { humanErrorMessage } from '../lib/humanError';
 
 export function isIperZkKind(kind: string): boolean {
   return kind.startsWith('iper-') || kind.endsWith('-iper');
+}
+
+export type MatrizIperEventKind =
+  | 'matrix'
+  | 'finding'
+  | 'finding_closed'
+  | 'action_overdue';
+
+/**
+ * PR F9-4 (Ola 5) — Pure zero-PII ZK builder for MatrizIper events.
+ * Never includes authorUid or worker names.
+ */
+export const IPER_EVENT_TO_ZK_TYPE: Readonly<
+  Record<MatrizIperEventKind, MatrizIperZkNodeType>
+> = {
+  matrix: 'matriz-iper',
+  finding: 'iper-finding',
+  finding_closed: 'iper-finding-closed',
+  action_overdue: 'iper-corrective-action-overdue',
+};
+
+export function buildMatrizIperZkNode(input: {
+  projectId: string;
+  kind: MatrizIperEventKind;
+  riskLevel?: string;
+  rawScore?: number;
+  summary?: string;
+}): RiskNodePayload {
+  const type = IPER_EVENT_TO_ZK_TYPE[input.kind];
+  const severity =
+    input.kind === 'action_overdue'
+      ? 'high'
+      : input.kind === 'finding_closed'
+        ? 'info'
+        : input.riskLevel === 'critical' || (input.rawScore ?? 0) >= 20
+          ? 'critical'
+          : 'medium';
+  return {
+    type,
+    severity,
+    title: `IPER (${input.kind}): ${input.summary?.trim().slice(0, 80) || type}`,
+    description: `Registro de matriz IPER (${type}).`,
+    metadata: {
+      iperKind: input.kind,
+      ...(input.riskLevel ? { riskLevel: input.riskLevel } : {}),
+      ...(typeof input.rawScore === 'number' && Number.isFinite(input.rawScore)
+        ? { rawScore: input.rawScore }
+        : {}),
+    },
+    connections: [input.projectId],
+    references: ['ISO-45001'],
+  };
 }
 
 export const IPER_CONTROL_ZK_KINDS = new Set([

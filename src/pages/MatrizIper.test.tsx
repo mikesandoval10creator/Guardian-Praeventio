@@ -27,7 +27,12 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { MatrizIper, summarizeMatrizIperZkNodes } from './MatrizIper';
+import {
+  MatrizIper,
+  summarizeMatrizIperZkNodes,
+  IPER_EVENT_TO_ZK_TYPE,
+  buildMatrizIperZkNode,
+} from './MatrizIper';
 import type { RiskMatrixNode } from '../components/riskMatrix/RiskMatrix5x5';
 import { NodeType, type RiskNode } from '../types';
 import { calculateIper, type IperInput, type IperResult } from '../services/protocols/iper';
@@ -296,5 +301,21 @@ describe('<MatrizIper /> ZK summary receiver', () => {
       normatives: 1,
       total: 2,
     });
+  });
+
+  it('PR F9-4: buildMatrizIperZkNode emits all 4 canonical IPER IDs with zero PII', () => {
+    const kinds = Object.keys(IPER_EVENT_TO_ZK_TYPE) as Array<keyof typeof IPER_EVENT_TO_ZK_TYPE>;
+    expect(kinds).toHaveLength(4);
+    const nodes = kinds.map((kind) =>
+      buildMatrizIperZkNode({
+        projectId: 'p1',
+        kind,
+        riskLevel: 'high',
+        rawScore: 15,
+        summary: 'Caída de altura',
+      }),
+    );
+    expect(nodes.map((n) => n.type)).toEqual(Object.values(IPER_EVENT_TO_ZK_TYPE));
+    expect(JSON.stringify(nodes)).not.toContain('authorUid');
   });
 });

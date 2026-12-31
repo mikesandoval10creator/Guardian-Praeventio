@@ -4,7 +4,12 @@ import React from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { NodeType, type RiskNode } from '../types';
-import { Training, summarizeTrainingZkNodes } from './Training';
+import {
+  Training,
+  summarizeTrainingZkNodes,
+  classifyTrainingZkType,
+  buildTrainingZkNode,
+} from './Training';
 
 // Animation timing is outside this DTO regression; keep real DOM and handlers.
 vi.mock('framer-motion', () => ({
@@ -208,5 +213,25 @@ describe('<Training /> ZK summary receiver', () => {
       programs: 0,
       total: 1,
     });
+  });
+
+  it('PR F9-4: classifyTrainingZkType & buildTrainingZkNode cover all 6 canonical IDs with zero PII', () => {
+    expect(classifyTrainingZkType('Inducción hombre nuevo')).toBe('training-induccion');
+    expect(classifyTrainingZkType('Charla de 5 minutos')).toBe('training-charla-5min');
+    expect(classifyTrainingZkType('Capacitación evacuación')).toBe('training-evacuacion');
+    expect(classifyTrainingZkType('Plan 2026', 'plan')).toBe('capacitacion-anual-plan');
+    expect(classifyTrainingZkType('Acta asistencia', 'evidence')).toBe('capacitacion-evidencia');
+    expect(classifyTrainingZkType('Prueba escrita', 'evaluation')).toBe('capacitacion-evaluacion');
+
+    const node = buildTrainingZkNode({
+      projectId: 'project-a',
+      title: 'Charla 5 min altura',
+      durationMin: 5,
+    });
+    expect(node.type).toBe('training-charla-5min');
+    const serialized = JSON.stringify(node);
+    expect(serialized).not.toContain('userId');
+    expect(serialized).not.toContain('userName');
+    expect(serialized).not.toContain('workerUid');
   });
 });

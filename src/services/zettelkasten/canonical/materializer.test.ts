@@ -1015,4 +1015,52 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(canonical.graphLayer, id).toBe('event');
     }
   });
+
+  it('F9-4: vision, LLM audit-trail, MatrizIper and Training types map explicitly with proper graphLayer', () => {
+    const expected: Record<string, { nodeType: string; layer: 'structural' | 'event' }> = {
+      'epp-non-compliance-detected': { nodeType: 'Hallazgo', layer: 'event' },
+      'vision-detection-epp-present': { nodeType: 'Control', layer: 'event' },
+      'vision-detection-epp-missing': { nodeType: 'Hallazgo', layer: 'event' },
+      'vision-detection-posture-bad': { nodeType: 'Ergonomía', layer: 'event' },
+      'vision-detection-zone-intrusion': { nodeType: 'Emergencia', layer: 'event' },
+      'vision-detection-fire': { nodeType: 'Emergencia', layer: 'event' },
+      'vision-detection-smoke': { nodeType: 'Emergencia', layer: 'event' },
+      'audit-trail-prompt': { nodeType: 'Auditoría', layer: 'event' },
+      'audit-trail-response': { nodeType: 'Auditoría', layer: 'event' },
+      'audit-trail-tool-call': { nodeType: 'Auditoría', layer: 'event' },
+      'audit-trail-decision': { nodeType: 'Auditoría', layer: 'event' },
+      'audit-trail-override-by-human': { nodeType: 'Control', layer: 'event' },
+      'matriz-iper': { nodeType: 'Riesgo', layer: 'structural' },
+      'iper-finding': { nodeType: 'Hallazgo', layer: 'event' },
+      'iper-finding-closed': { nodeType: 'Control', layer: 'event' },
+      'iper-corrective-action-overdue': { nodeType: 'Hallazgo', layer: 'event' },
+      'training-induccion': { nodeType: 'Capacitación', layer: 'event' },
+      'training-charla-5min': { nodeType: 'Capacitación', layer: 'event' },
+      'training-evacuacion': { nodeType: 'Capacitación', layer: 'event' },
+      'capacitacion-anual-plan': { nodeType: 'Capacitación', layer: 'event' },
+      'capacitacion-evidencia': { nodeType: 'Documento', layer: 'event' },
+      'capacitacion-evaluacion': { nodeType: 'Capacitación', layer: 'event' },
+    };
+    expect(Object.keys(expected)).toHaveLength(22);
+    for (const [id, spec] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(spec.nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'medium',
+          metadata: {},
+          connections: [],
+          references: ['ISO-45001'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(spec.nodeType);
+      expect(canonical.graphLayer, id).toBe(spec.layer);
+    }
+  });
 });

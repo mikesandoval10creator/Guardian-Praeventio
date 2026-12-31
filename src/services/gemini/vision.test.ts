@@ -5,7 +5,13 @@
 // completo aporta poco más que la mock de governance/parsing existente.
 
 import { describe, it, expect } from 'vitest';
-import { analyzePostureWithAI, analyzeSafetyImage, analyzeBioImage } from './vision';
+import {
+  analyzePostureWithAI,
+  analyzeSafetyImage,
+  analyzeBioImage,
+  VISION_DETECTION_KIND_MAP,
+  buildVisionDetectionZkNodes,
+} from './vision';
 
 describe('vision — sin API_KEY', () => {
   // En tests no hay GEMINI_API_KEY → todas las funciones throw.
@@ -43,5 +49,20 @@ describe('vision — contract checks (smoke)', () => {
   it('analyzeBioImage es función async', () => {
     expect(typeof analyzeBioImage).toBe('function');
     expect(analyzeBioImage.constructor.name).toBe('AsyncFunction');
+  });
+});
+
+describe('vision — buildVisionDetectionZkNodes (PR F9-4)', () => {
+  it('maps all 7 canonical vision detection IDs without image bytes or PII', () => {
+    const kinds = Object.keys(VISION_DETECTION_KIND_MAP) as Array<keyof typeof VISION_DETECTION_KIND_MAP>;
+    expect(kinds).toHaveLength(7);
+    const nodes = buildVisionDetectionZkNodes({
+      projectId: 'p1',
+      detections: kinds.map((kind) => ({ kind, label: kind, confidence: 0.91 })),
+    });
+    expect(nodes.map((n) => n.type)).toEqual(Object.values(VISION_DETECTION_KIND_MAP));
+    const serialized = JSON.stringify(nodes);
+    expect(serialized).not.toContain('base64');
+    expect(serialized).not.toContain('workerUid');
   });
 });
