@@ -6,7 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import { createFakeFirestore } from '../../__tests__/helpers/fakeFirestore';
-import { aggregateAiFeedback } from './aggregateAiFeedback';
+import {
+  aggregateAiFeedback,
+  EVAL_CANDIDATES_COLLECTION,
+  extractEvalCandidatesFromFeedback,
+} from './aggregateAiFeedback';
 import { isoWeek } from '../routes/aiFeedback';
 import type { Firestore } from 'firebase-admin/firestore';
 
@@ -128,5 +132,75 @@ describe('aggregateAiFeedback — real job contract', () => {
     await expect(
       aggregateAiFeedback({ getDb: () => asDb(db), now: () => NOW }),
     ).rejects.toThrow('forced read failure');
+  });
+});
+
+describe('aggregateAiFeedback — A5 eval candidate flywheel', () => {
+  it('redacts Chilean RUT, email, and phone when extracting downvote candidates', () => {
+    const candidates = extractEvalCandidatesFromFeedback(
+      [
+        {
+          messageId: 'm1',
+          vote: 'down',
+          rationale:
+            'Citó mal DS 44 para trabajador 12.345.678-9 correo juan@faena.cl tel +56 9 8765 4321',
+          domain: 'normativa',
+          createdAtMs: NOW.getTime(),
+        },
+        {
+          messageId: 'm2',
+          vote: 'up',
+          rationale: 'Buena respuesta',
+          domain: 'normativa',
+          createdAtMs: NOW.getTime(),
+        },
+      ],
+      { tenantId: 'tenant-secret', week: '2026-W36', promotedAtIso: NOW.toISOString() },
+    );
+
+    expect(candidates).toHaveLength(1);
+    const c = candidates[0];
+    expect(c.anonymizedRationale).not.toContain('12.345.678-9');
+    expect(c.anonymizedRationale).not.toContain('juan@faena.cl');
+    expect(c.anonymizedRationale).not.toContain('8765 4321');
+    expect(c.anonymizedRationale).toContain('[RUT]');
+    expect(c.anonymizedRationale).toContain('[EMAIL]');
+    expect(JSON.stringify(c)).not.toContain('tenant-secret');
+  });
+
+  it('promotes only downvotes into eval_candidates idempotently before TTL expires', async () => {
+    const db = createFakeFirestore();
+    seedTenant(db, 'tenant-a');
+    db._seed('ai_feedback/tenant-a/items/msg-down-1', {
+      messageId: 'msg-down-1',
+      vote: 'down',
+      rationale: 'Error normativo con RUT 11.111.111-1',
+      domain: 'normativa',
+      createdAt: NOW.getTime() - 2 * DAY,
+    });
+    db._seed('ai_feedback/tenant-a/items/msg-up-1', {
+      messageId: 'msg-up-1',
+      vote: 'up',
+      rationale: 'Perfecto',
+      domain: 'normativa',
+      createdAt: NOW.getTime() - 2 * DAY,
+    });
+
+    const first = await aggregateAiFeedback({ getDb: () => asDb(db), now: () => NOW });
+    expect(first.evalCandidatesPromoted).toBe(1);
+
+    const candidateKeys = [...db._store.keys()].filter((k) =>
+      k.startsWith(`${EVAL_CANDIDATES_COLLECTION}/`),
+    );
+    expect(candidateKeys).toHaveLength(1);
+    expect(JSON.stringify(db._store.get(candidateKeys[0]))).not.toContain('11.111.111-1');
+    expect(JSON.stringify(db._store.get(candidateKeys[0]))).not.toContain('tenant-a');
+
+    const second = await aggregateAiFeedback({ getDb: () => asDb(db), now: () => NOW });
+    expect(second.evalCandidatesPromoted).toBe(1);
+    const candidateKeysAfter = [...db._store.keys()].filter((k) =>
+      k.startsWith(`${EVAL_CANDIDATES_COLLECTION}/`),
+    );
+    expect(candidateKeysAfter).toEqual(candidateKeys);
   });
 });
