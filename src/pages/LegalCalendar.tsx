@@ -24,6 +24,12 @@ import {
 } from 'lucide-react';
 
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { LegalCalendarView } from '../components/legalCalendar/LegalCalendarView';
 import { LegalObligationCard } from '../components/legalCalendar/LegalObligationCard';
 import {
@@ -44,10 +50,77 @@ import {
 } from '../hooks/useLegalObligations';
 import { logger } from '../utils/logger';
 
+const LEGAL_CALENDAR_AUDIT_KINDS = new Set([
+  'annual-sgi-review',
+  'audit-chain-verified',
+  'auditoria-interna',
+  'auditoria-externa',
+  'compliance-category-status',
+]);
+
+const LEGAL_CALENDAR_EXPIRY_KINDS = new Set([
+  'permit-expired',
+  'epp-replacement-due',
+  'brigade-resource-expired',
+  'iper-corrective-action-overdue',
+]);
+
+const LEGAL_CALENDAR_TRAINING_KINDS = new Set([
+  'capacitacion-anual-plan',
+  'training-induccion',
+  'training-evacuacion',
+]);
+
+export interface LegalCalendarZkSummary {
+  total: number;
+  auditsAndCompliance: number;
+  expiriesAndOverdue: number;
+  trainingObligations: number;
+}
+
+export function summarizeLegalCalendarZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): LegalCalendarZkSummary {
+  let auditsAndCompliance = 0;
+  let expiriesAndOverdue = 0;
+  let trainingObligations = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (LEGAL_CALENDAR_AUDIT_KINDS.has(kind)) {
+      auditsAndCompliance += 1;
+    } else if (LEGAL_CALENDAR_EXPIRY_KINDS.has(kind)) {
+      expiriesAndOverdue += 1;
+    } else if (LEGAL_CALENDAR_TRAINING_KINDS.has(kind)) {
+      trainingObligations += 1;
+    }
+  }
+
+  return {
+    total: auditsAndCompliance + expiriesAndOverdue + trainingObligations,
+    auditsAndCompliance,
+    expiriesAndOverdue,
+    trainingObligations,
+  };
+}
+
 // Plan 2026-05-24 §Fase B.6 batch4 — i18n sweep LegalCalendar.
 export function LegalCalendar() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const legalZkSummary = useMemo(
+    () => summarizeLegalCalendarZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [obligations, setObligations] = useState<LegalObligation[]>([]);
   const [loading, setLoading] = useState(true);
   const [bootstrapping, setBootstrapping] = useState(false);
@@ -176,6 +249,32 @@ export function LegalCalendar() {
             )}
           </p>
         </header>
+
+        {legalZkSummary.total > 0 && (
+          <div
+            data-testid="legal-calendar-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Señales legales en grafo ({legalZkSummary.total})
+            </span>
+            {legalZkSummary.auditsAndCompliance > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Auditorías/Cumplimiento: {legalZkSummary.auditsAndCompliance}
+              </span>
+            )}
+            {legalZkSummary.expiriesAndOverdue > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Vencimientos/Pendientes: {legalZkSummary.expiriesAndOverdue}
+              </span>
+            )}
+            {legalZkSummary.trainingObligations > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Capacitación anual: {legalZkSummary.trainingObligations}
+              </span>
+            )}
+          </div>
+        )}
 
         {!selectedProject ? (
           <div className="rounded-2xl border border-default-token bg-white dark:bg-zinc-900/60 p-6 text-center text-sm text-muted-token">

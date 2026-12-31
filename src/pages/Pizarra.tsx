@@ -1,4 +1,4 @@
-import React, { useState, lazy, Suspense } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -15,7 +15,11 @@ import { EmptyState } from '../components/shared/EmptyState';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { useUniversalKnowledge } from '../contexts/UniversalKnowledgeContext';
 import { useProject } from '../contexts/ProjectContext';
-import { NodeType } from '../types';
+import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { getNodeBgClass } from '../utils/nodeTypeUtils';
 
 const QUICK_NODE_TYPES: { type: NodeType; label: string }[] = [
@@ -43,11 +47,67 @@ const EMPTY_FORM: NewNodeForm = {
   tags: '',
 };
 
+export interface PizarraZkSummary {
+  canonicalTotal: number;
+  normativeAnchors: number;
+  siteTopology: number;
+  controlsAndTraining: number;
+  operationalEvents: number;
+}
+
+export function summarizePizarraZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): PizarraZkSummary {
+  let normativeAnchors = 0;
+  let siteTopology = 0;
+  let controlsAndTraining = 0;
+  let operationalEvents = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (kind.startsWith('norma-')) {
+      normativeAnchors += 1;
+    } else if (kind.startsWith('site-') || kind.startsWith('beacon-')) {
+      siteTopology += 1;
+    } else if (
+      kind === 'engineering-control' ||
+      kind === 'lessons-learned-published' ||
+      kind.startsWith('training-') ||
+      kind.startsWith('microtraining-') ||
+      kind.startsWith('capacitacion-')
+    ) {
+      controlsAndTraining += 1;
+    } else {
+      operationalEvents += 1;
+    }
+  }
+
+  return {
+    canonicalTotal: normativeAnchors + siteTopology + controlsAndTraining + operationalEvents,
+    normativeAnchors,
+    siteTopology,
+    controlsAndTraining,
+    operationalEvents,
+  };
+}
+
 export function Pizarra() {
   const { t } = useTranslation();
   const { addNode } = useRiskEngine();
   const { nodes } = useUniversalKnowledge();
   const { selectedProject } = useProject();
+  const pizarraZkSummary = useMemo(
+    () => summarizePizarraZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<NewNodeForm>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -136,6 +196,36 @@ export function Pizarra() {
       </div>
 
       {/* New node form */}
+      {pizarraZkSummary.canonicalTotal > 0 && (
+        <div
+          data-testid="pizarra-zk-summary"
+          className="flex flex-wrap items-center gap-2 px-4 sm:px-6 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-xs text-primary-token shrink-0"
+        >
+          <span className="font-semibold">
+            Nodos canónicos ZK ({pizarraZkSummary.canonicalTotal})
+          </span>
+          {pizarraZkSummary.normativeAnchors > 0 && (
+            <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-muted-token">
+              Normativas: {pizarraZkSummary.normativeAnchors}
+            </span>
+          )}
+          {pizarraZkSummary.siteTopology > 0 && (
+            <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-muted-token">
+              Topología: {pizarraZkSummary.siteTopology}
+            </span>
+          )}
+          {pizarraZkSummary.controlsAndTraining > 0 && (
+            <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-muted-token">
+              Controles/Capacitación: {pizarraZkSummary.controlsAndTraining}
+            </span>
+          )}
+          {pizarraZkSummary.operationalEvents > 0 && (
+            <span className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-0.5 text-muted-token">
+              Eventos: {pizarraZkSummary.operationalEvents}
+            </span>
+          )}
+        </div>
+      )}
       <AnimatePresence>
         {showForm && (
           <motion.div
