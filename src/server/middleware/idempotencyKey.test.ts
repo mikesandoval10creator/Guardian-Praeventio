@@ -16,9 +16,14 @@
 // firebase-admin running.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import express, { type Express } from 'express';
 import request from 'supertest';
-import { idempotencyKey, IDEMPOTENCY_CACHE_COLLECTION } from './idempotencyKey.js';
+import {
+  idempotencyKey,
+  IDEMPOTENCY_CACHE_COLLECTION,
+  IDEMPOTENCY_STATE_IN_FLIGHT,
+} from './idempotencyKey.js';
 
 // â”€â”€ In-memory Firestore double â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 //
@@ -42,6 +47,9 @@ class FakeDocRef {
   }
   async set(data: any) {
     this.store.set(this.id, data);
+  }
+  async delete() {
+    this.store.delete(this.id);
   }
 }
 
@@ -118,6 +126,7 @@ function buildApp(opts: {
   firestore: () => any;
   ttlSec?: number;
   scope?: 'uid' | 'tenant';
+  inFlightStaleMs?: number;
   uid: string;
   handler: (req: express.Request, res: express.Response) => void;
   now?: () => Date;
@@ -135,6 +144,7 @@ function buildApp(opts: {
     idempotencyKey({
       ttlSec: opts.ttlSec,
       scope: opts.scope,
+      inFlightStaleMs: opts.inFlightStaleMs,
       firestore: opts.firestore,
       now: opts.now,
     }),
@@ -333,5 +343,62 @@ describe('idempotencyKey middleware', () => {
       .send({ a: 2 }); // DIFFERENT body
     expect(r2.status).toBe(422);
     expect(r2.body.error).toBe('idempotency_key_reused_with_different_params');
+  });
+
+  it('V3: reclaims an abandoned in_flight claim once per-route inFlightStaleMs elapses', async () => {
+    const { fs } = makeFakeFirestore();
+    const currentMs = 1_000_000;
+    const now = () => new Date(currentMs);
+    const cacheKey = createHash('sha256').update('u1:stale-5s').digest('hex');
+    await fs.collection(IDEMPOTENCY_CACHE_COLLECTION).doc(cacheKey).set({
+      state: IDEMPOTENCY_STATE_IN_FLIGHT,
+      fingerprint: 'any',
+      claimedAtMs: currentMs - 5_500,
+      expiresAt: { toMillis: () => currentMs + 60_000 },
+    });
+
+    const { app, calls } = buildApp({
+      firestore: () => fs,
+      uid: 'u1',
+      inFlightStaleMs: 5_000,
+      now,
+      handler: (_req, res) => res.status(200).json({ recovered: true }),
+    });
+
+    const res = await request(app)
+      .post('/test')
+      .set('Idempotency-Key', 'stale-5s')
+      .send({ ok: 1 });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ recovered: true });
+    expect(calls.count).toBe(1);
+  });
+
+  it('V3: preserves default 30s stale lease when inFlightStaleMs is omitted', async () => {
+    const { fs } = makeFakeFirestore();
+    const currentMs = 1_000_000;
+    const now = () => new Date(currentMs);
+    const cacheKey = createHash('sha256').update('u1:default-30s').digest('hex');
+    await fs.collection(IDEMPOTENCY_CACHE_COLLECTION).doc(cacheKey).set({
+      state: IDEMPOTENCY_STATE_IN_FLIGHT,
+      fingerprint: 'any',
+      claimedAtMs: currentMs - 5_500,
+      expiresAt: { toMillis: () => currentMs + 60_000 },
+    });
+
+    const { app, calls } = buildApp({
+      firestore: () => fs,
+      uid: 'u1',
+      now,
+      handler: (_req, res) => res.status(200).json({ recovered: true }),
+    });
+
+    const res = await request(app)
+      .post('/test')
+      .set('Idempotency-Key', 'default-30s')
+      .send({ ok: 1 });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('idempotency_in_flight');
+    expect(calls.count).toBe(0);
   });
 });

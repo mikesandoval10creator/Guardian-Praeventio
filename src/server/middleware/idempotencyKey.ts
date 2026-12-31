@@ -114,6 +114,12 @@ export interface IdempotencyKeyOptions {
    *               rewrites have a one-line migration target.
    */
   scope?: 'uid' | 'tenant';
+  /**
+   * Maximum age (ms) of an `in_flight` claim before a retry treats the owner
+   * as abandoned (e.g. crashed pod) and reclaims it. Defaults to
+   * `IN_FLIGHT_STALE_MS` (30_000 ms).
+   */
+  inFlightStaleMs?: number;
   /** Override the route label used in audit/logs. Defaults to `req.originalUrl`. */
   routeLabel?: string;
   /** Injected clock for tests. */
@@ -234,6 +240,12 @@ function safeReplayHeaders(res: Response): Record<string, string> {
 export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
   const ttlSec = opts.ttlSec ?? IDEMPOTENCY_DEFAULT_TTL_SEC;
   const scope = opts.scope ?? 'uid';
+  const inFlightStaleMs =
+    typeof opts.inFlightStaleMs === 'number' &&
+    Number.isFinite(opts.inFlightStaleMs) &&
+    opts.inFlightStaleMs > 0
+      ? opts.inFlightStaleMs
+      : IN_FLIGHT_STALE_MS;
   const now = opts.now ?? (() => new Date());
   const firestore = opts.firestore ?? (() => getFirestore());
 
@@ -292,7 +304,7 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
           }
           if (entry?.state === IDEMPOTENCY_STATE_IN_FLIGHT) {
             const claimedAtMs = typeof entry.claimedAtMs === 'number' ? entry.claimedAtMs : 0;
-            const stale = now().getTime() - claimedAtMs > IN_FLIGHT_STALE_MS;
+            const stale = now().getTime() - claimedAtMs > inFlightStaleMs;
             if (!stale) {
               res.setHeader('Retry-After', '2');
               res.setHeader('Idempotency-State', IDEMPOTENCY_STATE_IN_FLIGHT);
@@ -407,7 +419,7 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
         const staleClaim =
           existing?.state === IDEMPOTENCY_STATE_IN_FLIGHT &&
           typeof existing.claimedAtMs === 'number' &&
-          now().getTime() - existing.claimedAtMs > IN_FLIGHT_STALE_MS;
+          now().getTime() - existing.claimedAtMs > inFlightStaleMs;
         if (expiryMs <= now().getTime() || staleClaim) {
           // A completed TTL-expired row or abandoned claim is reclaimable.
           // `set` replaces the old response so stale status/body cannot be

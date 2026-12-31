@@ -46,6 +46,8 @@ export const sosLimiter = rateLimit({
   message: { error: 'Demasiadas alertas SOS. Espera un momento.' },
 });
 
+export const SOS_IDEMPOTENCY_STALE_MS = 5_000;
+
 const SUPERVISOR_ROLES = new Set(['supervisor', 'gerente', 'prevencionista', 'admin']);
 
 const USER_TOKEN_CACHE_TTL_MS = 5 * 60_000; // 5 minutes
@@ -190,7 +192,12 @@ export async function sendToProjectSupervisors(
 const router = Router();
 
 // Worker-initiated SOS — untouched by P130-01 role gate (any project member can SOS).
-router.post('/sos', verifyAuth, sosLimiter, idempotencyKey(), async (req, res) => {
+router.post(
+  '/sos',
+  verifyAuth,
+  sosLimiter,
+  idempotencyKey({ inFlightStaleMs: SOS_IDEMPOTENCY_STALE_MS, routeLabel: '/api/emergency/sos' }),
+  async (req, res) => {
   const callerUid = req.user!.uid;
   const callerEmail: string | null = req.user!.email ?? null;
   const { type, projectId, geo, timestamp } = req.body ?? {};
