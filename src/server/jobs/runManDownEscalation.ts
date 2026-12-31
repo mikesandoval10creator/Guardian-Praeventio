@@ -235,6 +235,7 @@ export async function runManDownEscalationCron(
             markerRef,
             payload: markerPayload,
             now: evalNow,
+            retrySkipped: Boolean(deps.notify),
           });
         } catch (e) {
           logger.warn?.('man_down_cron.marker_claim_failed', { id: doc.id, level, err: String(e) });

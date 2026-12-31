@@ -17,6 +17,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { DocumentReference, Firestore } from "firebase-admin/firestore";
+import { logger } from "../../utils/logger.js";
 
 /**
  * How long a claimed marker is considered in-flight. A notifier that hangs
@@ -24,6 +25,15 @@ import type { DocumentReference, Firestore } from "firebase-admin/firestore";
  * enough that a transient FCM failure is retried on the next cron tick.
  */
 export const DEFAULT_ESCALATION_CLAIM_LEASE_MS = 2 * 60_000;
+
+/**
+ * V5: backoff window before re-claiming a marker previously marked
+ * `deliverySkipped` (no notifier configured). Unlike `notified: true`, a
+ * skipped marker is NOT permanently final — once a notifier is restored
+ * (`retrySkipped: true`) it is reclaimed immediately, and even without it the
+ * gap stays observable and retryable after this window.
+ */
+export const DEFAULT_SKIPPED_RETRY_WINDOW_MS = 5 * 60_000;
 
 export type EscalationClaimOutcome =
   | "claimed"
@@ -38,11 +48,18 @@ export interface ClaimEscalationMarkerInput {
   /** Trusted clock supplied by the cron (tests inject it). */
   now: Date;
   leaseMs?: number;
+  /**
+   * V5: set to true when the caller now has a notifier configured. Re-claims
+   * a `deliverySkipped: true` marker immediately instead of suppressing it.
+   */
+  retrySkipped?: boolean;
+  /** V5: backoff window (ms) before retrying a `deliverySkipped` marker. */
+  skippedRetryMs?: number;
 }
 
-function claimedAtMs(data: Record<string, unknown>): number | null {
-  if (typeof data.claimedAtIso !== "string") return null;
-  const ms = Date.parse(data.claimedAtIso);
+function timestampMs(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const ms = Date.parse(raw);
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -64,6 +81,7 @@ export async function claimEscalationMarker(
   input: ClaimEscalationMarkerInput,
 ): Promise<EscalationClaimOutcome> {
   const leaseMs = input.leaseMs ?? DEFAULT_ESCALATION_CLAIM_LEASE_MS;
+  const skippedRetryMs = input.skippedRetryMs ?? DEFAULT_SKIPPED_RETRY_WINDOW_MS;
   const nowMs = input.now.getTime();
   const claim = {
     ...input.payload,
@@ -82,13 +100,27 @@ export async function claimEscalationMarker(
       }
 
       const data = (snap.data() ?? {}) as Record<string, unknown>;
-      // `deliverySkipped` is used when no notifier is configured. Treat it as
-      // final so a misconfigured deployment does not re-claim forever.
-      if (data.notified === true || data.deliverySkipped === true) {
+      if (data.notified === true) {
         return "already-delivered";
       }
 
-      const previousClaimMs = claimedAtMs(data);
+      // V5: `deliverySkipped` is NEVER permanently final. If a notifier is
+      // now configured (`retrySkipped: true`), re-claim immediately; otherwise
+      // back off for `skippedRetryMs` so misconfigured deployments remain loud
+      // without hot-looping every second.
+      if (data.deliverySkipped === true) {
+        if (!input.retrySkipped) {
+          const skippedMs =
+            timestampMs(data.skippedAtIso) ?? timestampMs(data.claimedAtIso);
+          if (skippedMs !== null && nowMs - skippedMs < skippedRetryMs) {
+            return "in-flight";
+          }
+        }
+        tx.set(input.markerRef, claim, { merge: true });
+        return "claimed";
+      }
+
+      const previousClaimMs = timestampMs(data.claimedAtIso);
       if (
         previousClaimMs !== null &&
         nowMs - previousClaimMs < leaseMs
@@ -142,6 +174,10 @@ export async function markEscalationWithoutNotifier(
   payload: Record<string, unknown>,
   now: Date,
 ): Promise<void> {
+  logger.error?.("escalation_marker.delivery_skipped_no_notifier", undefined, {
+    skipReason: "no_notify_hook",
+    ...payload,
+  });
   await markerRef.set(
     {
       ...payload,
