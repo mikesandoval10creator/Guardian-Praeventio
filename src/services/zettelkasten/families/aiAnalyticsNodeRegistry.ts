@@ -3,7 +3,7 @@
 
 import type { FamilyNodeSpec } from './climateNodeRegistry';
 
-const ROW = (id: string, description: string, source: string, producer = 'src/services/orchestratorService.ts', consumers: readonly string[] = ['src/pages/RiskNetwork.tsx']): FamilyNodeSpec => ({
+const ROW = (id: string, description: string, source: string, producer = 'src/services/orchestratorService.ts', consumers: readonly string[] = ['src/pages/DataConfidence.tsx', 'src/pages/RiskNetwork.tsx']): FamilyNodeSpec => ({
   id, description, producerHint: producer, consumerHints: consumers, source,
 });
 

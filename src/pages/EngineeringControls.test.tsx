@@ -19,6 +19,9 @@ import type {
   EngineeringControlAPI,
   EngineeringControlsOptions,
 } from '../hooks/useEngineeringControls';
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
