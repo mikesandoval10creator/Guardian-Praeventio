@@ -18,6 +18,12 @@ import { Book, Plus, Loader2, AlertTriangle, ShieldCheck } from 'lucide-react';
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { NewEntryForm, type NewEntryFormPayload } from '../components/siteBook/NewEntryForm';
 import { SiteBookViewer } from '../components/siteBook/SiteBookViewer';
 import {
@@ -35,11 +41,53 @@ import {
 import { apiAuthHeader } from '../lib/apiAuth';
 import { logger } from '../utils/logger';
 
+export interface SiteBookZkSummary {
+  topologyAnchors: number;
+  logEntries: number;
+  total: number;
+}
+
+export function summarizeSiteBookZkNodes(
+  nodes: readonly RiskNode[],
+  projectId?: string | null,
+): SiteBookZkSummary {
+  if (!projectId) {
+    return { topologyAnchors: 0, logEntries: 0, total: 0 };
+  }
+  let topologyAnchors = 0;
+  let logEntries = 0;
+  for (const node of nodes) {
+    if (node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        node.metadata?.canonicalKind,
+        node.metadata?.flowStage,
+      ) ??
+      (typeof node.metadata?.sourceType === 'string'
+        ? node.metadata.sourceType
+        : undefined);
+    const resolved = rawKind ? resolveCanonicalKind(rawKind) : null;
+    if (!resolved) continue;
+    if (resolved === 'libro-obras-entry') logEntries += 1;
+    else if (resolved.startsWith('site-')) topologyAnchors += 1;
+  }
+  return {
+    topologyAnchors,
+    logEntries,
+    total: topologyAnchors + logEntries,
+  };
+}
+
 // Plan 2026-05-24 §Fase B.6 batch3 — i18n sweep SiteBook (DS 76).
 export function SiteBook() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeSiteBookZkNodes(zkNodes, selectedProject?.id ?? null),
+    [zkNodes, selectedProject?.id],
+  );
 
   const [entries, setEntries] = useState<SiteBookEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -212,6 +260,19 @@ export function SiteBook() {
               <div className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                 <span>{feedback}</span>
+              </div>
+            )}
+
+            {zkSummary.total > 0 && (
+              <div
+                data-testid="site-book-zk-summary"
+                className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-default-token bg-white dark:bg-zinc-900/60 px-4 py-2.5 text-xs text-secondary-token"
+              >
+                <span className="font-black uppercase tracking-wider text-primary-token">
+                  Grafo ZK de faena:
+                </span>
+                <span>Zonas/Anclas: {zkSummary.topologyAnchors}</span>
+                <span>Asientos indexados: {zkSummary.logEntries}</span>
               </div>
             )}
 
