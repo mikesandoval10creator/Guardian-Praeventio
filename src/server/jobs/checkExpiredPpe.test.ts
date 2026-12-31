@@ -46,19 +46,73 @@ interface ProjectSeed {
   assignments: AssignmentSeed[];
   /** Pre-existing findings (replay-after-crash scenarios). */
   findings?: FindingSeed[];
+  /** Pre-existing escalation markers (claim/delivery replay scenarios). */
+  markers?: Array<{ id: string; data: Record<string, unknown> }>;
 }
 
 function makeFakeDb(projects: ProjectSeed[]) {
   const auditAdded: any[] = [];
-  const notificationsAdded: Array<{ projectId: string; data: any }> = [];
+  const notificationsAdded: Array<{ projectId: string; id?: string; data: any }> = [];
   const assignmentUpdates: Array<{
     projectId: string;
     assignmentId: string;
     patch: any;
   }> = [];
   const findingsSet: Array<{ projectId: string; id: string; data: any }> = [];
+  const markers = new Map<string, Record<string, unknown>>();
+  for (const p of projects) {
+    for (const m of p.markers ?? []) {
+      markers.set(`${p.id}/${m.id}`, { ...m.data });
+    }
+  }
+
+  const makeMarkerRef = (projectId: string, markerId: string) => {
+    const key = `${projectId}/${markerId}`;
+    return {
+      __markerKey: key,
+      get: async () => {
+        const stored = markers.get(key);
+        return {
+          exists: stored !== undefined,
+          data: () => (stored ? { ...stored } : undefined),
+        };
+      },
+      set: async (data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+        const prev = opts?.merge ? markers.get(key) ?? {} : {};
+        markers.set(key, { ...prev, ...data });
+      },
+      create: async (data: Record<string, unknown>) => {
+        if (markers.has(key)) {
+          const err = new Error(`Document already exists: ${key}`) as Error & { code: number };
+          err.code = 6;
+          throw err;
+        }
+        markers.set(key, { ...data });
+      },
+    };
+  };
 
   const db: any = {
+    runTransaction: async (fn: (tx: any) => Promise<unknown>) => {
+      const tx = {
+        get: async (ref: any) => ref.get(),
+        create: (ref: any, data: Record<string, unknown>) => {
+          const key = ref.__markerKey as string;
+          if (markers.has(key)) {
+            const err = new Error(`Document already exists: ${key}`) as Error & { code: number };
+            err.code = 6;
+            throw err;
+          }
+          markers.set(key, { ...data });
+        },
+        set: (ref: any, data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+          const key = ref.__markerKey as string;
+          const prev = opts?.merge ? markers.get(key) ?? {} : {};
+          markers.set(key, { ...prev, ...data });
+        },
+      };
+      return await fn(tx);
+    },
     collection(name: string) {
       if (name === 'projects') {
         let projectLimit = projects.length;
@@ -146,6 +200,25 @@ function makeFakeDb(projects: ProjectSeed[]) {
                       notificationsAdded.push({ projectId, data });
                       return { id: 'notif_' + notificationsAdded.length };
                     },
+                    doc: (notifId: string) => ({
+                      set: async (data: any, opts?: { merge?: boolean }) => {
+                        const existing = notificationsAdded.find(
+                          (n) => n.projectId === projectId && n.id === notifId,
+                        );
+                        if (existing) {
+                          existing.data = opts?.merge
+                            ? { ...existing.data, ...data }
+                            : data;
+                        } else {
+                          notificationsAdded.push({ projectId, id: notifId, data });
+                        }
+                      },
+                    }),
+                  };
+                }
+                if (sub === 'expiry_escalation_markers') {
+                  return {
+                    doc: (markerId: string) => makeMarkerRef(projectId, markerId),
                   };
                 }
                 if (sub === 'findings') {
@@ -187,7 +260,7 @@ function makeFakeDb(projects: ProjectSeed[]) {
     },
   };
 
-  return { db, auditAdded, notificationsAdded, assignmentUpdates, findingsSet };
+  return { db, auditAdded, notificationsAdded, assignmentUpdates, findingsSet, markers };
 }
 
 describe('checkExpiredPpe', () => {
@@ -500,8 +573,8 @@ describe('checkExpiredPpe', () => {
     expect(findingsSet).toHaveLength(0);
   });
 
-  it('does not abort the scan when supervisor notification throws', async () => {
-    const { db, auditAdded, assignmentUpdates } = makeFakeDb([
+  it('does not abort the scan when supervisor notification throws (and retries after lease)', async () => {
+    const { db, auditAdded, assignmentUpdates, notificationsAdded, findingsSet } = makeFakeDb([
       {
         id: 'p1',
         assignments: [
@@ -527,24 +600,202 @@ describe('checkExpiredPpe', () => {
       },
     ]);
 
-    const notify = vi.fn(async () => {
+    const failingNotify = vi.fn(async () => {
       throw new Error('FCM down');
     });
 
-    const result = await checkExpiredPpe({
+    const first = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: failingNotify,
+      now: () => NOW,
+    });
+
+    // Scan continues over both assignments, findings created, but NEITHER is flipped expired while FCM is down.
+    expect(first.scanned).toBe(2);
+    expect(first.expired).toBe(0);
+    expect(first.notified).toBe(0);
+    expect(first.findingsCreated).toBe(2);
+    expect(failingNotify).toHaveBeenCalledTimes(2);
+    expect(assignmentUpdates).toHaveLength(0);
+    expect(auditAdded).toHaveLength(0);
+    expect(notificationsAdded).toHaveLength(2);
+
+    // Retry after lease expires with FCM recovered alerts both, flips both expired, and avoids duplicates.
+    const recoveringNotify = vi.fn(async () => ({
+      notified: 1,
+      failed: 0,
+      supervisorEmails: ['sup@x.com'],
+    }));
+    const later = new Date(NOW.getTime() + 3 * 60_000);
+    const second = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: recoveringNotify,
+      now: () => later,
+    });
+
+    expect(second.scanned).toBe(2);
+    expect(second.expired).toBe(2);
+    expect(second.notified).toBe(2);
+    expect(second.findingsCreated).toBe(0);
+    expect(assignmentUpdates).toHaveLength(2);
+    expect(auditAdded).toHaveLength(2);
+    expect(findingsSet).toHaveLength(2);
+    expect(notificationsAdded).toHaveLength(2);
+  });
+
+  it('V1/V4: simulates pod crash between claim and notify — next sweep after lease re-alerts and marks expired', async () => {
+    serverWriteNodesMock.mockClear();
+    const { db, auditAdded, assignmentUpdates, notificationsAdded, markers } = makeFakeDb([
+      {
+        id: 'p1',
+        assignments: [
+          {
+            id: 'a-crash',
+            data: {
+              workerId: 'w1',
+              workerName: 'Alice',
+              eppItemName: 'Arnés',
+              expiresAt: '2026-04-01T00:00:00Z',
+              status: 'active',
+              criticality: 'critical',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const crashNotify = vi.fn(async () => {
+      throw new Error('simulated pod crash before delivery');
+    });
+    const run1 = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: crashNotify,
+      now: () => NOW,
+    });
+    expect(run1.expired).toBe(0);
+    expect(assignmentUpdates).toHaveLength(0);
+    expect(auditAdded).toHaveLength(0);
+    expect(markers.get('p1/epp-expiry_a-crash')?.notified).toBe(false);
+
+    // Within 2-minute lease: skipped as in-flight.
+    const okNotify = vi.fn(async () => ({
+      notified: 1,
+      failed: 0,
+      supervisorEmails: ['sup@x.com'],
+    }));
+    const run2 = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: okNotify,
+      now: () => new Date(NOW.getTime() + 30_000),
+    });
+    expect(run2.expired).toBe(0);
+    expect(okNotify).not.toHaveBeenCalled();
+
+    // After lease expires: re-claims, delivers, flips expired, emits ZK once and audit once.
+    const run3 = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: okNotify,
+      now: () => new Date(NOW.getTime() + 3 * 60_000),
+    });
+    expect(run3.expired).toBe(1);
+    expect(run3.notified).toBe(1);
+    expect(okNotify).toHaveBeenCalledTimes(1);
+    expect(assignmentUpdates).toHaveLength(1);
+    expect(auditAdded).toHaveLength(1);
+    expect(notificationsAdded).toHaveLength(1);
+    expect(markers.get('p1/epp-expiry_a-crash')?.notified).toBe(true);
+    expect(serverWriteNodesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('V1/V4: total FCM failure ({ notified: 0, failed: 2 }) leaves assignment active for retry', async () => {
+    const { db, assignmentUpdates, auditAdded } = makeFakeDb([
+      {
+        id: 'p1',
+        assignments: [
+          {
+            id: 'a-fcm',
+            data: {
+              workerId: 'w1',
+              eppItemName: 'Casco',
+              expiresAt: '2026-04-01T00:00:00Z',
+              status: 'active',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const failAll = vi.fn(async () => ({
+      notified: 0,
+      failed: 2,
+      supervisorEmails: ['s@x.com'],
+    }));
+    const run1 = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: failAll,
+      now: () => NOW,
+    });
+    expect(run1.expired).toBe(0);
+    expect(assignmentUpdates).toHaveLength(0);
+    expect(auditAdded).toHaveLength(0);
+
+    const recover = vi.fn(async () => ({
+      notified: 1,
+      failed: 0,
+      supervisorEmails: ['s@x.com'],
+    }));
+    const run2 = await checkExpiredPpe({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: recover,
+      now: () => new Date(NOW.getTime() + 3 * 60_000),
+    });
+    expect(run2.expired).toBe(1);
+    expect(run2.notified).toBe(1);
+    expect(assignmentUpdates).toHaveLength(1);
+    expect(auditAdded).toHaveLength(1);
+  });
+
+  it('V1/V4: orders notifySupervisors strictly BEFORE assignment.update(status: expired)', async () => {
+    const { db, assignmentUpdates } = makeFakeDb([
+      {
+        id: 'p1',
+        assignments: [
+          {
+            id: 'a-order',
+            data: {
+              workerId: 'w1',
+              eppItemName: 'Arnés',
+              expiresAt: '2026-04-01T00:00:00Z',
+              status: 'active',
+            },
+          },
+        ],
+      },
+    ]);
+
+    let updatesDuringNotify = -1;
+    const notify = vi.fn(async () => {
+      updatesDuringNotify = assignmentUpdates.length;
+      return { notified: 1, failed: 0, supervisorEmails: ['s@x.com'] };
+    });
+
+    await checkExpiredPpe({
       getDb: () => db as any,
       getMessaging: () => ({} as any),
       notifySupervisors: notify,
       now: () => NOW,
     });
 
-    // Both assignments still flipped + audited despite FCM error.
-    expect(result.scanned).toBe(2);
-    expect(result.expired).toBe(2);
-    expect(result.notified).toBe(0);
-    expect(result.findingsCreated).toBe(2);
-    expect(assignmentUpdates).toHaveLength(2);
-    expect(auditAdded).toHaveLength(2);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(updatesDuringNotify).toBe(0);
+    expect(assignmentUpdates).toHaveLength(1);
   });
 
   it('paginates beyond 100 projects without skipping expirations', async () => {
