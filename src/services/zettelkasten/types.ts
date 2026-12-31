@@ -342,6 +342,47 @@ export type ManDownLifecycleZkNodeType =
   | 'man-down-event'
   | 'man-down-cancelled-by-user';
 
+/**
+ * PR F9-3 (Ola 5) — 16 IoT sensors + 17 environmental/air-quality/LEL/geohazard
+ * sensor events classified by `src/services/sensorBus/publishSensorEvent.ts`.
+ */
+export type SensorIotZkNodeType =
+  | 'sensor-iot-co'
+  | 'sensor-iot-co2'
+  | 'sensor-iot-h2s'
+  | 'sensor-iot-o2'
+  | 'sensor-iot-lel'
+  | 'sensor-iot-pm25'
+  | 'sensor-iot-pm10'
+  | 'sensor-iot-noise'
+  | 'sensor-iot-vibration'
+  | 'sensor-iot-temperatura'
+  | 'sensor-iot-humedad'
+  | 'sensor-iot-presion'
+  | 'sensor-iot-flujo'
+  | 'sensor-iot-piezometro'
+  | 'sensor-iot-uv'
+  | 'sensor-iot-radiacion';
+
+export type SensorEnvironmentHazardZkNodeType =
+  | 'air-quality-pm10'
+  | 'air-quality-pm25'
+  | 'air-quality-co'
+  | 'air-quality-so2'
+  | 'air-quality-no2'
+  | 'air-quality-o3'
+  | 'humidity-extreme'
+  | 'pressure-anomaly-baro'
+  | 'noise-environmental'
+  | 'vibration-environmental'
+  | 'lel-proximity-warning'
+  | 'soil-moisture-saturation'
+  | 'frost-heave-zone'
+  | 'icefall-zone'
+  | 'rockfall-zone'
+  | 'sinkhole-detected'
+  | 'permafrost-thaw';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -362,6 +403,8 @@ export type RiskNodeType =
   | OfflineInspectionZkNodeType
   | GeofencePolicyZkNodeType
   | ManDownLifecycleZkNodeType
+  | SensorIotZkNodeType
+  | SensorEnvironmentHazardZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local
