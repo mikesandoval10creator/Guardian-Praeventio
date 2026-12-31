@@ -20,6 +20,10 @@ import {
 } from 'lucide-react';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useProject } from '../contexts/ProjectContext';
 import { AddFindingModal } from '../components/findings/AddFindingModal';
 import { CsvImportExportModal } from '../components/etl/CsvImportExportModal';
@@ -134,6 +138,54 @@ export function riskNodeToFindingsRow(node: RiskNode): FindingCsvRow {
     category: String(node.metadata?.category ?? 'general'),
     location: String(node.metadata?.location ?? ''),
     createdAt: node.createdAt ?? '',
+  };
+}
+
+const FINDINGS_EPP_VISION_KINDS = new Set([
+  'vision-detection-epp-present',
+  'vision-detection-epp-missing',
+]);
+
+const FINDINGS_HAZARD_VISION_KINDS = new Set([
+  'vision-detection-posture-bad',
+  'vision-detection-zone-intrusion',
+  'vision-detection-fire',
+  'vision-detection-smoke',
+]);
+
+export interface FindingsZkSummary {
+  total: number;
+  eppVision: number;
+  hazardVision: number;
+}
+
+export function summarizeFindingsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): FindingsZkSummary {
+  let eppVision = 0;
+  let hazardVision = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (FINDINGS_EPP_VISION_KINDS.has(kind)) {
+      eppVision += 1;
+    } else if (FINDINGS_HAZARD_VISION_KINDS.has(kind)) {
+      hazardVision += 1;
+    }
+  }
+
+  return {
+    total: eppVision + hazardVision,
+    eppVision,
+    hazardVision,
   };
 }
 
@@ -287,6 +339,11 @@ export function Findings() {
     [projectFindings],
   );
 
+  const visionZkSummary = useMemo(
+    () => summarizeFindingsZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
+
   const findings = projectFindings.filter(n => {
     const term = searchTerm.toLowerCase();
     if (term && !n.title.toLowerCase().includes(term) && !(n.description || '').toLowerCase().includes(term)) return false;
@@ -373,6 +430,27 @@ export function Findings() {
           </motion.button>
         </div>
       </div>
+
+      {visionZkSummary.total > 0 && (
+        <div
+          data-testid="findings-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Detecciones de visión en grafo ({visionZkSummary.total})
+          </span>
+          {visionZkSummary.eppVision > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              EPP visión: {visionZkSummary.eppVision}
+            </span>
+          )}
+          {visionZkSummary.hazardVision > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Riesgos/Zonas visión: {visionZkSummary.hazardVision}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Stats Grid (total === open + resolved + unknown) */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 sm:gap-4">

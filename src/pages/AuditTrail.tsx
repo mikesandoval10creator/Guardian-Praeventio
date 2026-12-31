@@ -1,10 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Database, ShieldAlert, Activity, Filter, Search, Download, Clock, User, FileText, AlertCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Card, Button } from '../components/shared/Card';
 import { auth } from '../services/firebase';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { logger } from '../utils/logger';
 import { apiAuthHeader } from '../lib/apiAuth';
 import { humanErrorMessage } from '../lib/humanError';
@@ -27,9 +33,66 @@ interface AuditLogEntry {
   ip: string | null;
 }
 
+const AUDIT_TRAIL_LLM_KINDS = new Set([
+  'audit-trail-prompt',
+  'audit-trail-response',
+  'audit-trail-tool-call',
+  'audit-trail-decision',
+  'audit-trail-override-by-human',
+]);
+
+const AUDIT_TRAIL_RAG_KINDS = new Set([
+  'rag-citation',
+  'rag-chunk-retrieved',
+  'rag-context-augmented',
+  'env-context-snapshot',
+  'gran-maestro-output-json',
+]);
+
+export interface AuditTrailZkSummary {
+  total: number;
+  llmAuditTrail: number;
+  ragContext: number;
+}
+
+export function summarizeAuditTrailZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): AuditTrailZkSummary {
+  let llmAuditTrail = 0;
+  let ragContext = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (AUDIT_TRAIL_LLM_KINDS.has(kind)) {
+      llmAuditTrail += 1;
+    } else if (AUDIT_TRAIL_RAG_KINDS.has(kind)) {
+      ragContext += 1;
+    }
+  }
+
+  return {
+    total: llmAuditTrail + ragContext,
+    llmAuditTrail,
+    ragContext,
+  };
+}
+
 export function AuditTrail() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes } = useRiskEngine();
+  const zkSummary = useMemo(
+    () => summarizeAuditTrailZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -135,6 +198,27 @@ export function AuditTrail() {
           </span>
         </div>
       </div>
+
+      {zkSummary.total > 0 && (
+        <div
+          data-testid="audit-trail-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Trazabilidad IA en grafo ({zkSummary.total})
+          </span>
+          {zkSummary.llmAuditTrail > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Audit-trail LLM: {zkSummary.llmAuditTrail}
+            </span>
+          )}
+          {zkSummary.ragContext > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Contexto/RAG: {zkSummary.ragContext}
+            </span>
+          )}
+        </div>
+      )}
 
       <Card className="p-6 border-default-token space-y-6">
         <div className="flex flex-col sm:flex-row gap-4 items-center justify-between">
