@@ -20,6 +20,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { ChangeManagement } from './ChangeManagement';
 import * as mocHooks from '../hooks/useOperationalChange';
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 import type {
   OperationalChange,
   ChangeAcknowledgementSummary,

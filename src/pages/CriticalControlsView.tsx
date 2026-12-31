@@ -22,6 +22,12 @@ import {
 
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { BarrierAnalysisCard } from '../components/criticalControls/BarrierAnalysisCard';
 import {
   CRITICAL_CONTROLS_LIBRARY,
@@ -72,11 +78,96 @@ function FailureBreakdown({
   );
 }
 
+export interface CriticalControlsZkSummary {
+  total: number;
+  engineeringControls: number;
+  eppBarriers: number;
+  complianceKpis: number;
+}
+
+const CONTROLS_ENGINEERING_KINDS = new Set([
+  'engineering-control',
+  'bowtie-analysis',
+  'permit-buceo',
+  'permit-radiografia',
+  'horometro-reading',
+  'maintenance-threshold-reached',
+  'maintenance-task-completed',
+]);
+
+const CONTROLS_EPP_BARRIER_KINDS = new Set([
+  'epp-helmet',
+  'epp-harness',
+  'epp-respirator-half',
+  'epp-respirator-full',
+  'epp-respirator-papr',
+  'epp-eye-protection',
+  'epp-hearing-double',
+  'epp-hearing-single',
+  'epp-gloves-cut-A',
+  'epp-gloves-chemical',
+  'epp-boots-dielectric',
+  'epp-boots-steel',
+  'epp-flame-retardant',
+  'epp-arc-flash',
+  'epp-hi-vis',
+  'epp-fall-arrest',
+  'epp-exposure-pairing',
+  'epp-fit-test',
+  'epp-stockout-warning',
+]);
+
+const CONTROLS_AUDIT_KINDS = new Set([
+  'kpi-cumplimiento-ipercs',
+  'kpi-cumplimiento-inspecciones',
+  'kpi-cumplimiento-charlas',
+  'auditoria-externa',
+]);
+
+export function summarizeCriticalControlsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): CriticalControlsZkSummary {
+  let engineeringControls = 0;
+  let eppBarriers = 0;
+  let complianceKpis = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (CONTROLS_ENGINEERING_KINDS.has(kind)) {
+      engineeringControls += 1;
+    } else if (CONTROLS_EPP_BARRIER_KINDS.has(kind)) {
+      eppBarriers += 1;
+    } else if (CONTROLS_AUDIT_KINDS.has(kind)) {
+      complianceKpis += 1;
+    }
+  }
+
+  return {
+    total: engineeringControls + eppBarriers + complianceKpis,
+    engineeringControls,
+    eppBarriers,
+    complianceKpis,
+  };
+}
+
 // Plan 2026-05-24 §Fase B.6 batch2 — i18n sweep CriticalControlsView.
 export function CriticalControlsView() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const controlsZkSummary = useMemo(
+    () => summarizeCriticalControlsZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
 
   const RISK_CATEGORIES: Array<{ id: string; label: string }> = [
     { id: 'altura', label: t('critical_controls.risk.altura', 'Trabajo en altura') },
@@ -183,6 +274,32 @@ export function CriticalControlsView() {
             )}
           </p>
         </header>
+
+        {controlsZkSummary.total > 0 && (
+          <div
+            data-testid="critical-controls-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Contexto ZK Controles Críticos ({controlsZkSummary.total})
+            </span>
+            {controlsZkSummary.engineeringControls > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Ingeniería/Mantención: {controlsZkSummary.engineeringControls}
+              </span>
+            )}
+            {controlsZkSummary.eppBarriers > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Barreras EPP: {controlsZkSummary.eppBarriers}
+              </span>
+            )}
+            {controlsZkSummary.complianceKpis > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                KPIs/Auditoría: {controlsZkSummary.complianceKpis}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Selector de categoría de riesgo. */}
         <section className="rounded-2xl border border-default-token bg-white dark:bg-zinc-900/60 p-4">

@@ -27,6 +27,12 @@ import {
   Calendar,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePreShiftRisk } from '../hooks/usePreShiftRisk';
 import type {
@@ -129,11 +135,88 @@ function formatShiftDate(
   }
 }
 
+export interface PreShiftRiskZkSummary {
+  total: number;
+  readinessCerts: number;
+  healthClearance: number;
+  shiftFatigue: number;
+}
+
+const PRESHIFT_READINESS_KINDS = new Set([
+  'worker-profile',
+  'worker-altitude-clearance',
+  'worker-confined-space-clearance',
+  'cert-iperc',
+  'cert-altura',
+  'cert-confinado',
+  'cert-rigger',
+  'cert-grua',
+  'cert-soldador',
+]);
+
+const PRESHIFT_HEALTH_KINDS = new Set([
+  'exam-audiometria',
+  'exam-espirometria',
+  'exam-vista',
+  'exam-altura-geografica',
+  'exam-musculo-esqueletico',
+  'exam-psicosensometrico',
+  'biometric-anomaly',
+  'manual-handling-load',
+]);
+
+const PRESHIFT_SHIFT_FATIGUE_KINDS = new Set([
+  'fatigue-alert',
+  'worker-vacation-window',
+  'worker-shift-pattern',
+  'worker-overtime-alert',
+  'circadian-alertness-assessment',
+]);
+
+export function summarizePreShiftRiskZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): PreShiftRiskZkSummary {
+  let readinessCerts = 0;
+  let healthClearance = 0;
+  let shiftFatigue = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (PRESHIFT_READINESS_KINDS.has(kind)) {
+      readinessCerts += 1;
+    } else if (PRESHIFT_HEALTH_KINDS.has(kind)) {
+      healthClearance += 1;
+    } else if (PRESHIFT_SHIFT_FATIGUE_KINDS.has(kind)) {
+      shiftFatigue += 1;
+    }
+  }
+
+  return {
+    total: readinessCerts + healthClearance + shiftFatigue,
+    readinessCerts,
+    healthClearance,
+    shiftFatigue,
+  };
+}
+
 export function PreShiftRisk() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const preShiftZkSummary = useMemo(
+    () => summarizePreShiftRiskZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   // P56-03: derive initial shift and calendar date from local wall-clock time
   // instead of relying on the server's UTC day / 'day' shift defaults.
@@ -287,6 +370,32 @@ export function PreShiftRisk() {
           )}
         </div>
       </header>
+
+      {preShiftZkSummary.total > 0 && (
+        <div
+          data-testid="pre-shift-risk-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Pre-Turno ({preShiftZkSummary.total})
+          </span>
+          {preShiftZkSummary.readinessCerts > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Certificaciones/Aptitud: {preShiftZkSummary.readinessCerts}
+            </span>
+          )}
+          {preShiftZkSummary.healthClearance > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Exámenes/Biometría: {preShiftZkSummary.healthClearance}
+            </span>
+          )}
+          {preShiftZkSummary.shiftFatigue > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Fatiga/Turnos: {preShiftZkSummary.shiftFatigue}
+            </span>
+          )}
+        </div>
+      )}
 
       {incompleteSources.length > 0 && (
         <div
