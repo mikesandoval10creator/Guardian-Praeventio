@@ -40,6 +40,12 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 // 2026-05-17 — migrated from monolithic useSprintK.ts to dedicated hook
@@ -333,12 +339,79 @@ function DomainBars({
   );
 }
 
+export interface DataConfidenceZkSummary {
+  total: number;
+  orchestratorCalls: number;
+  embeddings: number;
+  modelOpsExperiments: number;
+}
+
+const DATA_CONF_ORCHESTRATOR_KINDS = new Set([
+  'orchestrator-call-weather',
+  'orchestrator-call-seismic',
+  'orchestrator-call-aqi',
+]);
+
+const DATA_CONF_EMBEDDING_KINDS = new Set([
+  'embedding-document',
+  'embedding-incident-narrative',
+  'embedding-image',
+]);
+
+const DATA_CONF_MODELOPS_KINDS = new Set([
+  'model-drift-warning',
+  'model-retrain-event',
+  'model-version-deployed',
+  'feature-flag-experiment',
+  'a-b-test-cohort',
+  'a-b-test-result',
+]);
+
+export function summarizeDataConfidenceZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): DataConfidenceZkSummary {
+  let orchestratorCalls = 0;
+  let embeddings = 0;
+  let modelOpsExperiments = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (DATA_CONF_ORCHESTRATOR_KINDS.has(kind)) {
+      orchestratorCalls += 1;
+    } else if (DATA_CONF_EMBEDDING_KINDS.has(kind)) {
+      embeddings += 1;
+    } else if (DATA_CONF_MODELOPS_KINDS.has(kind)) {
+      modelOpsExperiments += 1;
+    }
+  }
+
+  return {
+    total: orchestratorCalls + embeddings + modelOpsExperiments,
+    orchestratorCalls,
+    embeddings,
+    modelOpsExperiments,
+  };
+}
+
 export function DataConfidence() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const { isAdmin, userRole } = useFirebase();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const dataConfZkSummary = useMemo(
+    () => summarizeDataConfidenceZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
   const canDismiss =
     Boolean(isAdmin) ||
     (typeof userRole === 'string' && DISMISS_ALLOWED_ROLES.has(userRole));
@@ -440,6 +513,32 @@ export function DataConfidence() {
           </span>
         )}
       </header>
+
+      {dataConfZkSummary.total > 0 && (
+        <div
+          data-testid="data-confidence-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Confianza IA ({dataConfZkSummary.total})
+          </span>
+          {dataConfZkSummary.orchestratorCalls > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Llamadas adaptadores: {dataConfZkSummary.orchestratorCalls}
+            </span>
+          )}
+          {dataConfZkSummary.embeddings > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Embeddings: {dataConfZkSummary.embeddings}
+            </span>
+          )}
+          {dataConfZkSummary.modelOpsExperiments > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              ModelOps/Experimentos: {dataConfZkSummary.modelOpsExperiments}
+            </span>
+          )}
+        </div>
+      )}
 
       {snapshotResp.loading && (
         <div

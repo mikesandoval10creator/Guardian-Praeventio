@@ -44,6 +44,9 @@ const EQUIPMENT: Equipment = {
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: selected }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (_k: string, d?: string) => d ?? _k }),

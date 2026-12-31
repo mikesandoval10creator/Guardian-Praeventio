@@ -16,11 +16,17 @@
 // alimenta esta misma lista. (El mismo formulario se usa tras escanear el QR
 // del equipo en el flujo móvil full-screen.)
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
 import { useTranslation } from 'react-i18next';
 import { Wrench, WifiOff, Gauge } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useEquipment } from '../hooks/useEquipment';
 import { MaintenanceTaskList } from '../components/horometro/MaintenanceTaskList';
@@ -96,11 +102,112 @@ function HorometerStatusSection({
   return <HorometerStatusCard horometer={state.data.horometer} policy={state.data.policy} />;
 }
 
+export interface MantenimientoZkSummary {
+  total: number;
+  liftingScaffolding: number;
+  fireHazmatUtilities: number;
+  fleetTools: number;
+}
+
+const MAINT_LIFTING_SCAFFOLD_KINDS = new Set([
+  'asset-grua-torre',
+  'asset-grua-movil',
+  'asset-grua-pluma',
+  'asset-grua-puente',
+  'asset-andamio-tubular',
+  'asset-andamio-colgante',
+  'asset-andamio-multidireccional',
+  'asset-plataforma-elevadora',
+  'asset-tijera',
+  'asset-brazo-articulado',
+]);
+
+const MAINT_FIRE_HAZMAT_POWER_KINDS = new Set([
+  'asset-hidrante',
+  'asset-bie',
+  'asset-rociador',
+  'asset-extintor',
+  'asset-tanque-hazmat',
+  'asset-tanque-combustible',
+  'asset-tanque-glp',
+  'asset-cilindro-gas',
+  'asset-bombona-soldadura',
+  'asset-tuberia-proceso',
+  'asset-tuberia-incendio',
+  'asset-ducto-ventilacion',
+  'asset-bomba-centrifuga',
+  'asset-compresor-aire',
+  'asset-generador',
+  'asset-tablero-electrico-bt',
+  'asset-tablero-electrico-mt',
+  'asset-tablero-electrico-at',
+  'asset-transformador',
+  'asset-ups',
+  'asset-banco-baterias',
+]);
+
+const MAINT_FLEET_TOOLS_KINDS = new Set([
+  'asset-camion-tolva',
+  'asset-camion-cisterna',
+  'asset-camion-pluma',
+  'asset-cargador-frontal',
+  'asset-bulldozer',
+  'asset-excavadora',
+  'asset-perforadora',
+  'asset-jumbo',
+  'asset-lhd',
+  'asset-soldadora-arc',
+  'asset-soldadora-mig',
+  'asset-soldadora-tig',
+  'asset-radial',
+  'asset-taladro-percutor',
+  'asset-sierra-circular',
+]);
+
+export function summarizeMantenimientoZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): MantenimientoZkSummary {
+  let liftingScaffolding = 0;
+  let fireHazmatUtilities = 0;
+  let fleetTools = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (MAINT_LIFTING_SCAFFOLD_KINDS.has(kind)) {
+      liftingScaffolding += 1;
+    } else if (MAINT_FIRE_HAZMAT_POWER_KINDS.has(kind)) {
+      fireHazmatUtilities += 1;
+    } else if (MAINT_FLEET_TOOLS_KINDS.has(kind)) {
+      fleetTools += 1;
+    }
+  }
+
+  return {
+    total: liftingScaffolding + fireHazmatUtilities + fleetTools,
+    liftingScaffolding,
+    fireHazmatUtilities,
+    fleetTools,
+  };
+}
+
 export function MantenimientoPreventivo() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const maintZkSummary = useMemo(
+    () => summarizeMantenimientoZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const { data: equipmentData, refetch } = useEquipment(projectId, { status: 'all' });
   const equipment = equipmentData?.equipment ?? [];
@@ -162,6 +269,32 @@ export function MantenimientoPreventivo() {
           </span>
         )}
       </header>
+
+      {maintZkSummary.total > 0 && (
+        <div
+          data-testid="mantenimiento-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Activos ({maintZkSummary.total})
+          </span>
+          {maintZkSummary.liftingScaffolding > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Izaje/Andamios: {maintZkSummary.liftingScaffolding}
+            </span>
+          )}
+          {maintZkSummary.fireHazmatUtilities > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              PCI/Hazmat/Energía: {maintZkSummary.fireHazmatUtilities}
+            </span>
+          )}
+          {maintZkSummary.fleetTools > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Flota/Herramientas: {maintZkSummary.fleetTools}
+            </span>
+          )}
+        </div>
+      )}
 
       <section className="rounded-2xl border border-default-token bg-surface p-4">
         <label

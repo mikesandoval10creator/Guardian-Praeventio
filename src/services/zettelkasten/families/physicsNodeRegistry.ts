@@ -50,7 +50,12 @@ function buildPhysicsNodes(): FamilyNodeSpec[] {
             ...c.consumers,
           ]),
         ]
-        : c.consumers;
+        : [
+          ...new Set([
+            'src/pages/EngineeringControls.tsx',
+            ...c.consumers,
+          ]),
+        ];
       out.push({
         id: `${c.prefix}-${suffix}`,
         description: `${c.label} — ${SUFFIX_DESCRIPTIONS[suffix]}`,
