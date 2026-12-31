@@ -5,6 +5,10 @@ import { FileText, Wand2, Loader2, Save, Download, CheckCircle2, AlertTriangle, 
 import { useProject } from '../contexts/ProjectContext';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { RiskNode, NodeType } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { saveForSync } from '../utils/pwa-offline';
 import { where, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { db, storage, ref, uploadBytes, getDownloadURL } from '../services/firebase';
@@ -22,12 +26,71 @@ import 'katex/dist/katex.min.css';
 import { logger } from '../utils/logger';
 import { useTranslation } from 'react-i18next';
 
+const PTS_DOCUMENT_KINDS = new Set([
+  'procedimiento-trabajo-seguro',
+  'instructivo-tarea',
+  'estandar-operacional',
+  'check-list-cinco-pasos',
+  'ats-analisis-trabajo-seguro',
+]);
+
+const PTS_PERMIT_KINDS = new Set([
+  'permit-trabajo-altura',
+  'permit-trabajo-caliente',
+  'permit-espacio-confinado',
+  'permit-electrico-bt',
+  'permit-electrico-mt-at',
+  'permit-izaje-critico',
+  'permit-excavacion',
+  'permit-trabajo-nocturno',
+]);
+
+export interface PtsGeneratorZkSummary {
+  total: number;
+  procedures: number;
+  permits: number;
+}
+
+export function summarizePtsGeneratorZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): PtsGeneratorZkSummary {
+  let procedures = 0;
+  let permits = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (PTS_DOCUMENT_KINDS.has(kind)) {
+      procedures += 1;
+    } else if (PTS_PERMIT_KINDS.has(kind)) {
+      permits += 1;
+    }
+  }
+
+  return {
+    total: procedures + permits,
+    procedures,
+    permits,
+  };
+}
+
 export function PTSGenerator() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const { addNode, addConnection, nodes } = useRiskEngine();
+  const ptsZkSummary = React.useMemo(
+    () => summarizePtsGeneratorZkNodes(nodes, selectedProject?.id),
+    [nodes, selectedProject?.id],
+  );
   const { environment } = useUniversalKnowledge();
   const [documentType, setDocumentType] = useState('PTS');
   const [taskName, setTaskName] = useState(searchParams.get('title') || '');
@@ -437,6 +500,27 @@ export function PTSGenerator() {
           </p>
         </div>
       </div>
+
+      {ptsZkSummary.total > 0 && (
+        <div
+          data-testid="pts-generator-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Documentación PTS y permisos en grafo ({ptsZkSummary.total})
+          </span>
+          {ptsZkSummary.procedures > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              PTS/ATS/Instructivos: {ptsZkSummary.procedures}
+            </span>
+          )}
+          {ptsZkSummary.permits > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Permisos críticos: {ptsZkSummary.permits}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Form */}

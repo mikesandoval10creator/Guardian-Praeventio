@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { 
@@ -30,6 +30,10 @@ import { collection, addDoc, serverTimestamp, updateDoc, doc, arrayUnion, arrayR
 import { db, storage, ref, uploadBytes, getDownloadURL } from '../services/firebase';
 import { apiAuthHeaders } from '../lib/apiAuth';
 import { SafetyPost, SafetySolution, NodeType, type RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { analyzeFeedPostForRiskNetwork } from '../services/geminiService';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { SkeletonCard } from '../components/shared/Skeleton';
@@ -46,11 +50,82 @@ export function getSafetyFeedPrompt(
   return `¿Qué momento de seguridad quieres compartir hoy, ${firstName}?`;
 }
 
+const FEED_MECHANICAL_FALL_KINDS = new Set([
+  'fall-from-height',
+  'struck-by',
+  'caught-in-between',
+  'crush-event',
+  'cut-laceration',
+  'falling-objects',
+]);
+
+const FEED_THERMAL_ENERGY_KINDS = new Set([
+  'explosion-event',
+  'electric-arc-event',
+  'burn-thermal',
+  'burn-chemical',
+  'burn-electrical',
+  'gas-release-event',
+]);
+
+const FEED_EXPOSURE_EPP_KINDS = new Set([
+  'exposure-acute',
+  'exposure-chronic-flag',
+  'asphyxiation-risk-event',
+  'noise-overexposure-event',
+  'epp-non-compliance-detected',
+]);
+
+export interface SafetyFeedZkSummary {
+  total: number;
+  mechanicalFall: number;
+  thermalEnergy: number;
+  exposureEpp: number;
+}
+
+export function summarizeSafetyFeedZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): SafetyFeedZkSummary {
+  let mechanicalFall = 0;
+  let thermalEnergy = 0;
+  let exposureEpp = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (FEED_MECHANICAL_FALL_KINDS.has(kind)) {
+      mechanicalFall += 1;
+    } else if (FEED_THERMAL_ENERGY_KINDS.has(kind)) {
+      thermalEnergy += 1;
+    } else if (FEED_EXPOSURE_EPP_KINDS.has(kind)) {
+      exposureEpp += 1;
+    }
+  }
+
+  return {
+    total: mechanicalFall + thermalEnergy + exposureEpp,
+    mechanicalFall,
+    thermalEnergy,
+    exposureEpp,
+  };
+}
+
 export function SafetyFeed() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
-  const { addNode, updateNode } = useRiskEngine();
+  const { addNode, updateNode, nodes: zkNodes = [] } = useRiskEngine();
+  const feedZkSummary = useMemo(
+    () => summarizeSafetyFeedZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const [isPosting, setIsPosting] = useState(false);
   const { toasts, show: showToast, dismiss } = useToast();
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -214,6 +289,32 @@ export function SafetyFeed() {
           </motion.div>
         </div>
       </header>
+
+      {feedZkSummary.total > 0 && (
+        <div
+          data-testid="safety-feed-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Alertas operacionales en grafo ({feedZkSummary.total})
+          </span>
+          {feedZkSummary.mechanicalFall > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Mecánico/Caídas: {feedZkSummary.mechanicalFall}
+            </span>
+          )}
+          {feedZkSummary.thermalEnergy > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Energía/Térmico/Gas: {feedZkSummary.thermalEnergy}
+            </span>
+          )}
+          {feedZkSummary.exposureEpp > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Exposición/EPP: {feedZkSummary.exposureEpp}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Main Feed */}

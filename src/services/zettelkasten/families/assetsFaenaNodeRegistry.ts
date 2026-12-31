@@ -11,7 +11,7 @@ const SENSOR = (id: string, description: string, source: string): FamilyNodeSpec
   ROW(id, description, source, 'src/services/sensorBus/publishSensorEvent.ts', ['src/pages/Telemetry.tsx', 'src/services/zettelkasten/climateRiskCoupling.ts', 'src/pages/RiskNetwork.tsx']);
 
 const SITE = (id: string, description: string, source: string): FamilyNodeSpec =>
-  ROW(id, description, source, 'src/services/siteBook/siteBookService.ts', ['src/pages/EmergenciaAvanzada.tsx', 'src/pages/RiskNetwork.tsx']);
+  ROW(id, description, source, 'src/services/siteBook/siteBookService.ts', ['src/pages/SiteMap.tsx', 'src/pages/EmergenciaAvanzada.tsx', 'src/pages/RiskNetwork.tsx']);
 
 export const ASSETS_FAENA_NODES: ReadonlyArray<FamilyNodeSpec> = [
   // gruas (4)
@@ -93,8 +93,8 @@ export const ASSETS_FAENA_NODES: ReadonlyArray<FamilyNodeSpec> = [
   SENSOR('sensor-iot-uv', 'Sensor IoT de radiacion UV.', 'DS-594'),
   SENSOR('sensor-iot-radiacion', 'Sensor IoT de radiacion ionizante.', 'DS-3'),
   // beacons (2)
-  ROW('beacon-ble-mandown', 'Beacon BLE para deteccion man-down.', 'internal'),
-  ROW('beacon-ble-geofence', 'Beacon BLE para geofencing.', 'internal'),
+  ROW('beacon-ble-mandown', 'Beacon BLE para deteccion man-down.', 'internal', 'src/server/routes/equipmentQr.ts', ['src/pages/SiteMap.tsx', 'src/pages/RiskNetwork.tsx']),
+  ROW('beacon-ble-geofence', 'Beacon BLE para geofencing.', 'internal', 'src/server/routes/equipmentQr.ts', ['src/pages/SiteMap.tsx', 'src/pages/RiskNetwork.tsx']),
   // sites (16)
   SITE('site-faena', 'Faena: contenedor topologico raiz.', 'DS-76'),
   SITE('site-zona', 'Zona dentro de una faena.', 'DS-76'),
