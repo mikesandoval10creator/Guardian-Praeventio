@@ -956,4 +956,63 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(canonical.graphLayer, id).toBe('event');
     }
   });
+
+  it('F9-3: all 33 sensorBus IoT/environmental/geohazard types map explicitly on event lane', () => {
+    const expected: Record<string, string> = {
+      'air-quality-pm10': 'Higiene',
+      'air-quality-pm25': 'Higiene',
+      'air-quality-co': 'Higiene',
+      'air-quality-so2': 'Higiene',
+      'air-quality-no2': 'Higiene',
+      'air-quality-o3': 'Higiene',
+      'noise-environmental': 'Higiene',
+      'vibration-environmental': 'Higiene',
+      'humidity-extreme': 'Riesgo',
+      'pressure-anomaly-baro': 'Riesgo',
+      'lel-proximity-warning': 'Emergencia',
+      'soil-moisture-saturation': 'Riesgo',
+      'frost-heave-zone': 'Riesgo',
+      'icefall-zone': 'Riesgo',
+      'rockfall-zone': 'Riesgo',
+      'permafrost-thaw': 'Riesgo',
+      'sinkhole-detected': 'Emergencia',
+      'sensor-iot-co': 'Higiene',
+      'sensor-iot-co2': 'Higiene',
+      'sensor-iot-h2s': 'Higiene',
+      'sensor-iot-o2': 'Higiene',
+      'sensor-iot-pm25': 'Higiene',
+      'sensor-iot-pm10': 'Higiene',
+      'sensor-iot-noise': 'Higiene',
+      'sensor-iot-vibration': 'Higiene',
+      'sensor-iot-temperatura': 'Higiene',
+      'sensor-iot-humedad': 'Higiene',
+      'sensor-iot-uv': 'Higiene',
+      'sensor-iot-radiacion': 'Higiene',
+      'sensor-iot-lel': 'Emergencia',
+      'sensor-iot-presion': 'Activo',
+      'sensor-iot-flujo': 'Activo',
+      'sensor-iot-piezometro': 'Activo',
+    };
+    expect(Object.keys(expected)).toHaveLength(33);
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-${id}`,
+        payload: {
+          title: `Sensor ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'high',
+          metadata: {},
+          connections: [],
+          references: ['DS-594'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(canonical.graphLayer, id).toBe('event');
+    }
+  });
 });

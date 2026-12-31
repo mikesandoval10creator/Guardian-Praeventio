@@ -7,7 +7,12 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { useSensorBus } from './sensorBus';
 import { LOCAL_DEVICE_UID } from './manDownCorrelation';
-import { publishSensorEvent } from './publishSensorEvent';
+import {
+  publishSensorEvent,
+  SENSOR_META_CHANNEL_TO_ZK_TYPE,
+  classifySensorZkType,
+  buildSensorEventZkNode,
+} from './publishSensorEvent';
 
 beforeEach(() => {
   useSensorBus.getState().reset();
@@ -69,5 +74,65 @@ describe('publishSensorEvent', () => {
       publishSensorEvent({ kind: 'gps', severity: 'info', workerUid: 'w1' }),
     ).not.toThrow();
     spy.mockRestore();
+  });
+});
+
+describe('classifySensorZkType & buildSensorEventZkNode (PR F9-3)', () => {
+  it('reaches all 33 canonical IoT/environmental/geohazard IDs via meta channel', () => {
+    const entries = Object.entries(SENSOR_META_CHANNEL_TO_ZK_TYPE);
+    expect(entries).toHaveLength(33);
+    for (const [channel, expectedType] of entries) {
+      expect(classifySensorZkType({ kind: 'gas', meta: { channel } })).toBe(expectedType);
+      const node = buildSensorEventZkNode({
+        kind: 'gas',
+        severity: 'warning',
+        projectId: 'p1',
+        value: 42,
+        unit: 'ppm',
+        meta: { channel },
+      });
+      expect(node?.type).toBe(expectedType);
+      expect(node?.severity).toBe('high');
+    }
+  });
+
+  it('applies anti-flood severity gate (info -> null) and project isolation gate', () => {
+    expect(
+      buildSensorEventZkNode({ kind: 'gas', severity: 'info', projectId: 'p1' }),
+    ).toBeNull();
+    expect(
+      buildSensorEventZkNode({ kind: 'gas', severity: 'critical', projectId: null }),
+    ).toBeNull();
+    expect(
+      buildSensorEventZkNode({
+        kind: 'gas',
+        severity: 'critical',
+        projectId: LOCAL_DEVICE_UID,
+      }),
+    ).toBeNull();
+    expect(
+      buildSensorEventZkNode({ kind: 'gps', severity: 'critical', projectId: 'p1' }),
+    ).toBeNull();
+  });
+
+  it('never leaks workerUid or raw GPS coords and guards against Object.prototype keys', () => {
+    expect(
+      classifySensorZkType({ kind: 'gps', meta: { channel: 'toString' } }),
+    ).toBeNull();
+    const node = buildSensorEventZkNode({
+      kind: 'gas',
+      severity: 'critical',
+      projectId: 'p1',
+      workerUid: 'secret-worker-uid',
+      value: 25,
+      unit: '%LEL',
+      meta: { channel: 'iot_lel', lat: -33.45123, lng: -70.66987 },
+    });
+    expect(node?.type).toBe('sensor-iot-lel');
+    expect(node?.severity).toBe('critical');
+    const serialized = JSON.stringify(node);
+    expect(serialized).not.toContain('secret-worker-uid');
+    expect(serialized).not.toContain('-33.45123');
+    expect(serialized).not.toContain('-70.66987');
   });
 });
