@@ -271,3 +271,34 @@ describe('buildOrchestratorHazardZkSignal (PR F9-5, zero PII)', () => {
     expect(buildOrchestratorHazardZkSignal({ projectId: '  ', kind: 'seismic-event' })).toBeNull();
   });
 });
+
+describe('buildOrchestratorAiZkSignal (PR F9-6, zero PII)', () => {
+  it('builds valid payloads for all 30 canonical AI/ML/Forecast/ModelOps IDs', async () => {
+    const { ORCHESTRATOR_AI_NODE_META, buildOrchestratorAiZkSignal } = await import('./orchestratorService');
+    const allKinds = Object.keys(ORCHESTRATOR_AI_NODE_META) as Array<keyof typeof ORCHESTRATOR_AI_NODE_META>;
+    expect(allKinds).toHaveLength(30);
+    for (const kind of allKinds) {
+      const payload = buildOrchestratorAiZkSignal({
+        projectId: 'proj-ai-1',
+        kind,
+        score: 0.82,
+        modelVersion: 'v2.4.0',
+      });
+      expect(payload, kind).not.toBeNull();
+      expect(payload?.type).toBe(kind);
+      expect(payload?.connections).toEqual(['proj-ai-1']);
+      expect(payload?.metadata).toEqual({
+        source: 'orchestrator-ai',
+        score: 0.82,
+        modelVersion: 'v2.4.0',
+      });
+    }
+    const nonFinite = buildOrchestratorAiZkSignal({
+      projectId: 'proj-ai-1',
+      kind: 'model-drift-warning',
+      score: Number.NaN,
+    });
+    expect(nonFinite?.metadata.score).toBeNull();
+    expect(buildOrchestratorAiZkSignal({ projectId: '   ', kind: 'ai-prediction-accident' })).toBeNull();
+  });
+});

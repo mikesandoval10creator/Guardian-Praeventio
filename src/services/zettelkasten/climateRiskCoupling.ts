@@ -24,7 +24,11 @@ import {
   resolveCanonicalClimateNodeTypes,
   type CanonicalClimateNodeType,
 } from '../orchestratorService.js';
-import type { RiskNodeSeverity } from './types.js';
+import type {
+  RiskNodePayload,
+  RiskNodeSeverity,
+  TopographicWindZkNodeType,
+} from './types.js';
 
 const AIR_DENSITY_KG_M3 = 1.225;
 
@@ -88,6 +92,7 @@ export type ClimateRiskNodeType =
   | 'CLIMATE_RISK'
   | 'venturi-warning'
   | 'windload-warning'
+  | TopographicWindZkNodeType
   | CanonicalClimateNodeType;
 
 export interface ClimateRiskNodePayload {
@@ -730,5 +735,63 @@ export async function assessClimateRiskWithExternalEvents(opts: {
     riskScore,
     externalEvents: inRange,
     recommendation,
+  };
+}
+
+/**
+ * Pure deterministic ZK payload builder for topographic wind funnel amplification
+ * (PR F9-6, NCh 432). Returns null when below Venturi trigger or invalid inputs.
+ */
+export function buildWindFunnelTopographicNode(input: {
+  projectId: string;
+  ambientWindKmh: number;
+  funnelAmplificationFactor: number;
+  workTypes?: readonly string[];
+  summary?: string;
+}): RiskNodePayload | null {
+  const projectId = input.projectId.trim();
+  if (!projectId) return null;
+  if (
+    !Number.isFinite(input.ambientWindKmh) ||
+    input.ambientWindKmh <= 0 ||
+    !Number.isFinite(input.funnelAmplificationFactor) ||
+    input.funnelAmplificationFactor <= 0
+  ) {
+    return null;
+  }
+
+  const effectiveWindKmh = input.ambientWindKmh * input.funnelAmplificationFactor;
+  const effectiveWindMs = windSpeedKmhToMs(effectiveWindKmh);
+  const dynamicPressurePa = dynamicPressure(AIR_DENSITY_KG_M3, effectiveWindMs);
+
+  if (
+    effectiveWindKmh < VENTURI_WIND_KMH_TRIGGER ||
+    dynamicPressurePa < VENTURI_DYNAMIC_PRESSURE_PA_TRIGGER
+  ) {
+    return null;
+  }
+
+  const severity: RiskNodeSeverity =
+    effectiveWindKmh >= 70 ? 'critical' : effectiveWindKmh >= 55 ? 'high' : 'medium';
+
+  const workScope = input.workTypes?.length ? ` (${input.workTypes.join(', ')})` : '';
+  const description =
+    input.summary?.trim() ||
+    `Aceleración topográfica de viento${workScope}: ${effectiveWindKmh.toFixed(1)} km/h (factor ${input.funnelAmplificationFactor.toFixed(2)}), q=${dynamicPressurePa.toFixed(0)} Pa. Ref.: NCh-432.`;
+
+  return {
+    title: 'Amplificación topográfica de viento en embudo',
+    description,
+    type: 'wind-funnel-topographic',
+    severity,
+    metadata: {
+      source: 'climate-risk-coupling',
+      ambientWindKmh: input.ambientWindKmh,
+      funnelAmplificationFactor: input.funnelAmplificationFactor,
+      effectiveWindKmh,
+      dynamicPressurePa,
+    },
+    connections: [projectId],
+    references: ['NCh-432'],
   };
 }

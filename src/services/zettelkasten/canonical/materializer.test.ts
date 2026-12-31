@@ -1128,4 +1128,80 @@ describe('PR F7-1+ — los 31 tipos emitidos en BERNOULLI_TYPE_TO_NODE_TYPE', ()
       expect(['structural', 'event']).toContain(canonical.graphLayer);
     }
   });
+
+  it('F9-6: all 45 AI/Orchestrator, Bio, RAG, topographic wind and env-context types map explicitly', () => {
+    const expected: Record<string, string> = {
+      // Orchestrator AI/ML/Forecast/ModelOps (30)
+      'ai-prediction-accident': 'Riesgo',
+      'ai-prediction-equipment-failure': 'Riesgo',
+      'ai-prediction-weather': 'Riesgo',
+      'ai-prediction-fatigue': 'Riesgo',
+      'ai-prediction-non-compliance': 'Hallazgo',
+      'ai-alert-acknowledged': 'Hallazgo',
+      'ai-alert-dismissed': 'Hallazgo',
+      'ai-alert-false-positive-flag': 'Hallazgo',
+      'orchestrator-call-weather': 'Informe',
+      'orchestrator-call-seismic': 'Informe',
+      'orchestrator-call-aqi': 'Informe',
+      'gran-maestro-output-json': 'Informe',
+      'embedding-document': 'Documento',
+      'embedding-incident-narrative': 'Documento',
+      'embedding-image': 'Documento',
+      'cluster-similar-incidents': 'Patrón de Comportamiento',
+      'cluster-similar-near-misses': 'Patrón de Comportamiento',
+      'anomaly-detection-sensor': 'Hallazgo',
+      'anomaly-detection-behavior': 'Patrón de Comportamiento',
+      'anomaly-detection-shift': 'Patrón de Comportamiento',
+      'forecast-accident-risk-7d': 'Riesgo',
+      'forecast-fatigue-rolling-72h': 'Riesgo',
+      'forecast-weather-coupled-risk': 'Riesgo',
+      'forecast-seismic-aftershock': 'Riesgo',
+      'model-drift-warning': 'Hallazgo',
+      'model-retrain-event': 'Informe',
+      'model-version-deployed': 'Informe',
+      'feature-flag-experiment': 'Informe',
+      'a-b-test-cohort': 'Informe',
+      'a-b-test-result': 'Informe',
+      // Bio occupational clearances/exams (10)
+      'worker-medical-clearance': 'Medicina',
+      'worker-altitude-clearance': 'Medicina',
+      'worker-confined-space-clearance': 'Medicina',
+      'exam-audiometria': 'Medicina',
+      'exam-espirometria': 'Medicina',
+      'exam-vista': 'Medicina',
+      'exam-altura-geografica': 'Medicina',
+      'exam-musculo-esqueletico': 'Medicina',
+      'exam-psicosensometrico': 'Medicina',
+      'biometric-anomaly': 'Hallazgo',
+      // RAG provenance (3)
+      'rag-citation': 'Documento',
+      'rag-chunk-retrieved': 'Documento',
+      'rag-context-augmented': 'Informe',
+      // Topographic wind funnel (1)
+      'wind-funnel-topographic': 'Riesgo',
+      // Env context snapshot (1)
+      'env-context-snapshot': 'Informe',
+    };
+    expect(Object.keys(expected)).toHaveLength(45);
+    for (const [id, nodeType] of Object.entries(expected)) {
+      expect(Object.hasOwn(BERNOULLI_TYPE_TO_NODE_TYPE, id), id).toBe(true);
+      expect(bernoulliTypeToCanonicalNodeType(id), id).toBe(nodeType);
+      const canonical = materializeNode({
+        zkNodeId: `zk-f96-${id}`,
+        payload: {
+          title: `Test ${id}`,
+          description: `Desc ${id}`,
+          type: id as MaterializeInput['payload']['type'],
+          severity: 'medium',
+          metadata: {},
+          connections: [],
+          references: ['internal'],
+        },
+        projectId: 'p1',
+        now: NOW,
+      });
+      expect(canonical.type, id).toBe(nodeType);
+      expect(['structural', 'event']).toContain(canonical.graphLayer);
+    }
+  });
 });

@@ -463,6 +463,64 @@ export type OrchestratorHazardZkNodeType =
 
 export type WorkerFatigueZkNodeType = 'fatigue-alert';
 
+/**
+ * PR F9-6 (Ola 5) — orchestrator AI/ML/forecast/modelops, bio occupational
+ * clearances/exams, RAG provenance, topographic wind funnel, and ask-guardian
+ * environmental context snapshot.
+ */
+export type OrchestratorAiZkNodeType =
+  | 'ai-prediction-accident'
+  | 'ai-prediction-equipment-failure'
+  | 'ai-prediction-weather'
+  | 'ai-prediction-fatigue'
+  | 'ai-prediction-non-compliance'
+  | 'ai-alert-acknowledged'
+  | 'ai-alert-dismissed'
+  | 'ai-alert-false-positive-flag'
+  | 'orchestrator-call-weather'
+  | 'orchestrator-call-seismic'
+  | 'orchestrator-call-aqi'
+  | 'gran-maestro-output-json'
+  | 'embedding-document'
+  | 'embedding-incident-narrative'
+  | 'embedding-image'
+  | 'cluster-similar-incidents'
+  | 'cluster-similar-near-misses'
+  | 'anomaly-detection-sensor'
+  | 'anomaly-detection-behavior'
+  | 'anomaly-detection-shift'
+  | 'forecast-accident-risk-7d'
+  | 'forecast-fatigue-rolling-72h'
+  | 'forecast-weather-coupled-risk'
+  | 'forecast-seismic-aftershock'
+  | 'model-drift-warning'
+  | 'model-retrain-event'
+  | 'model-version-deployed'
+  | 'feature-flag-experiment'
+  | 'a-b-test-cohort'
+  | 'a-b-test-result';
+
+export type BioOccupationalZkNodeType =
+  | 'worker-medical-clearance'
+  | 'worker-altitude-clearance'
+  | 'worker-confined-space-clearance'
+  | 'exam-audiometria'
+  | 'exam-espirometria'
+  | 'exam-vista'
+  | 'exam-altura-geografica'
+  | 'exam-musculo-esqueletico'
+  | 'exam-psicosensometrico'
+  | 'biometric-anomaly';
+
+export type RagProvenanceZkNodeType =
+  | 'rag-citation'
+  | 'rag-chunk-retrieved'
+  | 'rag-context-augmented';
+
+export type TopographicWindZkNodeType = 'wind-funnel-topographic';
+
+export type EnvContextSnapshotZkNodeType = 'env-context-snapshot';
+
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
@@ -493,6 +551,11 @@ export type RiskNodeType =
   | AuditLifecycleZkNodeType
   | OrchestratorHazardZkNodeType
   | WorkerFatigueZkNodeType
+  | OrchestratorAiZkNodeType
+  | BioOccupationalZkNodeType
+  | RagProvenanceZkNodeType
+  | TopographicWindZkNodeType
+  | EnvContextSnapshotZkNodeType
   | 'safety-learning'
   | EppFlowNodeType
   // §2.18 (2026-05-22) — EPP inspection on-device. Detección TFLite local

@@ -3,6 +3,7 @@ import {
   assessClimateRisk,
   buildCanonicalClimateAssessments,
   buildClimateRiskNodes,
+  buildWindFunnelTopographicNode,
   generateVenturiRiskNode,
   generateWindloadRiskNode,
   type ClimateForecastDay,
@@ -409,5 +410,54 @@ describe('buildCanonicalClimateAssessments', () => {
     const fromLegacy = buildCanonicalClimateAssessments(legacyShape, () => 'high');
     expect(fromCanonical.map((c) => c.riskNodePayload.type)).toEqual(['heat-wave-window']);
     expect(fromLegacy).toEqual(fromCanonical);
+  });
+});
+
+describe('buildWindFunnelTopographicNode (PR F9-6)', () => {
+  it('returns null for blank projectId, invalid inputs, or wind below Venturi trigger', () => {
+    expect(
+      buildWindFunnelTopographicNode({
+        projectId: '   ',
+        ambientWindKmh: 45,
+        funnelAmplificationFactor: 1.7,
+      }),
+    ).toBeNull();
+    expect(
+      buildWindFunnelTopographicNode({
+        projectId: 'p1',
+        ambientWindKmh: Number.NaN,
+        funnelAmplificationFactor: 1.7,
+      }),
+    ).toBeNull();
+    expect(
+      buildWindFunnelTopographicNode({
+        projectId: 'p1',
+        ambientWindKmh: 25,
+        funnelAmplificationFactor: 1.4,
+      }),
+    ).toBeNull();
+  });
+
+  it('builds a wind-funnel-topographic payload when amplified wind crosses thresholds', () => {
+    const high = buildWindFunnelTopographicNode({
+      projectId: 'p-funnel-1',
+      ambientWindKmh: 40,
+      funnelAmplificationFactor: 1.7,
+      workTypes: ['tunel'],
+    });
+    expect(high).not.toBeNull();
+    expect(high?.type).toBe('wind-funnel-topographic');
+    expect(high?.severity).toBe('high');
+    expect(high?.connections).toEqual(['p-funnel-1']);
+    expect(high?.references).toEqual(['NCh-432']);
+    expect(high?.metadata.effectiveWindKmh).toBeCloseTo(68, 4);
+    expect(Number(high?.metadata.dynamicPressurePa)).toBeGreaterThanOrEqual(200);
+
+    const critical = buildWindFunnelTopographicNode({
+      projectId: 'p-funnel-1',
+      ambientWindKmh: 45,
+      funnelAmplificationFactor: 1.7,
+    });
+    expect(critical?.severity).toBe('critical');
   });
 });

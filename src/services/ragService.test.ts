@@ -715,3 +715,32 @@ describe('queryCommunityKnowledge', () => {
     expect(whereCall).toHaveBeenCalledWith('industry', '==', 'forestal');
   });
 });
+
+describe('buildRagZkSignal (PR F9-6, zero PII)', () => {
+  it('builds valid zero-PII payloads for all 3 RAG provenance node IDs', () => {
+    const allKinds = Object.keys(ragService.RAG_ZK_NODE_META) as Array<
+      keyof typeof ragService.RAG_ZK_NODE_META
+    >;
+    expect(allKinds).toHaveLength(3);
+    for (const kind of allKinds) {
+      const payload = ragService.buildRagZkSignal({
+        projectId: 'proj-rag-1',
+        kind,
+        sourceCount: 4,
+        minSimilarity: 0.78,
+        normativeCode: 'DS-594',
+      });
+      expect(payload, kind).not.toBeNull();
+      expect(payload?.type).toBe(kind);
+      expect(payload?.connections).toEqual(['proj-rag-1']);
+      expect(payload?.metadata).toEqual({
+        source: 'rag-service',
+        sourceCount: 4,
+        minSimilarity: 0.78,
+        normativeCode: 'DS-594',
+      });
+      expect(payload?.references).toEqual(['RFC-9457']);
+    }
+    expect(ragService.buildRagZkSignal({ projectId: '  ', kind: 'rag-citation' })).toBeNull();
+  });
+});
