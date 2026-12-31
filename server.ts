@@ -826,6 +826,11 @@ app.get('/sitemap.xml', (_req, res) => {
   res.type('application/xml');
   res.sendFile(path.resolve(process.cwd(), 'public/sitemap.xml'));
 });
+// codeql[js/missing-rate-limiting] — static public file, no state/DB/auth; AI crawler traffic is expected and cheap. Mounted above /api/ limiter by design.
+app.get('/llms.txt', (_req, res) => {
+  res.type('text/markdown; charset=utf-8');
+  res.sendFile(path.resolve(process.cwd(), 'public/llms.txt'));
+});
 
 // Public health probe for Cloud Run / Marketplace listing health checks.
 // Mounted AFTER helmet (so CSP headers apply) but BEFORE the /api/ rate
