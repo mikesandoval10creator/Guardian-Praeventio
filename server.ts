@@ -826,10 +826,19 @@ app.get('/sitemap.xml', (_req, res) => {
   res.type('application/xml');
   res.sendFile(path.resolve(process.cwd(), 'public/sitemap.xml'));
 });
-// codeql[js/missing-rate-limiting] — static public file, no state/DB/auth; AI crawler traffic is expected and cheap. Mounted above /api/ limiter by design.
+// Read once at boot so /llms.txt performs zero per-request disk I/O (CodeQL js/missing-rate-limiting).
+let llmsTxtContent: string | null = null;
+try {
+  llmsTxtContent = fs.readFileSync(path.resolve(process.cwd(), 'public/llms.txt'), 'utf8');
+} catch {
+  llmsTxtContent = null;
+}
 app.get('/llms.txt', (_req, res) => {
-  res.type('text/markdown; charset=utf-8');
-  res.sendFile(path.resolve(process.cwd(), 'public/llms.txt'));
+  if (!llmsTxtContent) {
+    res.status(404).type('text/plain').send('Not found');
+    return;
+  }
+  res.type('text/markdown; charset=utf-8').send(llmsTxtContent);
 });
 
 // Public health probe for Cloud Run / Marketplace listing health checks.
