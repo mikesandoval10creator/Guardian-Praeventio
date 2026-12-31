@@ -27,6 +27,12 @@ import {
 
 import { useFirebase } from "../contexts/FirebaseContext";
 import { useProject } from "../contexts/ProjectContext";
+import { useRiskEngine } from "../hooks/useRiskEngine";
+import type { RiskNode } from "../types";
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from "../services/zettelkasten/canonicalKindAlias";
 import { ShiftQualityCard } from "../components/shiftHandover/ShiftQualityCard";
 import { ShiftHandoverPanel } from "../components/shiftHandover/ShiftHandoverPanel";
 import { ShiftHandoverHistoryList } from "../components/shiftHandover/ShiftHandoverHistoryList";
@@ -48,11 +54,80 @@ import {
 } from "../services/shiftHandover/shiftHandoverStore";
 import { logger } from "../utils/logger";
 
+export interface ShiftHandoverZkSummary {
+  total: number;
+  fatigueShift: number;
+  permitsChanges: number;
+  criticalAlerts: number;
+}
+
+const HANDOVER_FATIGUE_SHIFT_KINDS = new Set([
+  "worker-shift-pattern",
+  "worker-overtime-alert",
+  "fatigue-alert",
+  "circadian-alertness-assessment",
+]);
+
+const HANDOVER_PERMIT_CHANGE_KINDS = new Set([
+  "operational-change-declared",
+  "permit-issued",
+  "permit-expired",
+  "permit-revoked",
+  "libro-obras-entry",
+]);
+
+const HANDOVER_ALERT_KINDS = new Set([
+  "incident-reported",
+  "near-miss",
+  "stop-work-issued",
+  "man-down-confirmed",
+  "lone-worker-escalated",
+]);
+
+export function summarizeShiftHandoverZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): ShiftHandoverZkSummary {
+  let fatigueShift = 0;
+  let permitsChanges = 0;
+  let criticalAlerts = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === "string" ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === "string" ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === "string" ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (HANDOVER_FATIGUE_SHIFT_KINDS.has(kind)) {
+      fatigueShift += 1;
+    } else if (HANDOVER_PERMIT_CHANGE_KINDS.has(kind)) {
+      permitsChanges += 1;
+    } else if (HANDOVER_ALERT_KINDS.has(kind)) {
+      criticalAlerts += 1;
+    }
+  }
+
+  return {
+    total: fatigueShift + permitsChanges + criticalAlerts,
+    fatigueShift,
+    permitsChanges,
+    criticalAlerts,
+  };
+}
+
 // Plan 2026-05-24 §Fase B.6 batch3 — i18n sweep ShiftHandover.
 export function ShiftHandover() {
   const { t } = useTranslation();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const handoverZkSummary = useMemo(
+    () => summarizeShiftHandoverZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
 
   const SHIFT_KIND_LABELS: Record<ShiftKind, string> = {
     morning: t("shift_handover.kind.morning", "Mañana"),
@@ -249,6 +324,32 @@ export function ShiftHandover() {
             )}
           </p>
         </header>
+
+        {handoverZkSummary.total > 0 && (
+          <div
+            data-testid="shift-handover-zk-summary"
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+          >
+            <span className="font-semibold">
+              Contexto ZK Cambio de Turno ({handoverZkSummary.total})
+            </span>
+            {handoverZkSummary.fatigueShift > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Fatiga/Turnos: {handoverZkSummary.fatigueShift}
+              </span>
+            )}
+            {handoverZkSummary.permitsChanges > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Permisos/Cambios/Libro: {handoverZkSummary.permitsChanges}
+              </span>
+            )}
+            {handoverZkSummary.criticalAlerts > 0 && (
+              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+                Alertas críticas: {handoverZkSummary.criticalAlerts}
+              </span>
+            )}
+          </div>
+        )}
 
         {!selectedProject ? (
           <div className="rounded-2xl border border-default-token bg-elevated p-6 text-center text-sm text-zinc-500">
