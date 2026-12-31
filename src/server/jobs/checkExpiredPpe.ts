@@ -31,6 +31,10 @@ import {
   formatDateCl,
   priorityFromCriticality,
 } from './expiryFindings.js';
+import {
+  claimEscalationMarker,
+  markEscalationDelivered,
+} from './escalationMarker.js';
 // Fase 3 (2026-12-27) — el EPP vencido ahora emite `epp-replacement-due` al
 // Zettelkasten (id del catálogo en families/personalEppNodeRegistry.ts:59).
 // Best-effort: la escritura al grafo nunca bloquea el reapeo ni el audit.
@@ -152,14 +156,37 @@ async function checkExpiredPpeInner(
       if (!a.expiresAt || typeof a.expiresAt !== 'string') continue;
       if (a.expiresAt >= nowIso) continue;
 
-      // Phase 5 arista A3 — materialise the corrective-action finding
-      // BEFORE flipping the assignment: if this write throws, the status
-      // stays `active` and the next pass retries the whole unit of work.
-      // Deterministic id + get-then-set keeps replays from duplicating or
-      // clobbering a finding the team already closed.
+      // V1 (at-least-once): claim escalation marker BEFORE notifying and BEFORE
+      // flipping `status: 'expired'`. If the pod crashes or FCM fails, the
+      // assignment stays `active` so the next sweep retries after the lease.
       const itemLabel = a.eppItemName ?? 'EPP sin nombre';
       const workerLabel = a.workerName ?? a.workerId ?? 'trabajador sin identificar';
       const findingId = `epp-expiry_${assignmentDoc.id}`;
+      const markerPayload = {
+        kind: 'ppe.expired',
+        projectId,
+        assignmentId: assignmentDoc.id,
+        findingId,
+      };
+      const markerRef = db
+        .collection('projects')
+        .doc(projectId)
+        .collection('expiry_escalation_markers')
+        .doc(findingId);
+
+      const claimOutcome = await claimEscalationMarker({
+        db,
+        markerRef,
+        payload: markerPayload,
+        now,
+      });
+      if (claimOutcome === 'in-flight') {
+        continue;
+      }
+
+      // Phase 5 arista A3 — materialise the corrective-action finding
+      // BEFORE flipping the assignment. Deterministic id + get-then-set keeps
+      // replays from duplicating or clobbering a finding already closed.
       const findingCreated = await ensureExpiryFinding(
         db,
         projectId,
@@ -183,7 +210,65 @@ async function checkExpiredPpeInner(
       );
       if (findingCreated) findingsCreated += 1;
 
-      // Flip status so the next pass doesn't re-notify.
+      if (claimOutcome === 'claimed') {
+        // Deterministic in-app notification doc so retries never duplicate UI alerts.
+        await db
+          .collection('projects')
+          .doc(projectId)
+          .collection('notifications')
+          .doc(findingId)
+          .set(
+            {
+              kind: 'ppe.expired',
+              createdAt: nowIso,
+              read: false,
+              title: 'EPP vencido',
+              body: `Vence el EPP "${a.eppItemName ?? 'sin nombre'}" para ${a.workerName ?? a.workerId ?? 'un trabajador'}.`,
+              assignmentId: assignmentDoc.id,
+              workerId: a.workerId ?? null,
+              eppItemId: a.eppItemId ?? null,
+            },
+            { merge: true },
+          );
+
+        // Notify supervisors BEFORE flipping status so a crash or total FCM
+        // outage leaves the assignment `active` for the next sweep to retry.
+        try {
+          const pushResult = await notifySupervisors({
+            projectId,
+            payload: {
+              title: 'EPP vencido',
+              body: `${a.eppItemName ?? 'EPP'} para ${a.workerName ?? a.workerId ?? 'trabajador'} venció el ${a.expiresAt}.`,
+              data: {
+                kind: 'ppe.expired',
+                assignmentId: assignmentDoc.id,
+                workerId: a.workerId ?? '',
+              },
+            },
+            db,
+            messaging,
+          });
+          if (pushResult.failed > 0 && pushResult.notified === 0) {
+            logger.warn('ppe_expiry.notify_all_failed', {
+              assignmentId: assignmentDoc.id,
+              failed: pushResult.failed,
+            });
+            continue;
+          }
+          notified += pushResult.notified;
+        } catch (err) {
+          logger.warn('ppe_expiry.notify_failed', {
+            assignmentId: assignmentDoc.id,
+            err: String(err),
+          });
+          continue;
+        }
+
+        await markEscalationDelivered(markerRef, markerPayload, now);
+      }
+
+      // Flip status only after delivery is recorded (or on crash-recovery when
+      // claimOutcome === 'already-delivered' before the previous flip committed).
       await assignmentDoc.ref.update({
         status: 'expired',
         expiredDetectedAt: nowIso,
@@ -252,51 +337,6 @@ async function checkExpiredPpeInner(
         projectId,
         timestamp: nowIso,
       });
-
-      // In-app notification doc so the supervisor sees the alert in the
-      // dashboard even if push is silenced / muted.
-      await db
-        .collection('projects')
-        .doc(projectId)
-        .collection('notifications')
-        .add({
-          kind: 'ppe.expired',
-          createdAt: nowIso,
-          read: false,
-          title: 'EPP vencido',
-          body: `Vence el EPP "${a.eppItemName ?? 'sin nombre'}" para ${a.workerName ?? a.workerId ?? 'un trabajador'}.`,
-          assignmentId: assignmentDoc.id,
-          workerId: a.workerId ?? null,
-          eppItemId: a.eppItemId ?? null,
-        });
-
-      // Best-effort supervisor push. Failures here must NOT abort the
-      // scan — the audit row + in-app notif still went out.
-      try {
-        const pushResult = await notifySupervisors({
-          projectId,
-          payload: {
-            title: 'EPP vencido',
-            body: `${a.eppItemName ?? 'EPP'} para ${a.workerName ?? a.workerId ?? 'trabajador'} venció el ${a.expiresAt}.`,
-            data: {
-              kind: 'ppe.expired',
-              assignmentId: assignmentDoc.id,
-              workerId: a.workerId ?? '',
-            },
-          },
-          db,
-          messaging,
-        });
-        notified += pushResult.notified;
-      } catch (err) {
-        // The push is best-effort (the audit row + UI notification doc are
-        // the reliable channels), so a per-assignment failure must not abort
-        // the scan — but log it so the FCM failure rate stays observable.
-        logger.warn('ppe_expiry.notify_failed', {
-          assignmentId: assignmentDoc.id,
-          err: String(err),
-        });
-      }
         }
 
         if (assignSnap.docs.length < assignmentLimit) break;
