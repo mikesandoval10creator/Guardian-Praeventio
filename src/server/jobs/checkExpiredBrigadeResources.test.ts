@@ -45,11 +45,13 @@ interface ProjectSeed {
   tenantId?: string;
   resources: ResourceSeed[];
   findings?: FindingSeed[];
+  /** Pre-existing escalation markers (claim/delivery replay scenarios). */
+  markers?: Array<{ id: string; data: Record<string, unknown> }>;
 }
 
 function makeFakeDb(projects: ProjectSeed[]) {
   const auditAdded: any[] = [];
-  const notificationsAdded: Array<{ projectId: string; data: any }> = [];
+  const notificationsAdded: Array<{ projectId: string; id?: string; data: any }> = [];
   const resourceUpdates: Array<{
     projectId: string;
     resourceId: string;
@@ -57,19 +59,86 @@ function makeFakeDb(projects: ProjectSeed[]) {
   }> = [];
   const findingsSet: Array<{ projectId: string; id: string; data: any }> = [];
   const brigadePathsQueried: string[] = [];
+  const markers = new Map<string, Record<string, unknown>>();
+  for (const p of projects) {
+    for (const m of p.markers ?? []) {
+      markers.set(`${p.id}/${m.id}`, { ...m.data });
+    }
+  }
+
+  const makeMarkerRef = (projectId: string, markerId: string) => {
+    const key = `${projectId}/${markerId}`;
+    return {
+      __markerKey: key,
+      get: async () => {
+        const stored = markers.get(key);
+        return {
+          exists: stored !== undefined,
+          data: () => (stored ? { ...stored } : undefined),
+        };
+      },
+      set: async (data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+        const prev = opts?.merge ? markers.get(key) ?? {} : {};
+        markers.set(key, { ...prev, ...data });
+      },
+      create: async (data: Record<string, unknown>) => {
+        if (markers.has(key)) {
+          const err = new Error(`Document already exists: ${key}`) as Error & { code: number };
+          err.code = 6;
+          throw err;
+        }
+        markers.set(key, { ...data });
+      },
+    };
+  };
 
   const db: any = {
+    runTransaction: async (fn: (tx: any) => Promise<unknown>) => {
+      const tx = {
+        get: async (ref: any) => ref.get(),
+        create: (ref: any, data: Record<string, unknown>) => {
+          const key = ref.__markerKey as string;
+          if (markers.has(key)) {
+            const err = new Error(`Document already exists: ${key}`) as Error & { code: number };
+            err.code = 6;
+            throw err;
+          }
+          markers.set(key, { ...data });
+        },
+        set: (ref: any, data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+          const key = ref.__markerKey as string;
+          const prev = opts?.merge ? markers.get(key) ?? {} : {};
+          markers.set(key, { ...prev, ...data });
+        },
+      };
+      return await fn(tx);
+    },
     collection(name: string) {
       if (name === 'projects') {
+        let projectLimit = projects.length;
+        let projectCursor: string | null = null;
         return {
-          limit() {
+          orderBy() {
+            return this;
+          },
+          startAfter(doc: { id: string }) {
+            projectCursor = doc.id;
+            return this;
+          },
+          limit(value: number) {
+            projectLimit = value;
             return this;
           },
           get: async () => ({
-            docs: projects.map((p) => ({
-              id: p.id,
-              data: () => (p.tenantId ? { tenantId: p.tenantId } : {}),
-            })),
+            docs: projects
+              .slice()
+              .sort((a, b) => a.id.localeCompare(b.id))
+              .filter((p) => !projectCursor || p.id > projectCursor)
+              .slice(0, projectLimit)
+              .map((p) => ({
+                id: p.id,
+                data: () => (p.tenantId ? { tenantId: p.tenantId } : {}),
+              })),
           }),
           doc(projectId: string) {
             const proj = projects.find((p) => p.id === projectId);
@@ -81,6 +150,25 @@ function makeFakeDb(projects: ProjectSeed[]) {
                       notificationsAdded.push({ projectId, data });
                       return { id: 'notif_' + notificationsAdded.length };
                     },
+                    doc: (notifId: string) => ({
+                      set: async (data: any, opts?: { merge?: boolean }) => {
+                        const existing = notificationsAdded.find(
+                          (n) => n.projectId === projectId && n.id === notifId,
+                        );
+                        if (existing) {
+                          existing.data = opts?.merge
+                            ? { ...existing.data, ...data }
+                            : data;
+                        } else {
+                          notificationsAdded.push({ projectId, id: notifId, data });
+                        }
+                      },
+                    }),
+                  };
+                }
+                if (sub === 'expiry_escalation_markers') {
+                  return {
+                    doc: (markerId: string) => makeMarkerRef(projectId, markerId),
                   };
                 }
                 if (sub === 'findings') {
@@ -130,19 +218,33 @@ function makeFakeDb(projects: ProjectSeed[]) {
           (p) => p.id === projectId && (p.tenantId ?? p.id) === tenantId,
         );
         let docTypeFilter: string | null = null;
+        let resourceLimit = (proj?.resources ?? []).length;
+        let resourceCursor: string | null = null;
         const builder: any = {
           where(_field: string, _op: string, value: string) {
             docTypeFilter = value;
             return builder;
           },
-          limit() {
+          orderBy() {
+            return builder;
+          },
+          startAfter(doc: { id: string }) {
+            resourceCursor = doc.id;
+            return builder;
+          },
+          limit(value: number) {
+            resourceLimit = value;
             return builder;
           },
           get: async () => {
             const docs = (proj?.resources ?? [])
+              .slice()
+              .sort((a, b) => a.id.localeCompare(b.id))
               .filter((r) =>
                 docTypeFilter === null ? true : r.data.docType === docTypeFilter,
               )
+              .filter((r) => !resourceCursor || r.id > resourceCursor)
+              .slice(0, resourceLimit)
               .map((r) => ({
                 id: r.id,
                 data: () => r.data,
@@ -173,6 +275,7 @@ function makeFakeDb(projects: ProjectSeed[]) {
     resourceUpdates,
     findingsSet,
     brigadePathsQueried,
+    markers,
   };
 }
 
@@ -471,8 +574,8 @@ describe('checkExpiredBrigadeResources', () => {
     expect(findingsSet).toHaveLength(1);
   });
 
-  it('does not abort the scan when the supervisor push throws', async () => {
-    const { db, auditAdded, resourceUpdates } = makeFakeDb([
+  it('does not abort the scan when the supervisor push throws (and retries after lease)', async () => {
+    const { db, auditAdded, resourceUpdates, notificationsAdded, findingsSet } = makeFakeDb([
       {
         id: 'p1',
         tenantId: 't1',
@@ -499,23 +602,206 @@ describe('checkExpiredBrigadeResources', () => {
       },
     ]);
 
-    const notify = vi.fn(async () => {
+    const failingNotify = vi.fn(async () => {
       throw new Error('FCM down');
     });
 
+    const first = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: failingNotify,
+      now: () => NOW,
+    });
+
+    expect(first.scanned).toBe(2);
+    expect(first.expired).toBe(0);
+    expect(first.notified).toBe(0);
+    expect(first.findingsCreated).toBe(2);
+    expect(failingNotify).toHaveBeenCalledTimes(2);
+    expect(resourceUpdates).toHaveLength(0);
+    expect(auditAdded).toHaveLength(0);
+    expect(notificationsAdded).toHaveLength(2);
+
+    const recoveringNotify = vi.fn(async () => ({
+      notified: 1,
+      failed: 0,
+      supervisorEmails: ['sup@x.com'],
+    }));
+    const second = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: recoveringNotify,
+      now: () => new Date(NOW.getTime() + 3 * 60_000),
+    });
+
+    expect(second.scanned).toBe(2);
+    expect(second.expired).toBe(2);
+    expect(second.notified).toBe(2);
+    expect(second.findingsCreated).toBe(0);
+    expect(resourceUpdates).toHaveLength(2);
+    expect(auditAdded).toHaveLength(2);
+    expect(findingsSet).toHaveLength(2);
+    expect(notificationsAdded).toHaveLength(2);
+  });
+
+  it('V2/V4: paginates beyond 200 brigade resources in one project without skipping or duplicating', async () => {
+    const resources = Array.from({ length: 205 }, (_, i) => ({
+      id: `res-${String(i).padStart(3, '0')}`,
+      data: {
+        docType: 'resource',
+        kind: i % 2 === 0 ? 'extinguisher' : 'aed',
+        location: `Sector ${i}`,
+        nextExpirationAt: '2026-04-01T00:00:00Z',
+      },
+    }));
+    const { db, resourceUpdates, findingsSet } = makeFakeDb([
+      { id: 'p-big', tenantId: 't-big', resources },
+    ]);
+
     const result = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+      resourceLimit: 200,
+    });
+
+    expect(result.scanned).toBe(205);
+    expect(result.expired).toBe(205);
+    expect(new Set(resourceUpdates.map((u) => u.resourceId)).size).toBe(205);
+    expect(findingsSet).toHaveLength(205);
+  });
+
+  it('V2/V4: paginates beyond 100 projects without skipping expirations', async () => {
+    const projects = Array.from({ length: 101 }, (_, i) => ({
+      id: `project-${String(i).padStart(3, '0')}`,
+      tenantId: `tenant-${i}`,
+      resources: [
+        {
+          id: `res-${String(i).padStart(3, '0')}`,
+          data: {
+            docType: 'resource',
+            kind: 'extinguisher',
+            location: 'Bodega',
+            nextExpirationAt: '2026-04-01T00:00:00Z',
+          },
+        },
+      ],
+    }));
+    const { db, resourceUpdates } = makeFakeDb(projects);
+
+    const result = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      now: () => NOW,
+      projectLimit: 100,
+    });
+
+    expect(result.scanned).toBe(101);
+    expect(result.expired).toBe(101);
+    expect(resourceUpdates).toHaveLength(101);
+  });
+
+  it('V1/V4: simulates pod crash between claim and notify — next sweep after lease re-alerts DEA and stamps expiryFindingAt', async () => {
+    serverWriteNodesMock.mockClear();
+    const { db, auditAdded, resourceUpdates, notificationsAdded, markers } = makeFakeDb([
+      {
+        id: 'p1',
+        tenantId: 't1',
+        resources: [
+          {
+            id: 'r-dea',
+            data: {
+              docType: 'resource',
+              kind: 'aed',
+              location: 'Acceso',
+              nextExpirationAt: '2026-04-01T00:00:00Z',
+            },
+          },
+        ],
+      },
+    ]);
+
+    const crashNotify = vi.fn(async () => {
+      throw new Error('simulated pod crash before delivery');
+    });
+    const run1 = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: crashNotify,
+      now: () => NOW,
+    });
+    expect(run1.expired).toBe(0);
+    expect(resourceUpdates).toHaveLength(0);
+    expect(auditAdded).toHaveLength(0);
+    expect(markers.get('p1/brigade-expiry_r-dea')?.notified).toBe(false);
+
+    // Within 2-minute lease: skipped as in-flight.
+    const okNotify = vi.fn(async () => ({
+      notified: 1,
+      failed: 0,
+      supervisorEmails: ['sup@x.com'],
+    }));
+    const run2 = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: okNotify,
+      now: () => new Date(NOW.getTime() + 30_000),
+    });
+    expect(run2.expired).toBe(0);
+    expect(okNotify).not.toHaveBeenCalled();
+
+    // After lease expires: re-claims, delivers, stamps expiryFindingAt, emits ZK once and audit once.
+    const run3 = await checkExpiredBrigadeResources({
+      getDb: () => db as any,
+      getMessaging: () => ({} as any),
+      notifySupervisors: okNotify,
+      now: () => new Date(NOW.getTime() + 3 * 60_000),
+    });
+    expect(run3.expired).toBe(1);
+    expect(run3.notified).toBe(1);
+    expect(okNotify).toHaveBeenCalledTimes(1);
+    expect(resourceUpdates).toHaveLength(1);
+    expect(auditAdded).toHaveLength(1);
+    expect(notificationsAdded).toHaveLength(1);
+    expect(markers.get('p1/brigade-expiry_r-dea')?.notified).toBe(true);
+    expect(serverWriteNodesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('V1/V4: orders notifySupervisors strictly BEFORE stamping expiryFindingAt', async () => {
+    const { db, resourceUpdates } = makeFakeDb([
+      {
+        id: 'p1',
+        tenantId: 't1',
+        resources: [
+          {
+            id: 'r-order',
+            data: {
+              docType: 'resource',
+              kind: 'fire_hose',
+              location: 'Planta',
+              nextExpirationAt: '2026-04-01T00:00:00Z',
+            },
+          },
+        ],
+      },
+    ]);
+
+    let updatesDuringNotify = -1;
+    const notify = vi.fn(async () => {
+      updatesDuringNotify = resourceUpdates.length;
+      return { notified: 1, failed: 0, supervisorEmails: ['sup@x.com'] };
+    });
+
+    await checkExpiredBrigadeResources({
       getDb: () => db as any,
       getMessaging: () => ({} as any),
       notifySupervisors: notify,
       now: () => NOW,
     });
 
-    expect(result.scanned).toBe(2);
-    expect(result.expired).toBe(2);
-    expect(result.notified).toBe(0);
-    expect(result.findingsCreated).toBe(2);
-    expect(resourceUpdates).toHaveLength(2);
-    expect(auditAdded).toHaveLength(2);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(updatesDuringNotify).toBe(0);
+    expect(resourceUpdates).toHaveLength(1);
   });
 });
 
