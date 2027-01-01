@@ -4,14 +4,14 @@
 // bypassed the server and wrote directly from the browser to Firestore without
 // `auditServerEvent`. Every endpoint enforces:
 //   - rejectAgentHeaderOnEmergency (ADR-0021)
+//   - emergencyWriteLimiter (express-rate-limit before auth/DB)
 //   - verifyAuth + rejectAgentIdentityOnEmergency
-//   - emergencyWriteLimiter (per-uid express-rate-limit)
 //   - Zod schema validation
 //   - assertProjectMember
 //   - auditServerEvent (server-sourced audit_logs)
 
 import { Router, type Request } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { verifyAuth } from '../middleware/verifyAuth.js';
@@ -27,7 +27,7 @@ import {
 } from './emergency.js';
 
 export const emergencyWriteLimiterKey = (req: Request): string =>
-  req.user?.uid ?? '__emergency_write_limiter_no_uid__';
+  req.user?.uid || ipKeyGenerator(req.ip ?? '') || '__emergency_write_limiter_no_uid__';
 
 export const emergencyWriteLimiter = rateLimit({
   windowMs: 60_000,
@@ -55,9 +55,9 @@ type EmergencyMessageInput = z.infer<typeof emergencyMessageSchema>;
 
 router.post(
   '/messages',
+  emergencyWriteLimiter,
   verifyAuth,
   rejectAgentIdentityOnEmergency,
-  emergencyWriteLimiter,
   validate(emergencyMessageSchema),
   async (req, res) => {
     const input = req.body as EmergencyMessageInput;
@@ -115,9 +115,9 @@ type EmergencyChatInput = z.infer<typeof emergencyChatSchema>;
 
 router.post(
   '/chat',
+  emergencyWriteLimiter,
   verifyAuth,
   rejectAgentIdentityOnEmergency,
-  emergencyWriteLimiter,
   validate(emergencyChatSchema),
   async (req, res) => {
     const input = req.body as EmergencyChatInput;
@@ -172,9 +172,9 @@ type EmergencySafetyInput = z.infer<typeof emergencySafetySchema>;
 
 router.post(
   '/safety',
+  emergencyWriteLimiter,
   verifyAuth,
   rejectAgentIdentityOnEmergency,
-  emergencyWriteLimiter,
   validate(emergencySafetySchema),
   async (req, res) => {
     const input = req.body as EmergencySafetyInput;
@@ -239,9 +239,9 @@ type EmergencyPlanInput = z.infer<typeof emergencyPlanSchema>;
 
 router.post(
   '/plans',
+  emergencyWriteLimiter,
   verifyAuth,
   rejectAgentIdentityOnEmergency,
-  emergencyWriteLimiter,
   validate(emergencyPlanSchema),
   async (req, res) => {
     const input = req.body as EmergencyPlanInput;
@@ -311,9 +311,9 @@ type EmergencyProtocolInput = z.infer<typeof emergencyProtocolSchema>;
 
 router.post(
   '/protocols',
+  emergencyWriteLimiter,
   verifyAuth,
   rejectAgentIdentityOnEmergency,
-  emergencyWriteLimiter,
   validate(emergencyProtocolSchema),
   async (req, res) => {
     const input = req.body as EmergencyProtocolInput;
@@ -397,9 +397,9 @@ type BrigadeAssignmentInput = z.infer<typeof brigadeAssignmentSchema>;
 
 router.post(
   '/brigade-assignments',
+  emergencyWriteLimiter,
   verifyAuth,
   rejectAgentIdentityOnEmergency,
-  emergencyWriteLimiter,
   validate(brigadeAssignmentSchema),
   async (req, res) => {
     const input = req.body as BrigadeAssignmentInput;
