@@ -45,6 +45,7 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { NodeType, type RiskNode } from '../types';
 import { generateExecutiveSummary } from '../services/geminiService';
 import { computeExecutiveScorecards } from '../services/analytics/executiveScorecard';
+import { CausalClosurePanel } from '../components/zettelkasten/CausalClosurePanel';
 import { cacheAIResponse, getCachedAIResponse } from '../utils/pwa-offline';
 import { logger } from '../utils/logger';
 
@@ -198,6 +199,10 @@ export function ExecutiveDashboard() {
   const allRisks = useMemo(
     () => nodes.filter((n) => n.type === NodeType.RISK),
     [nodes],
+  );
+  const projectNamesById = useMemo(
+    () => Object.fromEntries(projects.map((p) => [p.id, p.name])),
+    [projects],
   );
 
   const { recentIncidents, incidentTrendDirection, incidentTrend } = useMemo(() => {
@@ -657,6 +662,14 @@ export function ExecutiveDashboard() {
         </div>
 
       </div>
+
+      {/* Z5-ter: Índice de Cierre Causal PDCA */}
+      <CausalClosurePanel
+        nodes={nodes}
+        projectNamesById={projectNamesById}
+        onNavigate={(path) => navigate(path)}
+        testId="executive-causal-closure"
+      />
     </div>
   );
 }
