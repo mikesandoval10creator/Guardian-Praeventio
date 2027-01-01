@@ -34,6 +34,12 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
@@ -516,12 +522,77 @@ export function Visitors() {
   return <ProjectVisitors key={JSON.stringify([user.uid, selectedProject?.id ?? null])} ownerUid={user.uid} />;
 }
 
+export interface VisitorsZkSummary {
+  total: number;
+  accessCredentials: number;
+  odiInductions: number;
+  zoneAlerts: number;
+}
+
+const VISITORS_ACCESS_KINDS = new Set([
+  'visitor-induction',
+  'subcontractor-credential',
+  'worker-profile',
+]);
+
+const VISITORS_ODI_KINDS = new Set([
+  'derecho-saber',
+  'derecho-saber-recibido',
+  'odi-obligacion-informar',
+  'training-induccion',
+]);
+
+const VISITORS_ZONE_ALERT_KINDS = new Set([
+  'geofence-breach-entry',
+  'geofence-restricted-zone-violation',
+  'vision-detection-zone-intrusion',
+]);
+
+export function summarizeVisitorsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): VisitorsZkSummary {
+  let accessCredentials = 0;
+  let odiInductions = 0;
+  let zoneAlerts = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (VISITORS_ACCESS_KINDS.has(kind)) {
+      accessCredentials += 1;
+    } else if (VISITORS_ODI_KINDS.has(kind)) {
+      odiInductions += 1;
+    } else if (VISITORS_ZONE_ALERT_KINDS.has(kind)) {
+      zoneAlerts += 1;
+    }
+  }
+
+  return {
+    total: accessCredentials + odiInductions + zoneAlerts,
+    accessCredentials,
+    odiInductions,
+    zoneAlerts,
+  };
+}
+
 function ProjectVisitors({ ownerUid }: { ownerUid: string }) {
   const beginRequest = useVisitorRequests(ownerUid);
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const visitorsZkSummary = useMemo(
+    () => summarizeVisitorsZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
   const [formOpen, setFormOpen] = useState(false);
   const [ackVisitor, setAckVisitor] = useState<Visitor | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -726,6 +797,32 @@ function ProjectVisitors({ ownerUid }: { ownerUid: string }) {
             : t('visitors.page.newVisit', 'Nueva visita')}
         </button>
       </header>
+
+      {visitorsZkSummary.total > 0 && (
+        <div
+          data-testid="visitors-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Visitas y Accesos ({visitorsZkSummary.total})
+          </span>
+          {visitorsZkSummary.accessCredentials > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Inducciones/Credenciales: {visitorsZkSummary.accessCredentials}
+            </span>
+          )}
+          {visitorsZkSummary.odiInductions > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              ODI DS 44/2024: {visitorsZkSummary.odiInductions}
+            </span>
+          )}
+          {visitorsZkSummary.zoneAlerts > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Alertas geocerca/zona: {visitorsZkSummary.zoneAlerts}
+            </span>
+          )}
+        </div>
+      )}
 
       {error && (
         <div

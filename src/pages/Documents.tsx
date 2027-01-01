@@ -23,6 +23,12 @@ import {
 } from 'lucide-react';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { db, serverTimestamp } from '../services/firebase';
 import { collection, addDoc, deleteDoc, doc } from 'firebase/firestore';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -55,9 +61,77 @@ interface Document {
 import { useNavigate } from 'react-router-dom';
 import { logger } from '../utils/logger';
 
+export interface DocumentsZkSummary {
+  total: number;
+  laborRecords: number;
+  medicalRecords: number;
+  sgiGovernance: number;
+}
+
+const DOCS_LABOR_KINDS = new Set([
+  'contrato-trabajador',
+  'finiquito-trabajador',
+  'reglamento-interno',
+  'mof-manual-organizacion-funciones',
+  'organigrama-prevencion',
+]);
+
+const DOCS_MEDICAL_KINDS = new Set([
+  'historial-medico-pre-ocupacional',
+  'historial-medico-ocupacional',
+  'historial-medico-egreso',
+]);
+
+const DOCS_GOVERNANCE_KINDS = new Set([
+  'matriz-legal-aplicable',
+  'matriz-aspectos-ambientales',
+  'procedimiento-trabajo-seguro',
+  'instructivo-tarea',
+  'estandar-operacional',
+]);
+
+export function summarizeDocumentsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): DocumentsZkSummary {
+  let laborRecords = 0;
+  let medicalRecords = 0;
+  let sgiGovernance = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (DOCS_LABOR_KINDS.has(kind)) {
+      laborRecords += 1;
+    } else if (DOCS_MEDICAL_KINDS.has(kind)) {
+      medicalRecords += 1;
+    } else if (DOCS_GOVERNANCE_KINDS.has(kind)) {
+      sgiGovernance += 1;
+    }
+  }
+
+  return {
+    total: laborRecords + medicalRecords + sgiGovernance,
+    laborRecords,
+    medicalRecords,
+    sgiGovernance,
+  };
+}
+
 export function Documents() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const docsZkSummary = useMemo(
+    () => summarizeDocumentsZkNodes(zkNodes, selectedProject?.id),
+    [zkNodes, selectedProject?.id],
+  );
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('Todos');
@@ -156,6 +230,32 @@ export function Documents() {
           </button>
         </div>
       </div>
+
+      {docsZkSummary.total > 0 && (
+        <div
+          data-testid="documents-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Documental ({docsZkSummary.total})
+          </span>
+          {docsZkSummary.laborRecords > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Laboral/RIOHS: {docsZkSummary.laborRecords}
+            </span>
+          )}
+          {docsZkSummary.medicalRecords > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Hitos médicos: {docsZkSummary.medicalRecords}
+            </span>
+          )}
+          {docsZkSummary.sgiGovernance > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Procedimientos/Matrices: {docsZkSummary.sgiGovernance}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

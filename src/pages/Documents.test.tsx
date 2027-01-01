@@ -52,6 +52,9 @@ let mockProject: { id: string; name: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockProject }),
 }));
+vi.mock('../hooks/useRiskEngine', () => ({
+  useRiskEngine: () => ({ nodes: [] }),
+}));
 
 vi.mock('../hooks/useFirestoreCollection', () => ({
   useFirestoreCollection: () => ({ data: [], loading: false }),

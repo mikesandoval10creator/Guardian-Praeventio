@@ -23,8 +23,8 @@
 // de poder pasar (lo cual gatea explícitamente la decisión).
 
 import { describe, it, expect } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 const repoRoot = process.cwd();
 const exists = (rel: string) => existsSync(resolve(repoRoot, rel));
@@ -127,5 +127,57 @@ describe('§2.28 — no hay caller productivo de /api/photogrammetry en src/', (
       // tampoco la sección de jobs debe construir el URL al server.
       expect(content!).not.toMatch(/'\/api\/photogrammetry\/jobs/);
     }
+  });
+});
+
+function walkProductionSource(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkProductionSource(full, out);
+    } else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('§2.28 — A8-bis: aislamiento de directorios huérfanos en infra/ (sin borrar)', () => {
+  it('src/, server.ts, package.json y deploy.yml tienen 0 referencias activas a infra/modal-photogrammetry o infra/photogrammetry-worker', () => {
+    const candidates = [
+      ...walkProductionSource(resolve(repoRoot, 'src')),
+      resolve(repoRoot, 'server.ts'),
+      resolve(repoRoot, 'package.json'),
+      resolve(repoRoot, '.github/workflows/deploy.yml'),
+    ];
+    const offending: string[] = [];
+    for (const abs of candidates) {
+      if (!existsSync(abs)) continue;
+      // Strip comments so explanatory §2.28 deprecation notes (e.g. server.ts:77) pass.
+      const code = readFileSync(abs, 'utf8').replace(
+        /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+        (match) => (match.startsWith('//') || match.startsWith('/*') ? '' : match),
+      );
+      if (/\b(?:modal-photogrammetry|photogrammetry-worker)\b/.test(code)) {
+        offending.push(abs.replace(repoRoot, '').replace(/\\/g, '/').replace(/^\//, ''));
+      }
+    }
+    expect(offending).toEqual([]);
+  });
+
+  it('los 2 workers vivos de infra/ (dwg-converter y usdz-converter) siguen presentes', () => {
+    expect(exists('infra/dwg-converter')).toBe(true);
+    expect(exists('infra/usdz-converter')).toBe(true);
+  });
+
+  it('server.ts no referencia env vars MODAL_* ni PHOTOGRAMMETRY_WORKER_*', () => {
+    const serverSrc = read('server.ts');
+    expect(serverSrc, 'server.ts must exist').not.toBeNull();
+    expect(serverSrc!).not.toMatch(/\bMODAL_SUBMIT_URL\b/);
+    expect(serverSrc!).not.toMatch(/\bMODAL_STATUS_URL\b/);
+    expect(serverSrc!).not.toMatch(/\bMODAL_TOKEN\b/);
+    expect(serverSrc!).not.toMatch(/\bPHOTOGRAMMETRY_WORKER_URL\b/);
+    expect(serverSrc!).not.toMatch(/\bPHOTOGRAMMETRY_WORKER_TOKEN\b/);
   });
 });

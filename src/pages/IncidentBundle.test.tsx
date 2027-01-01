@@ -4,8 +4,9 @@
 
 import type { ReactElement } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { NodeType, type RiskNode } from '../types';
 import { IncidentBundle } from './IncidentBundle';
 import type {
   IncidentBundleManifest,
@@ -38,11 +39,21 @@ let mockUseBundle: {
   error: Error | null;
 };
 
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-router-dom')>();
+  return {
+    ...actual,
+    useNavigate: () => mockNavigate,
+  };
+});
+
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+let mockZkNodes: RiskNode[] = [];
 vi.mock('../hooks/useRiskEngine', () => ({
-  useRiskEngine: () => ({ nodes: [] }),
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 vi.mock('../contexts/FirebaseContext', () => ({
   useFirebase: () => ({
@@ -79,6 +90,8 @@ beforeEach(() => {
   mockSelectedProject = null;
   mockIsOnline = true;
   mockUseBundle = { data: null, loading: false, error: null };
+  mockZkNodes = [];
+  mockNavigate.mockReset();
 });
 
 function fixtureManifest(): IncidentBundleManifest {
@@ -167,5 +180,62 @@ describe('<IncidentBundle /> page wrapper (Fase F.3)', () => {
     mockUseBundle = { data: { manifest: fixtureManifest() }, loading: false, error: null };
     renderAtPath(<IncidentBundle />, '/incidents/inc-1/bundle');
     expect(screen.getByTestId('incident-bundle-offline-chip')).toBeInTheDocument();
+  });
+
+  it('Z4: navega a lessons, incidents/report y corrective-actions desde la franja ZK', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena' };
+    mockUseBundle = { data: { manifest: fixtureManifest() }, loading: false, error: null };
+    mockZkNodes = [
+      {
+        id: 'n1',
+        projectId: 'p-1',
+        type: NodeType.INCIDENT,
+        title: 'n1',
+        description: '',
+        tags: [],
+        connections: [],
+        metadata: { canonicalKind: 'incident-reported' },
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+      },
+      {
+        id: 'n2',
+        projectId: 'p-1',
+        type: NodeType.DOCUMENT,
+        title: 'n2',
+        description: '',
+        tags: [],
+        connections: [],
+        metadata: { canonicalKind: 'diat' },
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+      },
+      {
+        id: 'n3',
+        projectId: 'p-1',
+        type: NodeType.RISK,
+        title: 'n3',
+        description: '',
+        tags: [],
+        connections: [],
+        metadata: { canonicalKind: 'plan-accion-correctivo' },
+        createdAt: '2026-12-31T00:00:00.000Z',
+        updatedAt: '2026-12-31T00:00:00.000Z',
+      },
+    ];
+
+    renderAtPath(<IncidentBundle />, '/incidents/inc-1/bundle');
+    expect(screen.getByTestId('incident-bundle-zk-summary')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('incident-bundle-zk-action-pdca'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/lessons');
+
+    fireEvent.click(screen.getByTestId('incident-bundle-zk-action-filings'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/incidents/report');
+
+    fireEvent.click(screen.getByTestId('incident-bundle-zk-action-capa'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/corrective-actions');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(3);
   });
 });
