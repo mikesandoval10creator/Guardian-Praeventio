@@ -3,12 +3,12 @@
 // Tests for `idempotencyKey()` middleware. Six branches mirror the
 // behavior contract pinned in idempotencyKey.ts:
 //
-//   1. Header absent           â†’ handler runs, NO cache write.
-//   2. First request with key  â†’ handler runs, response cached.
-//   3. Second request same key â†’ cached response replayed, handler NOT called.
-//   4. scope='uid' isolation   â†’ uid A's key does NOT serve uid B's request.
-//   5. TTL expired             â†’ handler re-runs, cache row refreshed.
-//   6. Concurrent first calls  â†’ only ONE write commits (transaction race).
+//   1. Header absent           → handler runs, NO cache write.
+//   2. First request with key  → handler runs, response cached.
+//   3. Second request same key → cached response replayed, handler NOT called.
+//   4. scope='uid' isolation   → uid A's key does NOT serve uid B's request.
+//   5. TTL expired             → handler re-runs, cache row refreshed.
+//   6. Concurrent first calls  → only ONE write commits (transaction race).
 //
 // We use vitest + an in-memory Firestore double — same pattern as
 // idempotency.test.ts — to keep the tests hermetic. The middleware accepts
@@ -25,7 +25,7 @@ import {
   IDEMPOTENCY_STATE_IN_FLIGHT,
 } from './idempotencyKey.js';
 
-// â”€â”€ In-memory Firestore double â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── In-memory Firestore double ────────────────────────────────────────────
 //
 // Mirrors the minimal surface used by idempotencyKey: collection().doc()
 // .get()/.set(), plus runTransaction() with tx.get()/tx.set(). We model
@@ -127,6 +127,8 @@ function buildApp(opts: {
   ttlSec?: number;
   scope?: 'uid' | 'tenant';
   inFlightStaleMs?: number;
+  requiredForAgents?: boolean;
+  userExtras?: Record<string, unknown>;
   uid: string;
   handler: (req: express.Request, res: express.Response) => void;
   now?: () => Date;
@@ -138,13 +140,14 @@ function buildApp(opts: {
     '/test',
     // Stand-in for verifyAuth: hard-wire the uid into req.user.
     (req, _res, next) => {
-      req.user = { uid: opts.uid };
+      req.user = { uid: opts.uid, ...(opts.userExtras ?? {}) } as express.Request['user'];
       next();
     },
     idempotencyKey({
       ttlSec: opts.ttlSec,
       scope: opts.scope,
       inFlightStaleMs: opts.inFlightStaleMs,
+      requiredForAgents: opts.requiredForAgents,
       firestore: opts.firestore,
       now: opts.now,
     }),
@@ -161,7 +164,7 @@ describe('idempotencyKey middleware', () => {
     vi.restoreAllMocks();
   });
 
-  // â”€â”€ Test 1 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Test 1 ────────────────────────────────────────────────────────────
   it('passes through with no caching when Idempotency-Key header is absent', async () => {
     const { fs, collections } = makeFakeFirestore();
     const { app, calls } = buildApp({
@@ -183,7 +186,7 @@ describe('idempotencyKey middleware', () => {
     expect(calls.count).toBe(2);
   });
 
-  // â”€â”€ Test 2 + 3 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Test 2 + 3 ────────────────────────────────────────────────────────
   it('first request with key runs handler+caches; second request replays without running handler', async () => {
     const { fs, collections } = makeFakeFirestore();
     const { app, calls } = buildApp({
@@ -215,7 +218,7 @@ describe('idempotencyKey middleware', () => {
     expect(calls.count).toBe(1);
   });
 
-  // â”€â”€ Test 4 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Test 4 ────────────────────────────────────────────────────────────
   it('scope=uid isolates: same key from a different uid does NOT replay', async () => {
     const { fs, collections } = makeFakeFirestore();
 
@@ -250,7 +253,7 @@ describe('idempotencyKey middleware', () => {
     expect(collections.get(IDEMPOTENCY_CACHE_COLLECTION)?.size).toBe(2);
   });
 
-  // â”€â”€ Test 5 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Test 5 ────────────────────────────────────────────────────────────
   it('TTL-expired entry causes the handler to run again and cache to refresh', async () => {
     const { fs, collections } = makeFakeFirestore();
     let currentMs = 1_000_000;
@@ -291,7 +294,7 @@ describe('idempotencyKey middleware', () => {
     expect(collections.get(IDEMPOTENCY_CACHE_COLLECTION)?.size).toBe(1);
   });
 
-  // â”€â”€ Test 6 â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Test 6 ────────────────────────────────────────────────────────────
   it('two near-concurrent requests with same key: only ONE cache write commits', async () => {
     const { fs, collections } = makeFakeFirestore();
 
@@ -325,7 +328,7 @@ describe('idempotencyKey middleware', () => {
     expect(collections.get(IDEMPOTENCY_CACHE_COLLECTION)?.size).toBe(1);
   });
 
-  // â”€â”€ Bonus: fingerprint mismatch (Stripe-style 422) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ── Bonus: fingerprint mismatch (Stripe-style 422) ────────────────────
   it('returns 422 when same key is reused with different request body', async () => {
     const { fs } = makeFakeFirestore();
     const { app } = buildApp({
@@ -400,5 +403,119 @@ describe('idempotencyKey middleware', () => {
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('idempotency_in_flight');
     expect(calls.count).toBe(0);
+  });
+
+  it('A8: rejects agent caller without Idempotency-Key with 400 when requiredForAgents is true', async () => {
+    const { fs } = makeFakeFirestore();
+    const { app, calls } = buildApp({
+      firestore: () => fs,
+      uid: 'agent-1',
+      requiredForAgents: true,
+      userExtras: { isAgent: true, agentKeyId: 'agk-1' },
+      handler: (_req, res) => res.status(200).json({ ok: true }),
+    });
+
+    const res = await request(app).post('/test').send({ action: 'sync' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('idempotency_key_required_for_agent');
+    expect(calls.count).toBe(0);
+  });
+
+  it('A8: rejects x-agent-key header without Idempotency-Key when requiredForAgents is true', async () => {
+    const { fs } = makeFakeFirestore();
+    const { app, calls } = buildApp({
+      firestore: () => fs,
+      uid: 'u1',
+      requiredForAgents: true,
+      handler: (_req, res) => res.status(200).json({ ok: true }),
+    });
+
+    const res = await request(app)
+      .post('/test')
+      .set('x-agent-key', 'agk_live_12345')
+      .send({ action: 'sync' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('idempotency_key_required_for_agent');
+    expect(calls.count).toBe(0);
+  });
+
+  it('A8: allows agent caller with Idempotency-Key and replays cached response', async () => {
+    const { fs } = makeFakeFirestore();
+    const { app, calls } = buildApp({
+      firestore: () => fs,
+      uid: 'agent-1',
+      requiredForAgents: true,
+      userExtras: { isAgent: true },
+      handler: (_req, res) => res.status(200).json({ ok: true, n: calls.count }),
+    });
+
+    const first = await request(app)
+      .post('/test')
+      .set('Idempotency-Key', 'agent-key-1')
+      .send({ action: 'sync' });
+    expect(first.status).toBe(200);
+    expect(calls.count).toBe(1);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const replay = await request(app)
+      .post('/test')
+      .set('Idempotency-Key', 'agent-key-1')
+      .send({ action: 'sync' });
+    expect(replay.status).toBe(200);
+    expect(replay.headers['idempotent-replayed']).toBe('true');
+    expect(calls.count).toBe(1);
+  });
+
+  it('A8: keeps human callers optional even when requiredForAgents is true', async () => {
+    const { fs } = makeFakeFirestore();
+    const { app, calls } = buildApp({
+      firestore: () => fs,
+      uid: 'human-1',
+      requiredForAgents: true,
+      handler: (_req, res) => res.status(200).json({ ok: true }),
+    });
+
+    const res = await request(app).post('/test').send({ action: 'sync' });
+    expect(res.status).toBe(200);
+    expect(calls.count).toBe(1);
+  });
+
+  it('A8: fails closed (503) for agents on Firestore outage when requiredForAgents is true, while default routes stay fail-open', async () => {
+    const brokenFs = {
+      collection: () => ({
+        doc: () => ({
+          get: async () => {
+            throw new Error('firestore_down');
+          },
+        }),
+      }),
+    };
+
+    const agentApp = buildApp({
+      firestore: () => brokenFs,
+      uid: 'agent-1',
+      requiredForAgents: true,
+      userExtras: { isAgent: true },
+      handler: (_req, res) => res.status(200).json({ ok: true }),
+    });
+    const agentRes = await request(agentApp.app)
+      .post('/test')
+      .set('Idempotency-Key', 'k-outage')
+      .send({ action: 'sync' });
+    expect(agentRes.status).toBe(503);
+    expect(agentRes.body.error).toBe('idempotency_store_unavailable');
+    expect(agentApp.calls.count).toBe(0);
+
+    const emergencyApp = buildApp({
+      firestore: () => brokenFs,
+      uid: 'u1',
+      handler: (_req, res) => res.status(200).json({ ok: true }),
+    });
+    const emergencyRes = await request(emergencyApp.app)
+      .post('/test')
+      .set('Idempotency-Key', 'k-outage')
+      .send({ sos: true });
+    expect(emergencyRes.status).toBe(200);
+    expect(emergencyApp.calls.count).toBe(1);
   });
 });
