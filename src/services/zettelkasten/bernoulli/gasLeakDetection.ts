@@ -2,6 +2,8 @@
 // A.5 — Detección de fugas en redes de gas industrial vía desviación Bernoulli.
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
+import { dynamicPressure, staticPressureDelta } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards';
 
 const G_M_S2 = 9.80665; // NIST standard gravity
 
@@ -82,4 +84,66 @@ export function generateGasLeakNode(
     connections: [networkPointA.id, networkPointB.id, gasType.id],
     references: ['DS 66/2007', 'NCh Elec.4/2003', 'ANSI/API 1109'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría física en red de gas
+ * (`gasleak-q-dynamic`, `gasleak-dp-static`, `gasleak-q-flow`).
+ * Puro y validado con `finiteGuards` (sin auto-persistencia, Audit-P07).
+ */
+export function generateGasLeakTelemetryNodes(
+  networkPointA: PipeNetworkPoint,
+  networkPointB: PipeNetworkPoint,
+  gasType: GasType,
+  pipeAreaM2 = 0.01,
+): RiskNodePayload[] {
+  assertFinite(networkPointA.pressurePa, 'networkPointA.pressurePa');
+  assertFinite(networkPointA.velocityMs, 'networkPointA.velocityMs');
+  assertFinite(networkPointA.heightM, 'networkPointA.heightM');
+  assertFinite(networkPointB.pressurePa, 'networkPointB.pressurePa');
+  assertFinite(networkPointB.velocityMs, 'networkPointB.velocityMs');
+  assertFinite(networkPointB.heightM, 'networkPointB.heightM');
+  assertFinite(gasType.densityKgM3, 'gasType.densityKgM3');
+  assertFinite(pipeAreaM2, 'pipeAreaM2');
+  if (gasType.densityKgM3 <= 0 || pipeAreaM2 <= 0) return [];
+
+  const qDynamicPa = dynamicPressure(gasType.densityKgM3, networkPointA.velocityMs);
+  const dpStaticPa = staticPressureDelta(
+    gasType.densityKgM3,
+    networkPointA.velocityMs,
+    networkPointB.velocityMs,
+  );
+  const flowM3S = Math.abs(networkPointA.velocityMs) * pipeAreaM2;
+  const refs = ['DS 66/2007', 'NCh Elec.4/2003', 'ANSI/API 1109'];
+  const conns = [networkPointA.id, networkPointB.id, gasType.id];
+
+  return [
+    {
+      title: 'Presión dinámica en red de gas industrial',
+      description: `Tramo ${networkPointA.id} → ${networkPointB.id}: q = ${qDynamicPa.toFixed(1)} Pa (${gasType.id}).`,
+      type: 'gasleak-q-dynamic',
+      severity: 'low',
+      metadata: { qDynamicPa, velocityMs: networkPointA.velocityMs, densityKgM3: gasType.densityKgM3 },
+      connections: conns,
+      references: refs,
+    },
+    {
+      title: 'Diferencial estático ΔP en red de gas',
+      description: `Tramo ${networkPointA.id} → ${networkPointB.id}: ΔP = ${dpStaticPa.toFixed(1)} Pa.`,
+      type: 'gasleak-dp-static',
+      severity: 'low',
+      metadata: { dpStaticPa, pressureAPa: networkPointA.pressurePa, pressureBPa: networkPointB.pressurePa },
+      connections: conns,
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico en tramo de gas',
+      description: `Tramo ${networkPointA.id} → ${networkPointB.id}: Q = ${flowM3S.toFixed(4)} m³/s (A=${pipeAreaM2} m²).`,
+      type: 'gasleak-q-flow',
+      severity: 'low',
+      metadata: { flowM3S, pipeAreaM2, lelVolPercent: gasType.lelVolPercent },
+      connections: conns,
+      references: refs,
+    },
+  ];
 }

@@ -2,7 +2,8 @@
 // A.4 — Monitoreo de espacios confinados: gradiente de presión HVAC.
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { staticPressureDelta } from '../../physics/bernoulliEngine';
+import { dynamicPressure, staticPressureDelta } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards';
 
 const AIR_DENSITY_KG_M3 = 1.225; // NIST air
 
@@ -86,4 +87,63 @@ export function generateConfinedSpaceVentNode(
     connections: [space.id],
     references: ['DS 594 Art. 35', 'DS 594 Art. 61', 'DS 132 Art. 74', 'OSHA 29 CFR 1910.146'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría física para ventilación de
+ * espacio confinado (`hvac-q-dynamic`, `hvac-dp-static`, `hvac-q-flow`).
+ * Puro y validado con `finiteGuards` (sin auto-persistencia, Audit-P07).
+ */
+export function generateConfinedSpaceTelemetryNodes(
+  space: ConfinedSpace,
+  extractor: ConfinedExtractor,
+  contaminant: ContaminantSensor,
+): RiskNodePayload[] {
+  assertFinite(space.volumeM3, 'space.volumeM3');
+  assertFinite(space.contaminantRelDensity, 'space.contaminantRelDensity');
+  assertFinite(extractor.extractionVelocityMs, 'extractor.extractionVelocityMs');
+  assertFinite(extractor.intakeVelocityMs, 'extractor.intakeVelocityMs');
+  assertFinite(extractor.flowRateM3S, 'extractor.flowRateM3S');
+  assertFinite(contaminant.measuredDeltaPPa, 'contaminant.measuredDeltaPPa');
+  if (space.volumeM3 <= 0 || extractor.flowRateM3S <= 0) return [];
+
+  const rhoEffective = AIR_DENSITY_KG_M3 * Math.max(space.contaminantRelDensity, 0.5);
+  const qDynamicPa = dynamicPressure(rhoEffective, extractor.extractionVelocityMs);
+  const dpStaticPa = staticPressureDelta(
+    rhoEffective,
+    extractor.intakeVelocityMs,
+    extractor.extractionVelocityMs,
+  );
+  const ach = (extractor.flowRateM3S * 3600) / space.volumeM3;
+  const refs = ['DS 594 Art. 35', 'DS 594 Art. 61', 'DS 132 Art. 74', 'OSHA 29 CFR 1910.146'];
+
+  return [
+    {
+      title: 'Presión dinámica de extracción HVAC',
+      description: `Espacio ${space.id}: q = ${qDynamicPa.toFixed(1)} Pa (v=${extractor.extractionVelocityMs.toFixed(2)} m/s).`,
+      type: 'hvac-q-dynamic',
+      severity: 'low',
+      metadata: { spaceId: space.id, qDynamicPa, rhoEffective, extractionVelocityMs: extractor.extractionVelocityMs },
+      connections: [space.id],
+      references: refs,
+    },
+    {
+      title: 'Gradiente estático ΔP en espacio confinado',
+      description: `Espacio ${space.id}: ΔP = ${dpStaticPa.toFixed(1)} Pa (sensor ${contaminant.measuredDeltaPPa.toFixed(1)} Pa).`,
+      type: 'hvac-dp-static',
+      severity: dpStaticPa <= 0 ? 'high' : 'low',
+      metadata: { spaceId: space.id, dpStaticPa, measuredDeltaPPa: contaminant.measuredDeltaPPa },
+      connections: [space.id],
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico de renovación HVAC',
+      description: `Espacio ${space.id}: Q = ${extractor.flowRateM3S.toFixed(3)} m³/s (ACH=${ach.toFixed(1)}).`,
+      type: 'hvac-q-flow',
+      severity: ach < MIN_ACH ? 'high' : 'low',
+      metadata: { spaceId: space.id, flowRateM3S: extractor.flowRateM3S, ach },
+      connections: [space.id],
+      references: refs,
+    },
+  ];
 }
