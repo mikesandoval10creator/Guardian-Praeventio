@@ -319,7 +319,14 @@ export function createEventsStreamRouter(
 ): Router {
   const router = Router();
   const authMiddleware = deps.authMiddleware ?? verifyAuth;
-  const rateLimitMiddleware = deps.rateLimitMiddleware ?? eventsStreamLimiter;
+  const routeLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: Request) =>
+      req.user?.uid ?? ipKeyGenerator(req.ip ?? '127.0.0.1'),
+  });
   const getDb = deps.getDb ?? (() => getFirestore() as unknown as MinimalProjectsDb);
   const assertMember = deps.assertMember ?? assertProjectMember;
   const subscribeProjectEvents =
@@ -352,7 +359,7 @@ export function createEventsStreamRouter(
     '/stream',
     rejectQueryAuthTokens,
     authMiddleware,
-    rateLimitMiddleware,
+    routeLimiter,
     async (req: Request, res: Response) => {
       const callerUid = req.user?.uid;
       if (!callerUid) {
