@@ -27,7 +27,8 @@ const SERVER_TS = join(process.cwd(), 'server.ts');
 // Routers deliberately not mounted in server.ts. Keep this list SHORT and
 // justified — every entry is a documented exception, not a TODO.
 const INTENTIONALLY_UNMOUNTED: Record<string, string> = {
-  // (empty) — as of 2026-06-01 every default-Router route module is mounted.
+  emergencyAuditedWrites:
+    'OLA 0 · V6-a sub-router staged ahead of V6-b mount under /api/emergency (src/server/routes/emergency.ts).',
 };
 
 /** Route modules that default-export an Express Router. */
