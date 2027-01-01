@@ -76,10 +76,13 @@ import {
   // production function (Request → string) that the mutation-coverage tests
   // below exercise directly.
   uidOrIpKey as prodUidOrIpKey,
+  actorRateLimitKey,
+  DEFAULT_GEMINI_DAILY_GLOBAL_CAP,
   ipOnlyKey,
   googlePlayWebhookKey,
   b2dFreeKey,
 } from '../../server/middleware/limiters.js';
+import { __internals as quotaInternals } from '../../services/observability/quotaTracker.js';
 
 function buildAppWithLimiter(limiter: express.RequestHandler): Express {
   const app = express();
@@ -643,23 +646,56 @@ describe('geminiGlobalDailyLimiter — 18th wave Bucket A: global cap, 503 statu
     expect((after as any)?.totalHits).toBe(1);
   });
 
-  it('GEMINI_DAILY_GLOBAL_CAP default — fresh import lands max=1000 when env unset', async () => {
-    // We can't re-import the singleton without `vi.resetModules()`, but
-    // we CAN load a sibling copy that mirrors the same parseInt fallback
-    // chain and assert the default is 1000. This pins the
-    // `parseInt(... ?? '1000', 10)` StringLiteral / numeric literal
-    // mutations on line 179 of limiters.ts.
+  it('GEMINI_DAILY_GLOBAL_CAP default — lands max=10000 and exceeds gold tier ceiling (AgentOS A1)', async () => {
+    expect(DEFAULT_GEMINI_DAILY_GLOBAL_CAP).toBe(10_000);
+    expect(DEFAULT_GEMINI_DAILY_GLOBAL_CAP).toBeGreaterThanOrEqual(
+      quotaInternals.TIER_CEILINGS.gold.requestsPerDay,
+    );
     const mirrored = parseInt(
-      process.env.GEMINI_DAILY_GLOBAL_CAP ?? '1000',
+      process.env.GEMINI_DAILY_GLOBAL_CAP ?? String(DEFAULT_GEMINI_DAILY_GLOBAL_CAP),
       10,
     );
     if (process.env.GEMINI_DAILY_GLOBAL_CAP === undefined) {
-      expect(mirrored).toBe(1000);
+      expect(mirrored).toBe(10_000);
     } else {
-      // Env was set in CI — assert it's a positive integer at least.
       expect(mirrored).toBeGreaterThan(0);
       expect(Number.isInteger(mirrored)).toBe(true);
     }
+  });
+
+  it('actorRateLimitKey isolates agent callers from human uid buckets (AgentOS A1)', () => {
+    const makeReq = (opts: {
+      uid?: string;
+      agentId?: string;
+      headers?: Record<string, string>;
+    }) =>
+      ({
+        user: opts.uid ? { uid: opts.uid } : undefined,
+        agentKey: opts.agentId ? { id: opts.agentId } : undefined,
+        ip: '203.0.113.9',
+        header: (name: string) => opts.headers?.[name.toLowerCase()],
+      }) as unknown as Request;
+
+    expect(actorRateLimitKey(makeReq({ uid: 'human-1' }))).toBe('human-1');
+    expect(
+      actorRateLimitKey(makeReq({ uid: 'human-1', agentId: 'agent-99' })),
+    ).toBe('agent:agent-99');
+    expect(
+      actorRateLimitKey(
+        makeReq({
+          uid: 'human-1',
+          headers: { 'x-agent-key': 'agk_test_000000000000' },
+        }),
+      ),
+    ).toBe('agent:agk_test_000');
+    expect(
+      actorRateLimitKey(
+        makeReq({
+          uid: 'human-1',
+          headers: { authorization: 'Bearer agk_live_000000000000' },
+        }),
+      ),
+    ).toBe('agent:agk_live_000');
   });
 });
 

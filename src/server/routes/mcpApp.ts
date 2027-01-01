@@ -1,8 +1,10 @@
 import {Router,type Request} from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { type Store } from 'express-rate-limit';
 import {getFirestore} from 'firebase-admin/firestore';
 import {verifyAuth} from '../middleware/verifyAuth.js';
 import {auditServerEvent} from '../middleware/auditLog.js';
+import {actorRateLimitKey,makeIaRateLimitStore} from '../middleware/limiters.js';
+import {checkAgentQuotaLimit} from '../../services/agentQuota/agentQuotaService.js';
 import {ProjectMembershipError} from '../../services/auth/projectMembership.js';
 import {appMcpRequest,withinAppMcpBudget} from '../../services/mcp/appBridgeContract.js';
 import {retrieveNativeNormative} from '../rag/publicLawReader.js';
@@ -18,9 +20,18 @@ function takeSlot(active:Set<string>,uid:string){
  return()=>{active.delete(uid);};
 }
 
-export function createMcpAppRouter(deps:{getDb:()=>AdminFirestoreLike;retrieveNormative:NormativeRetriever;audit:typeof auditServerEvent}={getDb:()=>getFirestore(),retrieveNormative:retrieveNativeNormative,audit:auditServerEvent}){
+function mcpActorKey(req:Request):string{
+ if(req.agentKey?.id)return `agent:${req.agentKey.id}`;
+ const agentHeader=typeof req.header==='function'?req.header('x-agent-key'):undefined;
+ if(agentHeader&&agentHeader.trim().length>0)return actorRateLimitKey(req);
+ const auth=typeof req.header==='function'?(req.header('authorization')??''):'';
+ if(auth.startsWith('Bearer agk_'))return actorRateLimitKey(req);
+ return req.user?.uid??'invalid';
+}
+
+export function createMcpAppRouter(deps:{getDb:()=>AdminFirestoreLike;retrieveNormative:NormativeRetriever;audit:typeof auditServerEvent;rateLimitStore?:Store}={getDb:()=>getFirestore(),retrieveNormative:retrieveNativeNormative,audit:auditServerEvent}){
  const router=Router();const active=new Set<string>();
- const limiter=rateLimit({windowMs:60_000,limit:6,keyGenerator:req=>req.user?.uid??'invalid',standardHeaders:true,legacyHeaders:false,message:{error:'mcp_rate_limited'}});
+ const limiter=rateLimit({windowMs:60_000,limit:6,keyGenerator:mcpActorKey,standardHeaders:true,legacyHeaders:false,message:{error:'mcp_rate_limited'},store:deps.rateLimitStore??makeIaRateLimitStore('mcp-app:')});
  router.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
  router.post('/project',verifyAuth,limiter,async(req,res)=>{
   if(process.env.PRAEVENTIO_MCP_APP_DISABLED==='1')return res.status(503).json({error:'mcp_app_disabled'});
@@ -28,7 +39,15 @@ export function createMcpAppRouter(deps:{getDb:()=>AdminFirestoreLike;retrieveNo
   const parsed=appMcpRequest.safeParse(req.body);
   if(!parsed.success||!withinAppMcpBudget(req.body))return res.status(400).json({error:'invalid_mcp_request'});
   const uid=req.user?.uid;if(!uid)return res.status(401).json({error:'unauthorized'});
-  const release=takeSlot(active,uid);
+  if(req.agentKey){
+   const agentQuota=await checkAgentQuotaLimit(req.agentKey);
+   if(!agentQuota.allowed){
+    if(agentQuota.reason==='agent_paused')return res.status(403).json({error:'agent_key_paused'});
+    return res.status(429).json({error:'agent_quota_exceeded',reason:agentQuota.reason});
+   }
+  }
+  const slotKey=req.agentKey?.id||req.header('x-agent-key')?mcpActorKey(req):uid;
+  const release=takeSlot(active,slotKey);
   if(!release)return res.status(429).json({error:'mcp_busy'});
   const controller=new AbortController();
   const onClose=()=>{if(!res.writableEnded)controller.abort();};res.on('close',onClose);

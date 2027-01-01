@@ -87,4 +87,25 @@ describe('authenticated application → actual MCP SDK bridge',()=>{
  it.each([{projectId:'p1',action:'listRecords',tenantId:'t2'},{projectId:'../p1',action:'catalog'},{projectId:'p1',action:'tools/call',name:'writeNode'},{projectId:'p1',action:'catalog',url:'http://localhost'},{projectId:'p1',action:'searchNormative',query:'x'}])('rejects payload/scope/URL injection %j',async body=>{const h=fixture();expect((await h.call(body)).status).toBe(400);expect(h.reads).toEqual([]);});
  it('fails closed on an unstamped tenant project and sanitizes infrastructure failures',async()=>{const h=fixture();delete h.docs['projects/p1'].tenantId;expect((await h.call({projectId:'p1',action:'listRecords'})).status).toBe(409);});
  it('enforces six per-user attempts across fresh SDK sessions',async()=>{const h=fixture();for(let i=0;i<6;i++)expect((await h.call({projectId:'p1',action:'catalog'})).status).toBe(200);expect((await h.call({projectId:'p1',action:'catalog'})).status).toBe(429);});
+ it('isolates agent x-agent-key rate limit from human uid and invokes injected store',async()=>{
+  const hits=new Map<string,number>();
+  const store={
+   increment:vi.fn(async(key:string)=>{const next=(hits.get(key)??0)+1;hits.set(key,next);return{totalHits:next,resetTime:new Date(Date.now()+60_000)};}),
+   decrement:vi.fn(async()=>undefined),
+   resetKey:vi.fn(async(key:string)=>{hits.delete(key);}),
+  };
+  const h=fixture();
+  const app=express();app.use(express.json());
+  app.use('/api/mcp',createMcpAppRouter({getDb:()=>h.db,retrieveNormative:h.retrieve,audit:h.audit,rateLimitStore:store}));
+  for(let i=0;i<6;i++){
+   const res=await request(app).post('/api/mcp/project').set('Authorization','Bearer fixture-u1').set('x-agent-key','agk_test_loop_01').send({projectId:'p1',action:'catalog'});
+   expect(res.status).toBe(200);
+  }
+  const blocked=await request(app).post('/api/mcp/project').set('Authorization','Bearer fixture-u1').set('x-agent-key','agk_test_loop_01').send({projectId:'p1',action:'catalog'});
+  expect(blocked.status).toBe(429);
+  // Human caller with same uid remains completely unaffected
+  const humanRes=await request(app).post('/api/mcp/project').set('Authorization','Bearer fixture-u1').send({projectId:'p1',action:'catalog'});
+  expect(humanRes.status).toBe(200);
+  expect(store.increment).toHaveBeenCalled();
+ });
 });

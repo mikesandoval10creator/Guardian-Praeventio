@@ -94,6 +94,30 @@ export function makeIaRateLimitStore(prefix: string): Store | undefined {
 // not. See limiters.test.ts for the per-branch coverage.
 // ─────────────────────────────────────────────────────────────────────────
 
+/** Default global daily Gemini cap (AgentOS A1): 10,000 req/day (5× gold
+ *  tier ceiling of 2,000) so a single gold tenant cannot 503 the platform. */
+export const DEFAULT_GEMINI_DAILY_GLOBAL_CAP = 10_000;
+
+/** Actor-aware bucket key (AgentOS A1): isolates agent callers (`req.agentKey`,
+ *  `x-agent-key`, or `Bearer agk_*`) from the human `req.user.uid` bucket so
+ *  a runaway agent loop never locks out the human user. */
+export function actorRateLimitKey(req: Request): string {
+  if (req.agentKey?.id) {
+    return `agent:${req.agentKey.id}`;
+  }
+  const agentHeader =
+    typeof req.header === 'function' ? req.header('x-agent-key') : undefined;
+  if (agentHeader && agentHeader.trim().length > 0) {
+    return `agent:${agentHeader.trim().slice(0, 12)}`;
+  }
+  const auth =
+    typeof req.header === 'function' ? (req.header('authorization') ?? '') : '';
+  if (auth.startsWith('Bearer agk_')) {
+    return `agent:${auth.slice('Bearer '.length, 'Bearer '.length + 12)}`;
+  }
+  return uidOrIpKey(req);
+}
+
 /** Per-uid bucket key; falls back to an IPv6-safe IP key, then 'anonymous'.
  *  Used by limiters mounted AFTER verifyAuth (uid is normally present). */
 export function uidOrIpKey(req: Request): string {
@@ -127,7 +151,7 @@ export function b2dFreeKey(req: Request): string {
 export const geminiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
-  keyGenerator: uidOrIpKey,
+  keyGenerator: actorRateLimitKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Límite de consultas IA alcanzado. Intenta de nuevo en 15 minutos.' },
@@ -297,10 +321,11 @@ export const googlePlayWebhookLimiter = rateLimit({
 export const zettelkastenWriteLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
-  keyGenerator: uidOrIpKey,
+  keyGenerator: actorRateLimitKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Demasiadas escrituras de nodos. Intenta de nuevo en 15 minutos.' },
+  store: makeIaRateLimitStore('zk-write-uid:'),
 });
 
 // Sprint 33 — per-uid rate limiter for POST /api/ai/feedback. The global
@@ -317,10 +342,11 @@ export const zettelkastenWriteLimiter = rateLimit({
 export const aiFeedbackLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
   max: 30,
-  keyGenerator: uidOrIpKey,
+  keyGenerator: actorRateLimitKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'ai_feedback_rate_limited', retryAfterMs: 5 * 60 * 1000 },
+  store: makeIaRateLimitStore('ai-feedback-uid:'),
 });
 
 // Per-uid rate limiter for the ERP sync mock (POST /api/erp/sync).
@@ -331,10 +357,11 @@ export const aiFeedbackLimiter = rateLimit({
 export const erpSyncLimiter = rateLimit({
   windowMs: 60_000,
   max: 30,
-  keyGenerator: uidOrIpKey,
+  keyGenerator: actorRateLimitKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'rate_limited' },
+  store: makeIaRateLimitStore('erp-sync-uid:'),
 });
 
 // Durable outbox sync is Firestore traffic, not AI generation. A separate
@@ -404,7 +431,10 @@ export const b2dFreeLimiter = rateLimit({
 // `gemini-global-bucket`) cuente contra un único contador en Firestore.
 export const geminiGlobalDailyLimiter = rateLimit({
   windowMs: 24 * 60 * 60 * 1000, // 24h sliding window
-  max: parseInt(process.env.GEMINI_DAILY_GLOBAL_CAP ?? '1000', 10),
+  max: parseInt(
+    process.env.GEMINI_DAILY_GLOBAL_CAP ?? String(DEFAULT_GEMINI_DAILY_GLOBAL_CAP),
+    10,
+  ),
   // KEY: shared key so ALL traffic counts against the same bucket
   keyGenerator: () => 'gemini-global-bucket',
   standardHeaders: true,

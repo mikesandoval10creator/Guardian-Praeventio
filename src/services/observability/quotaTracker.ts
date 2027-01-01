@@ -22,7 +22,7 @@
 //   • bronze   →   100 req/day,  $5  USD/day
 //   • silver   →   500 req/day,  $25 USD/day
 //   • gold     →  2000 req/day,  $100 USD/day
-//   • diamond  →   unlimited (alert if > $500 USD/day)
+//   • diamond  →  25000 req/day, $1000 USD/day (configurable hard cap via env; soft alert at $500 USD/day)
 //
 // Idempotency: `trackGeminiUsage` runs inside a Firestore transaction so
 // retries by upstream (e.g. Express auto-retry, Sentry rehydration) do
@@ -31,6 +31,11 @@
 // increments — caller is responsible for at-most-once semantics.
 
 import { logger } from '../../utils/logger.js';
+import {
+  checkAgentQuotaLimit,
+  type AgentKeyRecord,
+  type AgentQuotaDenyReason,
+} from '../agentQuota/agentQuotaService.js';
 
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
@@ -53,10 +58,10 @@ export interface QuotaUsage {
 export interface QuotaCheck {
   allowed: boolean;
   usage: QuotaUsage;
-  /** Daily request limit for the tier (Infinity for diamond). */
+  /** Daily request limit for the tier (or active agent key ceiling). */
   limit: number;
   /** When `allowed=false`, a short slug describing why. */
-  reason?: 'requests_exceeded' | 'cost_exceeded';
+  reason?: 'requests_exceeded' | 'cost_exceeded' | AgentQuotaDenyReason;
 }
 
 /** Daily ceiling per tier (requests + USD cost). */
@@ -65,17 +70,43 @@ interface TierCeiling {
   costUsdPerDay: number;
 }
 
+/** Soft alert threshold for diamond tier (USD/day) — see runbook. */
+export const DIAMOND_ALERT_THRESHOLD_USD = 500;
+
+/** Configurable hard caps for diamond tier (AgentOS A1 — no unbounded spend). */
+export const DEFAULT_DIAMOND_HARD_CAP_REQUESTS = 25_000;
+export const DEFAULT_DIAMOND_HARD_CAP_USD = 1_000;
+
+function parsePositiveEnvNumber(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function getDiamondHardCaps(): TierCeiling {
+  return {
+    requestsPerDay: parsePositiveEnvNumber(
+      process.env.DIAMOND_HARD_CAP_REQUESTS,
+      DEFAULT_DIAMOND_HARD_CAP_REQUESTS,
+    ),
+    costUsdPerDay: parsePositiveEnvNumber(
+      process.env.DIAMOND_HARD_CAP_USD,
+      DEFAULT_DIAMOND_HARD_CAP_USD,
+    ),
+  };
+}
+
 const TIER_CEILINGS: Record<QuotaTier, TierCeiling> = {
   bronze: { requestsPerDay: 100, costUsdPerDay: 5 },
   silver: { requestsPerDay: 500, costUsdPerDay: 25 },
   gold: { requestsPerDay: 2000, costUsdPerDay: 100 },
-  // Diamond is "unlimited" — but we still surface a soft alert threshold
-  // so cost overruns are visible to ops. Hard ceiling stays Infinity.
-  diamond: { requestsPerDay: Number.POSITIVE_INFINITY, costUsdPerDay: Number.POSITIVE_INFINITY },
+  // Diamond enforces finite hard caps (configurable via DIAMOND_HARD_CAP_*)
+  // while still logging a soft alert at DIAMOND_ALERT_THRESHOLD_USD ($500).
+  diamond: {
+    requestsPerDay: DEFAULT_DIAMOND_HARD_CAP_REQUESTS,
+    costUsdPerDay: DEFAULT_DIAMOND_HARD_CAP_USD,
+  },
 };
-
-/** Soft alert threshold for diamond tier (USD/day) — see runbook. */
-export const DIAMOND_ALERT_THRESHOLD_USD = 500;
 
 const COLLECTION = 'quota_usage';
 const IDEMPOTENCY_SUBCOLLECTION = 'idempotency';
@@ -242,7 +273,7 @@ export async function trackGeminiUsage(
 export async function checkQuotaLimit(
   tenantId: string,
   tier: string,
-  options: { date?: string } = {},
+  options: { date?: string; agentKey?: AgentKeyRecord } = {},
 ): Promise<QuotaCheck> {
   if (!tenantId || typeof tenantId !== 'string') {
     throw new TypeError('quotaTracker.checkQuotaLimit: tenantId required');
@@ -250,7 +281,33 @@ export async function checkQuotaLimit(
 
   const date = options.date ?? todayUtc();
   const normalizedTier = normalizeTier(tier);
-  const ceiling = TIER_CEILINGS[normalizedTier];
+  const ceiling =
+    normalizedTier === 'diamond'
+      ? getDiamondHardCaps()
+      : TIER_CEILINGS[normalizedTier];
+
+  if (options.agentKey) {
+    const agentCheck = await checkAgentQuotaLimit(options.agentKey, { date });
+    if (!agentCheck.allowed) {
+      const docRef = getFirestore().collection(COLLECTION).doc(quotaDocId(tenantId, date));
+      const snap = await docRef.get();
+      const usage: QuotaUsage = snap.exists
+        ? {
+            tenantId,
+            date,
+            geminiTokens: (snap.data() as Partial<QuotaUsage>)?.geminiTokens ?? 0,
+            geminiRequests: (snap.data() as Partial<QuotaUsage>)?.geminiRequests ?? 0,
+            geminiCostUsd: (snap.data() as Partial<QuotaUsage>)?.geminiCostUsd ?? 0,
+          }
+        : emptyUsage(tenantId, date);
+      return {
+        allowed: false,
+        usage,
+        limit: options.agentKey.dailyRequestCap,
+        reason: agentCheck.reason,
+      };
+    }
+  }
 
   const docRef = getFirestore().collection(COLLECTION).doc(quotaDocId(tenantId, date));
   const snap = await docRef.get();
@@ -263,11 +320,6 @@ export async function checkQuotaLimit(
         geminiCostUsd: (snap.data() as Partial<QuotaUsage>)?.geminiCostUsd ?? 0,
       }
     : emptyUsage(tenantId, date);
-
-  // Diamond → no hard ceiling, only soft alert (logged in trackGeminiUsage).
-  if (!Number.isFinite(ceiling.requestsPerDay)) {
-    return { allowed: true, usage, limit: Number.POSITIVE_INFINITY };
-  }
 
   if (usage.geminiRequests >= ceiling.requestsPerDay) {
     return {
