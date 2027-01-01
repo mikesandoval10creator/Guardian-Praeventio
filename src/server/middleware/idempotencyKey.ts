@@ -124,8 +124,45 @@ export interface IdempotencyKeyOptions {
   routeLabel?: string;
   /** Injected clock for tests. */
   now?: () => Date;
+  /**
+   * AgentOS A8: when true, agent callers (x-agent-key, Bearer agk_/pk_, or
+   * req.user.isAgent/agentKeyId) MUST supply an `Idempotency-Key` header (400
+   * fail-closed) and Firestore outages fail closed (503) for agents. Human
+   * callers and routes without this flag (e.g. emergency routes) remain
+   * fail-open.
+   */
+  requiredForAgents?: boolean;
   /** Injected Firestore instance for tests. */
   firestore?: () => Firestore;
+}
+
+/**
+ * AgentOS A8: detect agent/B2D callers from verified identity or agent auth
+ * headers so mutating/costly routes can enforce mandatory Idempotency-Key.
+ */
+export function isAgentIdempotencyCaller(req: Request): boolean {
+  const u = req.user as
+    | { isAgent?: boolean; tokenType?: string; agentKeyId?: string }
+    | undefined;
+  if (
+    u?.isAgent === true ||
+    u?.tokenType === 'agent' ||
+    (typeof u?.agentKeyId === 'string' && u.agentKeyId.length > 0)
+  ) {
+    return true;
+  }
+  const reqWithAgent = req as Request & { agentKey?: unknown };
+  if (reqWithAgent.agentKey) return true;
+  const xAgentKey = req.headers['x-agent-key'];
+  if (typeof xAgentKey === 'string' && xAgentKey.trim().length > 0) return true;
+  const auth =
+    typeof req.headers.authorization === 'string'
+      ? req.headers.authorization.trim()
+      : '';
+  if (auth.startsWith('Bearer agk_') || auth.startsWith('Bearer pk_')) {
+    return true;
+  }
+  return false;
 }
 
 interface CachedResponse {
@@ -247,6 +284,7 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
       ? opts.inFlightStaleMs
       : IN_FLIGHT_STALE_MS;
   const now = opts.now ?? (() => new Date());
+  const requiredForAgents = opts.requiredForAgents === true;
   const firestore = opts.firestore ?? (() => getFirestore());
 
   return async function idempotencyKeyMiddleware(
@@ -257,8 +295,16 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
     const rawKey = (req.headers[IDEMPOTENCY_HEADER] ??
       req.get('Idempotency-Key')) as string | undefined;
 
-    // Header absent â†’ request flows through normally. NO cache write.
+    const failClosedAgent = requiredForAgents && isAgentIdempotencyCaller(req);
+
+    // Header absent → reject agents when requiredForAgents is enabled; humans
+    // and emergency/default routes flow through normally with no cache write.
     if (!rawKey || typeof rawKey !== 'string' || rawKey.trim().length === 0) {
+      if (failClosedAgent) {
+        const routeLabel = opts.routeLabel ?? req.originalUrl ?? req.url ?? 'unknown';
+        logger.warn?.('idempotency_key_missing_for_agent', { route: routeLabel });
+        return res.status(400).json({ error: 'idempotency_key_required_for_agent' });
+      }
       return next();
     }
 
@@ -283,7 +329,7 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
     const db = firestore();
     const ref = db.collection(IDEMPOTENCY_CACHE_COLLECTION).doc(cacheKey);
 
-    // â”€â”€ Step 1: read existing cache entry â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Step 1: read existing cache entry ─────────────────────────────
     let cached: CachedResponse | undefined;
     try {
       const snap = await ref.get();
@@ -341,18 +387,21 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
         }
       }
     } catch (err) {
-      // Cache lookup failed â†’ log+Sentry, fall through and run the handler
+      // Cache lookup failed → log+Sentry, fall through and run the handler
       // normally. Idempotency is a SAFETY net; failing it should never
-      // break the actual request path.
+      // break the actual request path (except fail-closed agent routes).
       logger.warn?.('idempotency_cache_read_failed', {
         route: routeLabel,
         message: (err as Error)?.message,
       });
       sentryCapture(err, { endpoint: 'idempotencyKey.read', tags: { route: routeLabel } });
+      if (failClosedAgent) {
+        return res.status(503).json({ error: 'idempotency_store_unavailable' });
+      }
       return next();
     }
 
-    // â”€â”€ Step 2: cache hit â†’ replay â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Step 2: cache hit → replay ────────────────────────────────────
     if (cached) {
       if (cached.fingerprint !== fingerprint) {
         // Same key, different request body. Stripe returns 422; we mirror.
@@ -380,7 +429,7 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
       return res.status(cached.status).send(cached.body);
     }
 
-    // â”€â”€ Step 3: cache miss â†’ wrap res.json/.send to capture response â”€â”€
+    // ── Step 3: cache miss → wrap res.json/.send to capture response ──
     // We monkey-patch `res.json` and `res.send` on a per-request basis
     // (NOT globally) so the handler stays untouched. Only 2xx responses
     // are cached: a 4xx/5xx is an error we want the client to be allowed
@@ -452,6 +501,9 @@ export function idempotencyKey(opts: IdempotencyKeyOptions = {}) {
         message: (err as Error)?.message,
       });
       sentryCapture(err, { endpoint: 'idempotencyKey.claim', tags: { route: routeLabel } });
+      if (failClosedAgent) {
+        return res.status(503).json({ error: 'idempotency_store_unavailable' });
+      }
       return next();
     }
     if (!claimed) {
