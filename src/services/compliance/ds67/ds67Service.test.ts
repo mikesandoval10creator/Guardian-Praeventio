@@ -179,8 +179,9 @@ describe('createDs67Form', () => {
   it('increments folio sequence across calls', async () => {
     const folioStore = buildFolioStore();
     const formStore = buildFormStore();
-    const a = await createDs67Form(baseInput, { folioStore, formStore });
-    const b = await createDs67Form(baseInput, { folioStore, formStore });
+    const now = () => new Date('2026-05-04T15:00:00.000Z');
+    const a = await createDs67Form(baseInput, { folioStore, formStore, now });
+    const b = await createDs67Form(baseInput, { folioStore, formStore, now });
     expect(a.form.folio).toBe('DS67-2026-praevent-000001');
     expect(b.form.folio).toBe('DS67-2026-praevent-000002');
   });
