@@ -5,11 +5,13 @@
 // `auditServerEvent`. Every endpoint enforces:
 //   - rejectAgentHeaderOnEmergency (ADR-0021)
 //   - verifyAuth + rejectAgentIdentityOnEmergency
+//   - emergencyWriteLimiter (per-uid express-rate-limit)
 //   - Zod schema validation
 //   - assertProjectMember
 //   - auditServerEvent (server-sourced audit_logs)
 
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { verifyAuth } from '../middleware/verifyAuth.js';
@@ -23,6 +25,19 @@ import {
   rejectAgentHeaderOnEmergency,
   rejectAgentIdentityOnEmergency,
 } from './emergency.js';
+
+export const emergencyWriteLimiterKey = (req: Request): string =>
+  req.user?.uid ?? '__emergency_write_limiter_no_uid__';
+
+export const emergencyWriteLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 60,
+  keyGenerator: emergencyWriteLimiterKey,
+  skip: () => process.env.E2E_MODE === '1' && process.env.NODE_ENV !== 'production',
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'too_many_emergency_writes' },
+});
 
 const router = Router();
 router.use(rejectAgentHeaderOnEmergency);
@@ -42,6 +57,7 @@ router.post(
   '/messages',
   verifyAuth,
   rejectAgentIdentityOnEmergency,
+  emergencyWriteLimiter,
   validate(emergencyMessageSchema),
   async (req, res) => {
     const input = req.body as EmergencyMessageInput;
@@ -101,6 +117,7 @@ router.post(
   '/chat',
   verifyAuth,
   rejectAgentIdentityOnEmergency,
+  emergencyWriteLimiter,
   validate(emergencyChatSchema),
   async (req, res) => {
     const input = req.body as EmergencyChatInput;
@@ -157,6 +174,7 @@ router.post(
   '/safety',
   verifyAuth,
   rejectAgentIdentityOnEmergency,
+  emergencyWriteLimiter,
   validate(emergencySafetySchema),
   async (req, res) => {
     const input = req.body as EmergencySafetyInput;
@@ -223,6 +241,7 @@ router.post(
   '/plans',
   verifyAuth,
   rejectAgentIdentityOnEmergency,
+  emergencyWriteLimiter,
   validate(emergencyPlanSchema),
   async (req, res) => {
     const input = req.body as EmergencyPlanInput;
@@ -294,6 +313,7 @@ router.post(
   '/protocols',
   verifyAuth,
   rejectAgentIdentityOnEmergency,
+  emergencyWriteLimiter,
   validate(emergencyProtocolSchema),
   async (req, res) => {
     const input = req.body as EmergencyProtocolInput;
@@ -379,6 +399,7 @@ router.post(
   '/brigade-assignments',
   verifyAuth,
   rejectAgentIdentityOnEmergency,
+  emergencyWriteLimiter,
   validate(brigadeAssignmentSchema),
   async (req, res) => {
     const input = req.body as BrigadeAssignmentInput;
