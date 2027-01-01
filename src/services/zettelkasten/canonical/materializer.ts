@@ -24,6 +24,7 @@ import { ACCEPTED_NODE_TYPE_IDS } from '../nodeTypes.js';
 import { resolveCanonicalKind } from '../canonicalKindAlias.js';
 import { resolveGraphLayer, type GraphLayer } from '../graphLayer.js';
 import { OHS_NORMATIVA_NODES } from '../families/ohsNormativaNodeRegistry.js';
+import { PHYSICS_NODES } from '../families/physicsNodeRegistry.js';
 export { resolveCanonicalKind } from '../canonicalKindAlias.js';
 export type { GraphLayer } from '../graphLayer.js';
 
@@ -726,6 +727,11 @@ export const BERNOULLI_TYPE_TO_NODE_TYPE: Readonly<Record<string, string>> = {
   // PR F8-1 (Ola 4) — Catálogo OHS & Normativa (80 tipos `norma-*`).
   // Evita que las normas sembradas caigan al fallback 'Riesgo'.
   ...Object.fromEntries(OHS_NORMATIVA_NODES.map((n) => [n.id, 'Normativa'])),
+  // PR Z2 (OLA 1) — 45 nodos canónicos de telemetría Bernoulli (-q-dynamic, -dp-static, -q-flow).
+  // Las 15 `*-alert` ya tienen entrada explícita arriba y conservan su mapeo.
+  ...Object.fromEntries(
+    PHYSICS_NODES.filter((n) => !n.id.endsWith('-alert')).map((n) => [n.id, 'Higiene']),
+  ),
 };
 
 export function bernoulliTypeToCanonicalNodeType(t: string): string {
