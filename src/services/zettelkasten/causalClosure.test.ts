@@ -1,20 +1,27 @@
 import { describe, it, expect } from 'vitest';
 import type { RiskNode } from '../../types';
-import type { ZkEdge } from './edges.js';
+import type { ZkEdge } from './edges';
 import {
   computeCausalClosure,
   computeProjectCausalClosures,
-} from './causalClosure.js';
+} from './causalClosure';
 
-function makeNode(overrides: Partial<RiskNode> & Record<string, unknown>): RiskNode {
+function makeNode(
+  overrides: Omit<Partial<RiskNode>, 'type'> & { type?: string } & Record<string, unknown>,
+): RiskNode {
+  const { type, ...rest } = overrides;
   return {
     id: String(overrides.id ?? 'n-1'),
-    type: (overrides.type ?? 'INCIDENT') as RiskNode['type'],
+    type: (type ?? 'INCIDENT') as RiskNode['type'],
     title: String(overrides.title ?? 'Nodo'),
     description: String(overrides.description ?? ''),
+    tags: [],
+    metadata: {},
+    connections: [],
     createdAt: String(overrides.createdAt ?? '2026-12-15T10:00:00.000Z'),
-    ...overrides,
-  } as RiskNode;
+    updatedAt: String(overrides.updatedAt ?? '2026-12-15T10:00:00.000Z'),
+    ...rest,
+  } as unknown as RiskNode;
 }
 
 function makeEdge(
@@ -28,10 +35,13 @@ function makeEdge(
     fromNodeId,
     toNodeId,
     type,
+    inverseType: 'references' as ZkEdge['inverseType'],
+    createdBy: 'test-user',
+    tenantId: 'tenant-test',
     weight: 1,
     projectId,
     createdAt: '2026-12-15T10:00:00.000Z',
-  } as ZkEdge;
+  };
 }
 
 describe('computeCausalClosure (Z5-ter)', () => {
