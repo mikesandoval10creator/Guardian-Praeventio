@@ -2,7 +2,12 @@
 // B.8 — Cargas de viento en estructuras (wrap NCh 432).
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { windLoadOnSurface, windSpeedKmhToMs } from '../../physics/bernoulliEngine';
+import {
+  dynamicPressure,
+  windLoadOnSurface,
+  windSpeedKmhToMs,
+} from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards.js';
 
 const AIR_DENSITY_KG_M3 = 1.225;
 
@@ -21,8 +26,6 @@ export interface NChLimit {
   /** Fuerza máxima admisible declarada (N). */
   maxForceN: number;
 }
-
-import { assertFinite } from './finiteGuards.js';
 
 /**
  * Genera nodo cuando `F = Cp·½ρv²·A` supera el límite NCh 432 declarado.
@@ -71,4 +74,80 @@ export function generateStructuralWindNode(
     connections: [structure.id],
     references: ['NCh 432 Of.71'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para carga estructural
+ * de viento (`windload-q-dynamic`, `windload-dp-static`, `windload-q-flow`).
+ * Función pura con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateStructuralWindTelemetryNodes(
+  structure: Structure,
+  weather: StructWeather,
+  nchLimit: NChLimit,
+): RiskNodePayload[] {
+  assertFinite(structure.areaM2, 'structure.areaM2');
+  assertFinite(structure.pressureCoefficient, 'structure.pressureCoefficient');
+  assertFinite(weather.windKmh, 'weather.windKmh');
+  assertFinite(nchLimit.maxForceN, 'nchLimit.maxForceN');
+
+  if (structure.areaM2 <= 0 || nchLimit.maxForceN <= 0) return [];
+  if (weather.windKmh <= 0) return [];
+
+  const vMs = windSpeedKmhToMs(weather.windKmh);
+  const qDynamicPa = dynamicPressure(AIR_DENSITY_KG_M3, vMs);
+  const dpStaticPa = qDynamicPa * structure.pressureCoefficient;
+  const qFlowM3S = structure.areaM2 * vMs;
+  const forceN = windLoadOnSurface(
+    structure.areaM2,
+    vMs,
+    structure.pressureCoefficient,
+    AIR_DENSITY_KG_M3,
+  );
+  const severity: RiskNodeSeverity = forceN > nchLimit.maxForceN ? 'high' : 'info';
+  const refs = ['NCh 432 Of.71'];
+  const connections = [structure.id];
+
+  return [
+    {
+      title: 'Presión dinámica de viento NCh 432 sobre estructura',
+      description: `Estructura ${structure.id}: q=${qDynamicPa.toFixed(1)} Pa (v=${weather.windKmh} km/h).`,
+      type: 'windload-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        vMs,
+        airDensityKgM3: AIR_DENSITY_KG_M3,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático sobre fachada estructural',
+      description: `Estructura ${structure.id}: ΔP=${dpStaticPa.toFixed(1)} Pa (Cp=${structure.pressureCoefficient}).`,
+      type: 'windload-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        pressureCoefficient: structure.pressureCoefficient,
+        forceN,
+        maxForceN: nchLimit.maxForceN,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico de viento incidente en estructura',
+      description: `Estructura ${structure.id}: Q=${qFlowM3S.toFixed(1)} m³/s (A=${structure.areaM2} m²).`,
+      type: 'windload-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        areaM2: structure.areaM2,
+        vMs,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }

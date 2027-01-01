@@ -2,7 +2,11 @@
 // A.3 — Estabilidad de cubiertas y andamios: succión por viento.
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { windLoadOnSurface, windSpeedKmhToMs } from '../../physics/bernoulliEngine';
+import {
+  dynamicPressure,
+  windLoadOnSurface,
+  windSpeedKmhToMs,
+} from '../../physics/bernoulliEngine';
 import { assertFinite } from './finiteGuards.js';
 
 const AIR_DENSITY_KG_M3 = 1.225; // NIST sea-level air, 15°C
@@ -80,4 +84,78 @@ export function generateScaffoldUpliftNode(
     connections: [scaffold.id],
     references: ['NCh 432 Of.71', 'DS 594 Art. 78', 'OSHA 29 CFR 1926.451'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para succión en andamio
+ * (`uplift-q-dynamic`, `uplift-dp-static`, `uplift-q-flow`). Función pura con
+ * validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateScaffoldUpliftTelemetryNodes(
+  scaffold: ScaffoldSurface,
+  weather: ScaffoldWeather,
+  anchorage: ScaffoldAnchorage,
+): RiskNodePayload[] {
+  assertFinite(scaffold.areaM2, 'scaffold.areaM2');
+  assertFinite(scaffold.pressureCoefficient, 'scaffold.pressureCoefficient');
+  assertFinite(weather.windKmh, 'weather.windKmh');
+  assertFinite(anchorage.anchorCount, 'anchorage.anchorCount');
+  assertFinite(anchorage.ratedCapacityN, 'anchorage.ratedCapacityN');
+
+  if (scaffold.areaM2 <= 0 || weather.windKmh <= 0) return [];
+  if (anchorage.anchorCount <= 0 || anchorage.ratedCapacityN <= 0) return [];
+
+  const vMs = windSpeedKmhToMs(weather.windKmh);
+  const cpMagnitude = Math.abs(scaffold.pressureCoefficient);
+  const qDynamicPa = dynamicPressure(AIR_DENSITY_KG_M3, vMs);
+  const dpStaticPa = qDynamicPa * cpMagnitude;
+  const qFlowM3S = scaffold.areaM2 * vMs;
+  const upliftN = windLoadOnSurface(scaffold.areaM2, vMs, cpMagnitude, AIR_DENSITY_KG_M3);
+  const totalCapacityN = anchorage.ratedCapacityN * anchorage.anchorCount;
+  const severity: RiskNodeSeverity = upliftN > totalCapacityN ? 'high' : 'info';
+  const refs = ['NCh 432 Of.71', 'DS 594 Art. 78', 'OSHA 29 CFR 1926.451'];
+  const connections = [scaffold.id];
+
+  return [
+    {
+      title: 'Presión dinámica de viento sobre cubierta/andamio',
+      description: `Andamio ${scaffold.id}: q=${qDynamicPa.toFixed(1)} Pa (v=${weather.windKmh} km/h).`,
+      type: 'uplift-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        windMs: vMs,
+        airDensityKgM3: AIR_DENSITY_KG_M3,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático de succión en andamio',
+      description: `Andamio ${scaffold.id}: ΔP=${dpStaticPa.toFixed(1)} Pa (|Cp|=${cpMagnitude.toFixed(2)}).`,
+      type: 'uplift-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        cpMagnitude,
+        upliftN,
+        totalCapacityN,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico de viento incidente en andamio',
+      description: `Andamio ${scaffold.id}: Q=${qFlowM3S.toFixed(1)} m³/s (A=${scaffold.areaM2} m²).`,
+      type: 'uplift-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        areaM2: scaffold.areaM2,
+        windMs: vMs,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }

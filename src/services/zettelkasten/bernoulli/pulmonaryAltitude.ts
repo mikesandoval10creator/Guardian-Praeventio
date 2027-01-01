@@ -2,7 +2,8 @@
 // B.10 — Capacidad pulmonar + altitud (DS 594 Art. 49 / DS 28/2012).
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { respiratorPressureDrop } from '../../physics/bernoulliEngine';
+import { dynamicPressure, respiratorPressureDrop } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards.js';
 
 /** Constante barométrica (Pa) NIST sea-level. */
 const P0_PA = 101325;
@@ -14,6 +15,8 @@ const M_AIR_KG_MOL = 0.0289644;
 const R_J_MOLK = 8.31446;
 /** Umbral DS 594 Art. 49: trabajos en altitud ≥ 3000 msnm. */
 const ALT_THRESHOLD_M = 3000;
+const SEA_LEVEL_AIR_DENSITY_KG_M3 = 1.225;
+const TRACHEA_AREA_M2 = 2.5e-4;
 
 export interface PulmonaryWorker {
   id: string;
@@ -104,4 +107,79 @@ export function generateAltitudeHypoxiaNode(
     connections: [worker.id],
     references: ['DS 594 Art. 49', 'DS 28/2012'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para respiración en altitud
+ * (`altitude-resp-q-dynamic`, `altitude-resp-dp-static`, `altitude-resp-q-flow`).
+ * Función pura con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generatePulmonaryTelemetryNodes(
+  worker: PulmonaryWorker,
+  altitude: AltitudeContext,
+  mask: PulmonaryMask,
+): RiskNodePayload[] {
+  assertFinite(worker.pefLMin, 'worker.pefLMin');
+  assertFinite(altitude.masl, 'altitude.masl');
+  assertFinite(mask.filterResistancePaSPerM3, 'mask.filterResistancePaSPerM3');
+  assertFinite(mask.criticalDropPa, 'mask.criticalDropPa');
+
+  if (worker.pefLMin <= 0 || mask.filterResistancePaSPerM3 < 0) return [];
+
+  const qFlowM3S = worker.pefLMin / 60000;
+  const exponent = (G_M_S2 * M_AIR_KG_MOL) / (R_J_MOLK * LAPSE_K_M);
+  const pH = P0_PA * Math.pow(Math.max(1 - (LAPSE_K_M * altitude.masl) / T0_K, 0.01), exponent);
+  const pressureRatio = pH / P0_PA;
+  const airDensityKgM3 = SEA_LEVEL_AIR_DENSITY_KG_M3 * pressureRatio;
+  const altitudeMultiplier = altitude.masl > ALT_THRESHOLD_M ? 1 / pressureRatio : 1;
+  const dpStaticPa = respiratorPressureDrop(mask.filterResistancePaSPerM3, qFlowM3S) * altitudeMultiplier;
+  const airwayVelocityMs = qFlowM3S / TRACHEA_AREA_M2;
+  const qDynamicPa = dynamicPressure(airDensityKgM3, airwayVelocityMs);
+  const severity: RiskNodeSeverity = dpStaticPa > mask.criticalDropPa ? 'high' : 'info';
+  const refs = ['DS 594 Art. 49', 'DS 28/2012'];
+  const connections = [worker.id, mask.id];
+
+  return [
+    {
+      title: 'Presión dinámica de flujo espiratorio en altitud',
+      description: `Trabajador ${worker.id} a ${altitude.masl} m s.n.m.: q=${qDynamicPa.toFixed(2)} Pa (ρ=${airDensityKgM3.toFixed(3)} kg/m³).`,
+      type: 'altitude-resp-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        airwayVelocityMs,
+        airDensityKgM3,
+        masl: altitude.masl,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático en máscara respiratoria en altitud',
+      description: `Trabajador ${worker.id} (${mask.id}) a ${altitude.masl} m s.n.m.: ΔP=${dpStaticPa.toFixed(2)} Pa.`,
+      type: 'altitude-resp-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        ambientPressurePa: pH,
+        altitudeMultiplier,
+        criticalDropPa: mask.criticalDropPa,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal espiratorio pico (PEF) en altitud',
+      description: `Trabajador ${worker.id}: Q=${worker.pefLMin.toFixed(0)} L/min (${qFlowM3S.toExponential(2)} m³/s).`,
+      type: 'altitude-resp-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        pefLMin: worker.pefLMin,
+        masl: altitude.masl,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }
