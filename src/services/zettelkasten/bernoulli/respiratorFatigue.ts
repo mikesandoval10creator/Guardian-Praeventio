@@ -2,7 +2,11 @@
 // B.9 — Fatiga del respirador (NIOSH 42 CFR Part 84).
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { respiratorPressureDrop } from '../../physics/bernoulliEngine';
+import { dynamicPressure, respiratorPressureDrop } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards.js';
+
+const AIR_DENSITY_KG_M3 = 1.225;
+const TRACHEA_AREA_M2 = 2.5e-4;
 
 export interface WorkerInfo {
   id: string;
@@ -99,4 +103,73 @@ export function generateFatigueAlertNode(
     connections: [mask.id],
     references: ['SUSESO', 'NIOSH 42 CFR Part 84', 'DS 594 Art. 53'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para respirador
+ * (`respirator-q-dynamic`, `respirator-dp-static`, `respirator-q-flow`).
+ * Función pura con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateRespiratorTelemetryNodes(
+  worker: WorkerInfo,
+  mask: RespiratorMask,
+  ambient: AmbientCondition,
+): RiskNodePayload[] {
+  assertFinite(worker.breathingFlowM3S, 'worker.breathingFlowM3S');
+  assertFinite(mask.filterResistancePaSPerM3, 'mask.filterResistancePaSPerM3');
+  assertFinite(mask.maxPressureDropPa, 'mask.maxPressureDropPa');
+  assertFinite(ambient.temperatureC, 'ambient.temperatureC');
+
+  if (worker.breathingFlowM3S <= 0 || mask.filterResistancePaSPerM3 <= 0) return [];
+
+  const dropPa = respiratorPressureDrop(mask.filterResistancePaSPerM3, worker.breathingFlowM3S);
+  const dpStaticPa = ambient.temperatureC > 30 ? dropPa * 1.2 : dropPa;
+  const airwayVelocityMs = worker.breathingFlowM3S / TRACHEA_AREA_M2;
+  const qDynamicPa = dynamicPressure(AIR_DENSITY_KG_M3, airwayVelocityMs);
+  const qFlowM3S = worker.breathingFlowM3S;
+  const severity: RiskNodeSeverity = dpStaticPa > mask.maxPressureDropPa ? 'high' : 'info';
+  const refs = ['NIOSH 42 CFR Part 84', 'DS 594 Art. 53'];
+  const connections = [worker.id, mask.id];
+
+  return [
+    {
+      title: 'Presión dinámica de flujo en respirador',
+      description: `Respirador ${mask.id} (${worker.id}): q=${qDynamicPa.toFixed(2)} Pa (v=${airwayVelocityMs.toFixed(2)} m/s).`,
+      type: 'respirator-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        airwayVelocityMs,
+        airDensityKgM3: AIR_DENSITY_KG_M3,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático en filtro de respirador',
+      description: `Respirador ${mask.id} (${worker.id}): ΔP=${dpStaticPa.toFixed(1)} Pa (límite ${mask.maxPressureDropPa.toFixed(0)} Pa).`,
+      type: 'respirator-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        rawDropPa: dropPa,
+        temperatureC: ambient.temperatureC,
+        maxPressureDropPa: mask.maxPressureDropPa,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal respiratorio a través de máscara',
+      description: `Respirador ${mask.id} (${worker.id}): Q=${(qFlowM3S * 60000).toFixed(1)} L/min.`,
+      type: 'respirator-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        flowLMin: qFlowM3S * 60000,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }
