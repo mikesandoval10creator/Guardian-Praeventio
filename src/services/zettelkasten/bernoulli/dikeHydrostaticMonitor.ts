@@ -2,8 +2,11 @@
 // C.14 — Monitor hidrostático de diques / tranques de relaves.
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
+import { dynamicPressure } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards.js';
 
 const G_M_S2 = 9.80665;
+const SEEPAGE_APERTURE_FACTOR_M = 1e-4;
 
 export interface Dike {
   id: string;
@@ -100,4 +103,85 @@ export function generateDikeGeotechNodes(
     });
   }
   return nodes;
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para dique/relave
+ * (`damflow-q-dynamic`, `damflow-dp-static`, `damflow-q-flow`). Función pura
+ * con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateDikeTelemetryNodes(
+  dike: Dike,
+  sensors: PiezometerReading[],
+): RiskNodePayload[] {
+  assertFinite(dike.heightM, 'dike.heightM');
+  assertFinite(dike.fluidDensityKgM3, 'dike.fluidDensityKgM3');
+  for (const sensor of sensors) {
+    assertFinite(sensor.depthM, 'sensor.depthM');
+    assertFinite(sensor.measuredPressurePa, 'sensor.measuredPressurePa');
+  }
+
+  if (dike.heightM <= 0 || dike.fluidDensityKgM3 <= 0) return [];
+  const valid = sensors.filter((s) => s.depthM > 0);
+  if (valid.length === 0) return [];
+
+  const evaluated = valid.map((sensor) => {
+    const expectedPa = dike.fluidDensityKgM3 * G_M_S2 * sensor.depthM;
+    const dpStaticPa = expectedPa - sensor.measuredPressurePa;
+    const deviation = dpStaticPa / expectedPa;
+    return { sensor, expectedPa, dpStaticPa, deviation };
+  });
+  const worst = evaluated.reduce((a, b) => (a.deviation > b.deviation ? a : b));
+
+  const effectiveHeadDropPa = Math.max(worst.dpStaticPa, 0);
+  const seepageVelocityMs = Math.sqrt((2 * effectiveHeadDropPa) / dike.fluidDensityKgM3);
+  const qDynamicPa = dynamicPressure(dike.fluidDensityKgM3, seepageVelocityMs);
+  const qFlowM3S = seepageVelocityMs * dike.heightM * SEEPAGE_APERTURE_FACTOR_M;
+  const severity: RiskNodeSeverity = worst.deviation > INFILTRATION_TOLERANCE ? 'high' : 'info';
+  const refs = ['DS 248/2007', 'Resolución 1500 SERNAGEOMIN'];
+  const connections = [dike.id, worst.sensor.id];
+
+  return [
+    {
+      title: 'Presión dinámica de infiltración en dique',
+      description: `Dique ${dike.id} (${worst.sensor.id}): q=${qDynamicPa.toFixed(1)} Pa (v=${seepageVelocityMs.toFixed(2)} m/s).`,
+      type: 'damflow-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        seepageVelocityMs,
+        fluidDensityKgM3: dike.fluidDensityKgM3,
+        sensorId: worst.sensor.id,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático piezométrico en dique',
+      description: `Dique ${dike.id} (${worst.sensor.id}): ΔP=${(worst.dpStaticPa / 1000).toFixed(2)} kPa (desviación ${(worst.deviation * 100).toFixed(1)}%).`,
+      type: 'damflow-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa: worst.dpStaticPa,
+        expectedPa: worst.expectedPa,
+        measuredPressurePa: worst.sensor.measuredPressurePa,
+        deviation: worst.deviation,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal estimado de flujo en dique',
+      description: `Dique ${dike.id} (${worst.sensor.id}): Q=${(qFlowM3S * 1000).toFixed(3)} L/s.`,
+      type: 'damflow-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        heightM: dike.heightM,
+        seepageVelocityMs,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }

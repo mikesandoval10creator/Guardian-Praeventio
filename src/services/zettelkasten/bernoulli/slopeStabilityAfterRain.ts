@@ -2,8 +2,11 @@
 // C.12 — Estabilidad de talud post-lluvia (ángulo de reposo + hidrostática).
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
+import { dynamicPressure } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards.js';
 
 const G_M_S2 = 9.80665;
+const SEEPAGE_APERTURE_FACTOR_M = 1e-4;
 
 export interface SlopeMaterial {
   id: string;
@@ -90,4 +93,74 @@ export function generateSlopeInstabilityNode(
     type: 'slope-instability',
     title: 'Inestabilidad de talud detectada post-lluvia',
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para flujo en suelos
+ * (`soilflow-q-dynamic`, `soilflow-dp-static`, `soilflow-q-flow`). Función pura
+ * con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateSlopeTelemetryNodes(
+  material: SlopeMaterial,
+  slope: SlopeGeometry,
+  hydrostatic: HydrostaticContext,
+): RiskNodePayload[] {
+  assertFinite(material.dryReposeAngleRad, 'material.dryReposeAngleRad');
+  assertFinite(material.saturationReductionRad, 'material.saturationReductionRad');
+  assertFinite(slope.slopeAngleRad, 'slope.slopeAngleRad');
+  assertFinite(slope.heightM, 'slope.heightM');
+  assertFinite(hydrostatic.waterTableDepthM, 'hydrostatic.waterTableDepthM');
+  assertFinite(hydrostatic.waterDensityKgM3, 'hydrostatic.waterDensityKgM3');
+
+  if (slope.heightM <= 0 || hydrostatic.waterDensityKgM3 <= 0) return [];
+
+  const submergedDepthM = Math.max(slope.heightM - hydrostatic.waterTableDepthM, 0);
+  const dpStaticPa = hydrostatic.waterDensityKgM3 * G_M_S2 * submergedDepthM;
+  const seepageVelocityMs = Math.sqrt((2 * dpStaticPa) / hydrostatic.waterDensityKgM3);
+  const qDynamicPa = dynamicPressure(hydrostatic.waterDensityKgM3, seepageVelocityMs);
+  const qFlowM3S = seepageVelocityMs * submergedDepthM * SEEPAGE_APERTURE_FACTOR_M;
+  const severity: RiskNodeSeverity = dpStaticPa > 50000 ? 'high' : 'info';
+  const refs = ['DS 132 Art. 32', 'Eurocódigo 7'];
+  const connections = [material.id, slope.id];
+
+  return [
+    {
+      title: 'Presión dinámica de infiltración en talud',
+      description: `Talud ${slope.id} (${material.id}): q=${(qDynamicPa / 1000).toFixed(1)} kPa (v=${seepageVelocityMs.toFixed(2)} m/s).`,
+      type: 'soilflow-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        seepageVelocityMs,
+        waterDensityKgM3: hydrostatic.waterDensityKgM3,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático hidrostático en talud',
+      description: `Talud ${slope.id} (${material.id}): ΔP=${(dpStaticPa / 1000).toFixed(1)} kPa (z=${submergedDepthM.toFixed(1)} m).`,
+      type: 'soilflow-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        submergedDepthM,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal estimado de escorrentía/infiltración en talud',
+      description: `Talud ${slope.id} (${material.id}): Q=${(qFlowM3S * 1000).toFixed(3)} L/s.`,
+      type: 'soilflow-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        submergedDepthM,
+        seepageVelocityMs,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }

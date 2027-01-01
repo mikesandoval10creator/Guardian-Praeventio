@@ -97,6 +97,80 @@ export function generateHidrantePressureNode(
   };
 }
 
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para red de hidrantes
+ * (`hydrant-q-dynamic`, `hydrant-dp-static`, `hydrant-q-flow`). Función pura
+ * con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateHidranteTelemetryNodes(
+  network: HidranteNetwork,
+  target: HidranteTarget,
+  atmospheric: AtmosphericContext,
+): RiskNodePayload[] {
+  assertFinite(network.nozzleDiameterM, 'network.nozzleDiameterM');
+  assertFinite(network.dischargeCoefficient, 'network.dischargeCoefficient');
+  assertFinite(network.networkPressurePa, 'network.networkPressurePa');
+  assertFinite(atmospheric.ambientPressurePa, 'atmospheric.ambientPressurePa');
+  assertFinite(target.reachHeightM, 'target.reachHeightM');
+  assertFinite(target.jetAngleRad, 'target.jetAngleRad');
+
+  if (network.nozzleDiameterM <= 0 || network.dischargeCoefficient <= 0) return [];
+  if (target.reachHeightM <= 0) return [];
+
+  const dpStaticPa = network.networkPressurePa - atmospheric.ambientPressurePa;
+  if (dpStaticPa <= 0) return [];
+
+  const vMs = Math.sqrt((2 * dpStaticPa) / WATER_DENSITY_KG_M3);
+  const qDynamicPa = dynamicPressure(WATER_DENSITY_KG_M3, vMs);
+  const areaM2 = Math.PI * Math.pow(network.nozzleDiameterM / 2, 2);
+  const qFlowM3S = network.dischargeCoefficient * areaM2 * vMs;
+  const severity: RiskNodeSeverity = qFlowM3S < MIN_FLOW_M3_S ? 'high' : 'info';
+  const refs = ['NCh 1646 Of.98', 'NFPA 14', 'DS 594 Art. 41'];
+  const connections = [network.id, target.id];
+
+  return [
+    {
+      title: 'Presión dinámica en boquilla de hidrante',
+      description: `Red ${network.id} → ${target.id}: q=${(qDynamicPa / 1000).toFixed(1)} kPa (v=${vMs.toFixed(1)} m/s).`,
+      type: 'hydrant-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        jetVelocityMs: vMs,
+        waterDensityKgM3: WATER_DENSITY_KG_M3,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático en red de hidrantes',
+      description: `Red ${network.id} → ${target.id}: ΔP=${(dpStaticPa / 1000).toFixed(1)} kPa.`,
+      type: 'hydrant-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        networkPressurePa: network.networkPressurePa,
+        ambientPressurePa: atmospheric.ambientPressurePa,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico en boquilla de hidrante',
+      description: `Red ${network.id} → ${target.id}: Q=${(qFlowM3S * 60000).toFixed(0)} L/min.`,
+      type: 'hydrant-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        flowLMin: qFlowM3S * 60000,
+        meetsFlow: qFlowM3S >= MIN_FLOW_M3_S,
+      },
+      connections,
+      references: refs,
+    },
+  ];
+}
+
 // Re-export of helper (used in tests for windspeed sanity checks at fire scenes).
 export const _kmhToMs = windSpeedKmhToMs;
 // Re-export to keep dynamicPressure tree-shake-friendly for downstream consumers.
