@@ -9,7 +9,12 @@ import {
   resolveCanonicalKind,
   resolveEffectiveCanonicalKind,
 } from '../services/zettelkasten/canonicalKindAlias';
-import { where, collection, addDoc, serverTimestamp, doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { where, doc, onSnapshot } from 'firebase/firestore';
+import {
+  postEmergencyBrigadeAssignment,
+  postEmergencyProtocol,
+  type EmergencyBrigadeRoleKey,
+} from '../services/emergency/emergencyWriteClient';
 import { db, storage, ref, uploadBytes } from '../services/firebase';
 import { generateEmergencyPlanJSON } from '../services/geminiService';
 import { useRiskEngine } from '../hooks/useRiskEngine';
@@ -331,17 +336,22 @@ export function EmergencyGenerator() {
       // in the query string that survives membership revocation. Store
       // only the storage path. A future P1 server endpoint will resolve
       // a fresh signed URL after assertProjectMember.
-      const docRef = await addDoc(collection(db, `projects/${selectedProject.id}/documents`), {
-        name: `Plan de Emergencia: ${scenario}`,
-        category: 'Plan de Emergencia',
-        status: 'Vigente',
-        uploadDate: new Date().toISOString(),
-        uploadedBy: user.displayName || user.email || 'Usuario',
+      const savedProtocol = await postEmergencyProtocol({
         projectId: selectedProject.id,
-        content: generatedPlan, // Storing the structured JSON
-        storagePath: storageRef.fullPath,
-        isGenerated: true,
-        createdAt: serverTimestamp()
+        title: `Plan de Emergencia: ${scenario}`,
+        category: 'Generado por IA',
+        lastReview: new Date().toISOString().split('T')[0],
+        status: 'active',
+        document: {
+          name: `Plan de Emergencia: ${scenario}`,
+          category: 'Plan de Emergencia',
+          status: 'Vigente',
+          uploadDate: new Date().toISOString(),
+          uploadedBy: user.displayName || user.email || 'Usuario',
+          content: generatedPlan, // Storing the structured JSON
+          storagePath: storageRef.fullPath,
+          isGenerated: true,
+        },
       });
 
       // 4. Add to Risk Network
@@ -353,23 +363,12 @@ export function EmergencyGenerator() {
         projectId: selectedProject.id,
         connections: selectedRiskId ? [selectedRiskId] : [], // Link to the risk if selected
         metadata: {
-          documentId: docRef.id,
+          documentId: savedProtocol.documentId ?? savedProtocol.id,
           category: 'Plan de Emergencia',
           status: 'Vigente',
           isGenerated: true,
           storagePath: storageRef.fullPath
         }
-      });
-
-      // 5. Add to Emergency Protocols
-      await addDoc(collection(db, `projects/${selectedProject.id}/emergency_protocols`), {
-        title: `Plan de Emergencia: ${scenario}`,
-        category: 'Generado por IA',
-        lastReview: new Date().toISOString().split('T')[0],
-        status: 'active',
-        documentId: docRef.id,
-        projectId: selectedProject.id,
-        createdAt: serverTimestamp()
       });
 
       showToast('Plan de Emergencia guardado exitosamente en Documentos, Protocolos y Red Neuronal', 'success');
@@ -428,8 +427,11 @@ export function EmergencyGenerator() {
     const responsable = (brigadaInputs[roleKey] ?? brigadaAssignments[roleKey] ?? '').trim();
     setBrigadaSaving(prev => ({ ...prev, [roleKey]: true }));
     try {
-      const brigadeRef = doc(db, 'projects', selectedProject.id, 'brigade_config', 'assignments');
-      await setDoc(brigadeRef, { [roleKey]: responsable }, { merge: true });
+      await postEmergencyBrigadeAssignment({
+        projectId: selectedProject.id,
+        roleKey: roleKey as EmergencyBrigadeRoleKey,
+        responsable,
+      });
       setBrigadaAssignments(prev => {
         if (!responsable) {
           const next = { ...prev };
