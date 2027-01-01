@@ -22,10 +22,12 @@ import {
 
 function fakeAuth(uid = 'user-123') {
   return (req: Request, _res: Response, next: NextFunction) => {
-    (req as Request & { user?: { uid: string } }).user = { uid };
+    req.user = { uid };
     next();
   };
 }
+
+const passthroughLimiter = (_req: Request, _res: Response, next: NextFunction) => next();
 
 const noopDb: MinimalProjectsDb = {
   collection: () => ({
@@ -105,6 +107,7 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth(),
+        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents: vi.fn(() => () => undefined),
@@ -124,6 +127,7 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth(),
+        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents: vi.fn(() => () => undefined),
@@ -143,6 +147,7 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth('outsider-uid'),
+        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => {
           throw new ProjectMembershipError('not a member');
@@ -162,6 +167,7 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth(),
+        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents: vi.fn(() => () => undefined),
@@ -202,14 +208,7 @@ describe('GET /api/events/stream — streaming, Last-Event-ID, heartbeat & SIGTE
         occurredAt: '2027-01-01T15:00:00.000Z',
       };
 
-      // Emit one event asynchronously, then let heartbeat fire, then close via SIGTERM helper.
-      setTimeout(() => onEvent(sampleEvent), 10);
-      setTimeout(() => {
-        expect(getActiveEventsStreamCount()).toBe(1);
-        const closedCount = closeAllEventsStreams();
-        expect(closedCount).toBe(1);
-      }, 45);
-
+      queueMicrotask(() => onEvent(sampleEvent));
       return unsubscribeMock;
     };
 
@@ -218,10 +217,11 @@ describe('GET /api/events/stream — streaming, Last-Event-ID, heartbeat & SIGTE
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth('member-1'),
+        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents,
-        heartbeatIntervalMs: 20,
+        heartbeatIntervalMs: 15,
         retryMs: 3000,
       }),
     );
@@ -242,7 +242,22 @@ describe('GET /api/events/stream — streaming, Last-Event-ID, heartbeat & SIGTE
       expect(response.headers.get('content-type')).toContain('text/event-stream');
       expect(response.headers.get('x-accel-buffering')).toBe('no');
 
-      const body = await response.text();
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let body = '';
+      let closedTriggered = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        body += decoder.decode(value, { stream: true });
+        if (!closedTriggered && body.includes('id: evt-202') && body.includes(': heartbeat')) {
+          closedTriggered = true;
+          expect(getActiveEventsStreamCount()).toBe(1);
+          expect(closeAllEventsStreams()).toBe(1);
+        }
+      }
+
       expect(body).toContain('retry: 3000');
       expect(body).toContain(': connected');
       expect(body).toContain('id: evt-202');

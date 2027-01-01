@@ -21,6 +21,7 @@
 //      attributes are never transmitted. Zero outbound state webhooks.
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 import { verifyAuth } from '../middleware/verifyAuth.js';
@@ -45,6 +46,15 @@ const LAST_EVENT_ID_RE = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const DEFAULT_HEARTBEAT_MS = 25_000;
 const DEFAULT_REPLAY_LIMIT = 50;
 const DEFAULT_RETRY_MS = 5_000;
+
+export const eventsStreamLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: Request) =>
+    req.user?.uid ?? ipKeyGenerator(req.ip ?? '127.0.0.1'),
+});
 
 /**
  * Strict thin-event payload contract emitted over SSE.
@@ -75,12 +85,12 @@ export type SubscribeProjectEventsFn = (
 
 export interface EventsStreamRouterDeps {
   authMiddleware?: (req: Request, res: Response, next: NextFunction) => unknown;
+  rateLimitMiddleware?: (req: Request, res: Response, next: NextFunction) => unknown;
   getDb?: () => MinimalProjectsDb;
   assertMember?: (
     callerUid: string,
     projectId: string,
     db: MinimalProjectsDb,
-    decodedToken?: Record<string, unknown>,
   ) => Promise<void>;
   subscribeProjectEvents?: SubscribeProjectEventsFn;
   heartbeatIntervalMs?: number;
@@ -89,7 +99,18 @@ export interface EventsStreamRouterDeps {
 
 // Track active SSE connections so SIGTERM (`gracefulShutdown`) can close
 // listeners and flush responses without hanging Cloud Run termination.
-const activeStreamClosers = new Set<() => void>();
+const activeStreamClosers: Array<() => void> = [];
+
+function registerStreamCloser(closer: () => void): void {
+  activeStreamClosers.push(closer);
+}
+
+function unregisterStreamCloser(closer: () => void): void {
+  const idx = activeStreamClosers.indexOf(closer);
+  if (idx >= 0) {
+    activeStreamClosers.splice(idx, 1);
+  }
+}
 
 /**
  * Closes all active SSE event streams and unsubscribes their Firestore
@@ -97,7 +118,7 @@ const activeStreamClosers = new Set<() => void>();
  * Returns the number of streams closed.
  */
 export function closeAllEventsStreams(): number {
-  const closers = Array.from(activeStreamClosers);
+  const closers = [...activeStreamClosers];
   for (const close of closers) {
     try {
       close();
@@ -114,7 +135,7 @@ export function closeAllEventsStreams(): number {
  * Returns the current count of open SSE event streams on this replica.
  */
 export function getActiveEventsStreamCount(): number {
-  return activeStreamClosers.size;
+  return activeStreamClosers.length;
 }
 
 function sanitizeSseHeaderValue(value: string): string {
@@ -298,6 +319,7 @@ export function createEventsStreamRouter(
 ): Router {
   const router = Router();
   const authMiddleware = deps.authMiddleware ?? verifyAuth;
+  const rateLimitMiddleware = deps.rateLimitMiddleware ?? eventsStreamLimiter;
   const getDb = deps.getDb ?? (() => getFirestore() as unknown as MinimalProjectsDb);
   const assertMember = deps.assertMember ?? assertProjectMember;
   const subscribeProjectEvents =
@@ -330,6 +352,7 @@ export function createEventsStreamRouter(
     '/stream',
     rejectQueryAuthTokens,
     authMiddleware,
+    rateLimitMiddleware,
     async (req: Request, res: Response) => {
       const callerUid = req.user?.uid;
       if (!callerUid) {
@@ -356,12 +379,7 @@ export function createEventsStreamRouter(
 
       try {
         const db = getDb();
-        await assertMember(
-          callerUid,
-          projectId,
-          db,
-          req.user as Record<string, unknown> | undefined,
-        );
+        await assertMember(callerUid, projectId, db);
       } catch (err) {
         if (err instanceof ProjectMembershipError) {
           return res.status(err.httpStatus).json({ error: 'forbidden' });
@@ -387,7 +405,7 @@ export function createEventsStreamRouter(
       const cleanup = () => {
         if (closed) return;
         closed = true;
-        activeStreamClosers.delete(cleanup);
+        unregisterStreamCloser(cleanup);
         if (heartbeatTimer) {
           clearInterval(heartbeatTimer);
           heartbeatTimer = null;
@@ -408,7 +426,7 @@ export function createEventsStreamRouter(
         }
       };
 
-      activeStreamClosers.add(cleanup);
+      registerStreamCloser(cleanup);
       req.on('close', cleanup);
       res.on('close', cleanup);
 
