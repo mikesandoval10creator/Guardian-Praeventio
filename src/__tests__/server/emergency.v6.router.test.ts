@@ -14,6 +14,14 @@ vi.mock('firebase-admin', async () => {
   return adminMock(() => H.db!);
 });
 
+vi.mock('firebase-admin/firestore', async () => {
+  const { FieldValue } = await import('../helpers/fakeFirestore');
+  return {
+    getFirestore: () => H.db!,
+    FieldValue,
+  };
+});
+
 vi.mock('../../server/middleware/verifyAuth.js', () => ({
   verifyAuth: (req: Request, res: Response, next: NextFunction) => {
     const uid = req.header('x-test-uid');
