@@ -33,11 +33,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24.22.1'
           cache: 'npm'
-      - run: npm ci --ignore-scripts
+      - run: npm install -g npm@12 && npm ci --ignore-scripts
       - run: npx vitest run src/__tests__/evals/goldenEvalGate.test.ts
 
   live-eval-suite:
@@ -57,10 +57,10 @@ jobs:
       EVAL_MIN_PASS_RATE: '0.95'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24.22.1'
           cache: 'npm'
-      - run: npm ci --ignore-scripts
+      - run: npm install -g npm@12 && npm ci --ignore-scripts
       - name: Run budgeted live eval suite (skip gracefully if key unset)
         run: npx tsx evals/runLiveEvals.ts
