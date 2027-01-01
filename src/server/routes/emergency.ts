@@ -23,6 +23,7 @@ import { logger } from '../../utils/logger.js';
 import { sendMulticastChunked } from '../utils/fcmMulticast.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
+import emergencyAuditedWritesRouter from './emergencyAuditedWrites.js';
 
 import { tracedAsync } from '../../services/observability/tracing.js';
 import { EmailService } from '../../services/email/resendService.js';
@@ -983,5 +984,8 @@ router.post(
     return res.json({ accepted: true, audited });
   },
 );
+
+// OLA 0 · V6-b: mount audited emergency writes sub-router under /api/emergency.
+router.use(emergencyAuditedWritesRouter);
 
 export default router;
