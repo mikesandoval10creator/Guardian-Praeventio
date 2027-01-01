@@ -43,6 +43,31 @@ export type CanonicalPhysicsAlertNodeType =
   | 'plumeflow-alert';
 
 /**
+ * PR Z2 (OLA 1) — 45 canonical Bernoulli telemetry IDs (`-q-dynamic`,
+ * `-dp-static`, `-q-flow`) from `PHYSICS_NODES` emitted by
+ * `src/services/zettelkasten/bernoulli/*.ts`.
+ */
+export type CanonicalPhysicsPrefix =
+  | 'hydrant'
+  | 'misting'
+  | 'uplift'
+  | 'hvac'
+  | 'gasleak'
+  | 'mineventuri'
+  | 'hazmatpipe'
+  | 'windload'
+  | 'respirator'
+  | 'altitude-resp'
+  | 'microwind'
+  | 'soilflow'
+  | 'slamflow'
+  | 'damflow'
+  | 'plumeflow';
+
+export type CanonicalPhysicsTelemetryNodeType =
+  `${CanonicalPhysicsPrefix}-${'q-dynamic' | 'dp-static' | 'q-flow'}`;
+
+/**
  * PR F8-2 (Ola 4) — 8 canonical climate/geotechnical IDs from `CLIMATE_NODES`
  * whose `producerHint` lives in `src/services/zettelkasten/bernoulli/`.
  */
@@ -673,6 +698,7 @@ export type OhsNormativaZkNodeType =
 export type RiskNodeType =
   | BernoulliNodeType
   | CanonicalPhysicsAlertNodeType
+  | CanonicalPhysicsTelemetryNodeType
   | CanonicalClimateGeotechNodeType
   | IncidentReportZkNodeType
   | EmergencyProtocolZkNodeType
@@ -772,13 +798,13 @@ export type RiskNodeType =
   // Ver `src/server/jobs/weeklyDigest.ts`.
   | 'weekly-digest-snapshot'
   // Fase 4 (2026-12-27) — circadian alertness assessment route. Nodo NUEVO del
-  // catálogo (families/workflowComplianceNodeRegistry.ts), agregado en este
-  // mismo PR: el cálculo circadiano no tenía id. Ver `src/server/routes/circadian.ts`
+  // catálogo (families/workflowComplianceNodeRegistry.ts), agregado en este mismo
+  // PR: el cálculo circadiano no tenía id. Ver `src/server/routes/circadian.ts`
   // (`assess-alertness`).
   | 'circadian-alertness-assessment'
   // Fase 4 (2026-12-27) — Bowtie risk analysis build route. Nodo NUEVO del
-  // catálogo (families/workflowComplianceNodeRegistry.ts), agregado en este
-  // mismo PR: el diagrama corbatín no tenía id. Ver `src/server/routes/bowtie.ts`
+  // catálogo (families/workflowComplianceNodeRegistry.ts), agregado en este mismo
+  // PR: el diagrama corbatín no tenía id. Ver `src/server/routes/bowtie.ts`
   // (`build`).
   | 'bowtie-analysis'
   // Fase 4 (2026-12-27) — BBS (Behavior-Based Safety) observation route. Nodo
