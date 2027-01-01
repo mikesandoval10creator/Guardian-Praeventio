@@ -2,7 +2,10 @@
 // C.15 — Dispersión de nube de gas + zona de exclusión dinámica (Pasquill-Gifford).
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { windSpeedKmhToMs } from '../../physics/bernoulliEngine';
+import { dynamicPressure, staticPressureDelta, windSpeedKmhToMs } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards';
+
+const AIR_DENSITY_KG_M3 = 1.225; // NIST air
 
 export interface GasLeak {
   id: string;
@@ -116,4 +119,59 @@ export function generateGasDispersionPlumeNodes(
           : 'Zona amarilla de pluma — vigilancia',
   };
   return [plumeNode, zoneNode];
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría física de pluma de gas
+ * (`plumeflow-q-dynamic`, `plumeflow-dp-static`, `plumeflow-q-flow`).
+ * Puro y validado con `finiteGuards` (sin auto-persistencia, Audit-P07).
+ */
+export function generateGasDispersionTelemetryNodes(
+  leak: GasLeak,
+  weather: DispersionWeather,
+  terrain: DispersionTerrain,
+): RiskNodePayload[] {
+  assertFinite(leak.releaseRateKgS, 'leak.releaseRateKgS');
+  assertFinite(leak.idlhMgM3, 'leak.idlhMgM3');
+  assertFinite(leak.relativeDensity, 'leak.relativeDensity');
+  assertFinite(weather.windKmh, 'weather.windKmh');
+  assertFinite(terrain.roughnessM, 'terrain.roughnessM');
+  if (leak.releaseRateKgS <= 0 || leak.idlhMgM3 <= 0 || weather.windKmh <= 0) return [];
+
+  const vMs = windSpeedKmhToMs(weather.windKmh);
+  const rhoGas = AIR_DENSITY_KG_M3 * Math.max(leak.relativeDensity, 0.05);
+  const qDynamicPa = dynamicPressure(rhoGas, vMs);
+  const dpStaticPa = staticPressureDelta(rhoGas, 0, vMs);
+  const flowM3S = leak.releaseRateKgS / rhoGas;
+  const refs = ['DS 144/1961', 'MINSAL ATSDR'];
+
+  return [
+    {
+      title: 'Presión dinámica de arrastre de pluma',
+      description: `Fuga ${leak.id}: q = ${qDynamicPa.toFixed(1)} Pa (viento ${vMs.toFixed(2)} m/s, Pasquill ${weather.pasquillStability}).`,
+      type: 'plumeflow-q-dynamic',
+      severity: 'low',
+      metadata: { leakId: leak.id, qDynamicPa, windMs: vMs, rhoGas },
+      connections: [leak.id, terrain.id],
+      references: refs,
+    },
+    {
+      title: 'Diferencial estático ΔP de dispersión de pluma',
+      description: `Fuga ${leak.id}: ΔP = ${dpStaticPa.toFixed(1)} Pa sobre terreno ${terrain.id}.`,
+      type: 'plumeflow-dp-static',
+      severity: 'low',
+      metadata: { leakId: leak.id, dpStaticPa, roughnessM: terrain.roughnessM },
+      connections: [leak.id, terrain.id],
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico de emisión de pluma',
+      description: `Fuga ${leak.id}: Q = ${flowM3S.toFixed(4)} m³/s (${leak.releaseRateKgS.toFixed(3)} kg/s).`,
+      type: 'plumeflow-q-flow',
+      severity: flowM3S > 0.5 ? 'high' : 'low',
+      metadata: { leakId: leak.id, flowM3S, releaseRateKgS: leak.releaseRateKgS },
+      connections: [leak.id, terrain.id],
+      references: refs,
+    },
+  ];
 }
