@@ -826,6 +826,20 @@ app.get('/sitemap.xml', (_req, res) => {
   res.type('application/xml');
   res.sendFile(path.resolve(process.cwd(), 'public/sitemap.xml'));
 });
+// Read once at boot so /llms.txt performs zero per-request disk I/O (CodeQL js/missing-rate-limiting).
+let llmsTxtContent: string | null = null;
+try {
+  llmsTxtContent = fs.readFileSync(path.resolve(process.cwd(), 'public/llms.txt'), 'utf8');
+} catch {
+  llmsTxtContent = null;
+}
+app.get('/llms.txt', (_req, res) => {
+  if (!llmsTxtContent) {
+    res.status(404).type('text/plain').send('Not found');
+    return;
+  }
+  res.type('text/markdown; charset=utf-8').send(llmsTxtContent);
+});
 
 // Public health probe for Cloud Run / Marketplace listing health checks.
 // Mounted AFTER helmet (so CSP headers apply) but BEFORE the /api/ rate

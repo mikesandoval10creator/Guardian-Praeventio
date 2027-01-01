@@ -10,7 +10,7 @@
 
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import type { Request } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { verifyAuth } from '../middleware/verifyAuth.js';
 import { idempotencyKey } from '../middleware/idempotencyKey.js';
@@ -23,6 +23,7 @@ import { logger } from '../../utils/logger.js';
 import { sendMulticastChunked } from '../utils/fcmMulticast.js';
 import { captureRouteError } from '../middleware/captureRouteError.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
+import emergencyAuditedWritesRouter from './emergencyAuditedWrites.js';
 
 import { tracedAsync } from '../../services/observability/tracing.js';
 import { EmailService } from '../../services/email/resendService.js';
@@ -189,12 +190,59 @@ export async function sendToProjectSupervisors(
   };
 }
 
+const AGENT_BEARER_PREFIX_RE = /^Bearer\s+(?:agk_|pk_)/i;
+
+/**
+ * V5-b (ADR-0021): isolate life-safety emergency routes from agent/B2D API
+ * keys BEFORE auth, membership lookup, or sosLimiter can run.
+ */
+export function rejectAgentHeaderOnEmergency(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const hasAgentKeyHeader = Boolean(req.headers['x-agent-key']);
+  if (hasAgentKeyHeader || AGENT_BEARER_PREFIX_RE.test(authHeader)) {
+    logger.warn('emergency.agent_token_blocked', { path: req.path });
+    res.status(403).json({ error: 'agent_forbidden_on_emergency_route' });
+    return;
+  }
+  next();
+}
+
+/**
+ * V5-b (ADR-0021): reject agent-scoped identities on req.user right after
+ * verifyAuth and strictly BEFORE sosLimiter so a looping agent can never
+ * trigger emergency fan-out or exhaust a human worker's SOS bucket.
+ */
+export function rejectAgentIdentityOnEmergency(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const u = req.user as
+    | { isAgent?: boolean; agentKeyId?: string; tokenType?: string }
+    | undefined;
+  if (u?.isAgent === true || Boolean(u?.agentKeyId) || u?.tokenType === 'agent') {
+    logger.warn('emergency.agent_identity_blocked', {
+      path: req.path,
+      agentKeyId: u?.agentKeyId ?? null,
+    });
+    res.status(403).json({ error: 'agent_forbidden_on_emergency_route' });
+    return;
+  }
+  next();
+}
+
 const router = Router();
+router.use(rejectAgentHeaderOnEmergency);
 
 // Worker-initiated SOS — untouched by P130-01 role gate (any project member can SOS).
 router.post(
   '/sos',
   verifyAuth,
+  rejectAgentIdentityOnEmergency,
   sosLimiter,
   idempotencyKey({ inFlightStaleMs: SOS_IDEMPOTENCY_STALE_MS, routeLabel: '/api/emergency/sos' }),
   async (req, res) => {
@@ -411,6 +459,7 @@ const NotifyBrigadaSchema = z.object({
 router.post(
   '/notify-brigada',
   verifyAuth,
+  rejectAgentIdentityOnEmergency,
   idempotencyKey(),
   validate(NotifyBrigadaSchema),
   async (req, res) => {
@@ -635,6 +684,7 @@ async function deliverEmergencyFanout(
 router.post(
   '/delivery',
   verifyAuth,
+  rejectAgentIdentityOnEmergency,
   idempotencyKey(),
   validate(EmergencyDeliverySchema),
   async (req, res) => {
@@ -901,6 +951,7 @@ type DispatchSummaryAuditInput = z.infer<typeof dispatchSummaryAuditSchema>;
 router.post(
   '/dispatch-summary',
   verifyAuth,
+  rejectAgentIdentityOnEmergency,
   validate(dispatchSummaryAuditSchema),
   async (req, res) => {
     const input = req.body as DispatchSummaryAuditInput;
@@ -933,5 +984,8 @@ router.post(
     return res.json({ accepted: true, audited });
   },
 );
+
+// OLA 0 · V6-b: mount audited emergency writes sub-router under /api/emergency.
+router.use(emergencyAuditedWritesRouter);
 
 export default router;

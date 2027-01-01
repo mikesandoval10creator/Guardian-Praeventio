@@ -350,8 +350,9 @@ describe('POST /:projectId/ai-quality/assert-human-gated', () => {
       .set('x-test-uid', CALLER)
       .send({ kind: 'work_approval' }); // no humanDecision → blocked
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/BLACKLISTED/i);
-    expect(res.body.error).toMatch(/work_approval/i);
+    expect(res.body.error).toBe('human_decision_verification_required');
+    expect(res.body.message).toMatch(/BLACKLISTED/i);
+    expect(res.body.message).toMatch(/work_approval/i);
   });
 
   it('400 BlacklistedAiActionError when medical_triage has no humanDecision', async () => {
@@ -360,7 +361,8 @@ describe('POST /:projectId/ai-quality/assert-human-gated', () => {
       .set('x-test-uid', CALLER)
       .send({ kind: 'medical_triage' });
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/BLACKLISTED/i);
+    expect(res.body.error).toBe('human_decision_verification_required');
+    expect(res.body.message).toMatch(/BLACKLISTED/i);
   });
 
   it('400 BlacklistedAiActionError when emergency_response has no humanDecision', async () => {
@@ -369,7 +371,8 @@ describe('POST /:projectId/ai-quality/assert-human-gated', () => {
       .set('x-test-uid', CALLER)
       .send({ kind: 'emergency_response' });
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/BLACKLISTED/i);
+    expect(res.body.error).toBe('human_decision_verification_required');
+    expect(res.body.message).toMatch(/BLACKLISTED/i);
   });
 
   it('400 even when humanDecision.followed=false (human did NOT authorise the action)', async () => {
@@ -379,25 +382,97 @@ describe('POST /:projectId/ai-quality/assert-human-gated', () => {
       .set('x-test-uid', CALLER)
       .send({ kind: 'work_approval', humanDecision });
     expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/BLACKLISTED/i);
+    expect(res.body.error).toBe('human_decision_verification_required');
+    expect(res.body.message).toMatch(/BLACKLISTED/i);
   });
 
-  it('200 ok:true for work_approval when human followed=true (human authorised)', async () => {
-    const humanDecision = { followed: true, decidedAt: new Date().toISOString() };
+  it('400 even when client forges humanDecision.followed=true without server decisionId (AgentOS A2)', async () => {
+    const forged = { followed: true, decidedAt: new Date().toISOString() };
     const res = await request(buildApp())
       .post(GATE_URL)
       .set('x-test-uid', CALLER)
-      .send({ kind: 'work_approval', humanDecision });
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
+      .send({ kind: 'work_approval', humanDecision: forged });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('human_decision_verification_required');
   });
 
-  it('200 ok:true for emergency_response when human followed=true', async () => {
-    const humanDecision = { followed: true, decidedAt: new Date().toISOString() };
+  it('403 when an agent caller attempts to record a human decision (AgentOS A2)', async () => {
+    const res = await request(buildApp())
+      .post(DECISION_URL)
+      .set('x-test-uid', CALLER)
+      .set('x-agent-key', 'agk_test_000000000000')
+      .send({
+        entry: { ...baseEntry, kind: 'work_approval' },
+        decision: { followed: true, decidedAt: new Date().toISOString() },
+      });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('agent_cannot_record_human_decision');
+  });
+
+  it('200 ok:true for work_approval with server-recorded decisionId, and 409 on replay (AgentOS A2)', async () => {
+    const recorded = await request(buildApp())
+      .post(DECISION_URL)
+      .set('x-test-uid', CALLER)
+      .send({
+        entry: { ...baseEntry, kind: 'work_approval' },
+        decision: { followed: true, decidedAt: new Date().toISOString() },
+      });
+    expect(recorded.status).toBe(200);
+    const { decisionId } = recorded.body;
+    expect(typeof decisionId).toBe('string');
+
+    const first = await request(buildApp())
+      .post(GATE_URL)
+      .set('x-test-uid', CALLER)
+      .send({ kind: 'work_approval', decisionId });
+    expect(first.status).toBe(200);
+    expect(first.body.ok).toBe(true);
+    expect(first.body.decidedByUid).toBe(CALLER);
+
+    // Single-use: second consume MUST fail with 409
+    const replay = await request(buildApp())
+      .post(GATE_URL)
+      .set('x-test-uid', CALLER)
+      .send({ kind: 'work_approval', decisionId });
+    expect(replay.status).toBe(409);
+    expect(replay.body.error).toBe('human_decision_already_used');
+  });
+
+  it('400 human_decision_expired when decision TTL elapsed (AgentOS A2)', async () => {
+    H.db!._seed('ai_human_decisions/hd-expired', {
+      id: 'hd-expired',
+      projectId: PROJECT,
+      kind: 'emergency_response',
+      entryId: 'entry-exp',
+      decidedByUid: CALLER,
+      decidedByRole: 'supervisor',
+      followed: true,
+      decidedAt: '2025-01-01T00:00:00.000Z',
+      expiresAtMs: Date.now() - 1000,
+      usedAt: null,
+      consumedByUid: null,
+    });
     const res = await request(buildApp())
       .post(GATE_URL)
       .set('x-test-uid', CALLER)
-      .send({ kind: 'emergency_response', humanDecision });
+      .send({ kind: 'emergency_response', decisionId: 'hd-expired' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('human_decision_expired');
+  });
+
+  it('200 ok:true for emergency_response with server-recorded decisionId', async () => {
+    const recorded = await request(buildApp())
+      .post(DECISION_URL)
+      .set('x-test-uid', CALLER)
+      .send({
+        entry: { ...baseEntry, kind: 'emergency_response' },
+        decision: { followed: true, decidedAt: new Date().toISOString() },
+      });
+    expect(recorded.status).toBe(200);
+    const res = await request(buildApp())
+      .post(GATE_URL)
+      .set('x-test-uid', CALLER)
+      .send({ kind: 'emergency_response', decisionId: recorded.body.decisionId });
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
   });

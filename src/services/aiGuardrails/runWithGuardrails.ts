@@ -24,24 +24,25 @@
 // Imports
 // ────────────────────────────────────────────────────────────────────────
 
-import { logger } from '../../utils/logger.ts';
+import { logger } from '../../utils/logger.js';
 import type {
   AiAdapter,
   AiGenerateRequest,
   AiGenerateResponse,
-} from '../ai/aiAdapter.ts';
-import { getAiAdapter } from '../ai/index.ts';
+} from '../ai/aiAdapter.js';
+import { getAiAdapter } from '../ai/index.js';
 import {
   type CitationSource,
   validateResponse,
   describeValidationFailure,
-} from './citationValidator.ts';
-import { guardAgainstHallucination } from './hallucinationGuard.ts';
+} from './citationValidator.js';
+import { guardAgainstHallucination } from './hallucinationGuard.js';
 import {
   type VersionedPrompt,
+  type CitationPolicy,
   getPrompt,
-} from './versionedPrompts.ts';
-import { AI_MODEL_FAST } from '../../config/aiModels';
+} from './versionedPrompts.js';
+import { AI_MODEL_FAST } from '../../config/aiModels.js';
 
 // ────────────────────────────────────────────────────────────────────────
 // Types
@@ -279,4 +280,86 @@ function logBlocked(event: BlockEvent): void {
     provider: event.provider,
     reason: event.reason,
   });
+}
+
+// ────────────────────────────────────────────────────────────────────────
+// AgentOS A2 — Runtime output guardrail evaluator for server chokepoints.
+// ────────────────────────────────────────────────────────────────────────
+
+const ADR0012_MEDICAL_DIAGNOSIS_RE =
+  /\b(diagn[oó]stico\s+(m[eé]dico|cl[ií]nico|confirmado)|te\s+prescribo|te\s+receto|usted\s+padece)\b/i;
+
+export interface OutputGuardrailOptions {
+  sources?: ReadonlyArray<CitationSource>;
+  citationPolicy?: CitationPolicy;
+  strict?: boolean;
+}
+
+export interface OutputGuardrailEvaluation {
+  allow: boolean;
+  blocked: boolean;
+  flagged: boolean;
+  text: string;
+  reason: string;
+  hallucinationAllow: boolean;
+  citationOk: boolean;
+  suspiciousCount: number;
+  invalidCitationCount: number;
+  medicalDiagnosisBlocked: boolean;
+}
+
+/**
+ * Deterministic post-generation guardrail evaluation (ADR-0012 + citations +
+ * hallucinationGuard). Always blocks medical diagnoses and fabricated citation
+ * indices; blocks ungrounded quantitative/normative claims when `strict=true`.
+ */
+export function evaluateOutputGuardrails(
+  text: string,
+  options: OutputGuardrailOptions = {},
+): OutputGuardrailEvaluation {
+  const sources = options.sources ?? [];
+  const citationPolicy = options.citationPolicy ?? 'optional';
+  const strict = options.strict === true;
+
+  const medicalDiagnosisBlocked = ADR0012_MEDICAL_DIAGNOSIS_RE.test(text);
+  const hallucinationResult = guardAgainstHallucination(text);
+  const citationResult =
+    sources.length === 0 && citationPolicy === 'optional'
+      ? { ok: true, missingCitations: [], invalidCitations: [] }
+      : validateResponse(text, sources, citationPolicy);
+
+  const invalidCitationCount = citationResult.invalidCitations.length;
+  const suspiciousCount = hallucinationResult.suspiciousSentences.length;
+
+  const reasons: string[] = [];
+  if (medicalDiagnosisBlocked) {
+    reasons.push('adr0012_medical_diagnosis_blocked');
+  }
+  if (invalidCitationCount > 0) {
+    reasons.push(`citation: ${describeValidationFailure(citationResult)}`);
+  } else if (!citationResult.ok) {
+    reasons.push(`citation: ${describeValidationFailure(citationResult)}`);
+  }
+  if (!hallucinationResult.allow) {
+    reasons.push(`hallucination: ${hallucinationResult.reason}`);
+  }
+
+  const blocked =
+    medicalDiagnosisBlocked ||
+    invalidCitationCount > 0 ||
+    (strict && !hallucinationResult.allow);
+  const flagged = !blocked && (!hallucinationResult.allow || !citationResult.ok);
+
+  return {
+    allow: !blocked,
+    blocked,
+    flagged,
+    text: blocked ? GUARDRAIL_FALLBACK_TEXT : text,
+    reason: reasons.join(' | '),
+    hallucinationAllow: hallucinationResult.allow,
+    citationOk: citationResult.ok,
+    suspiciousCount,
+    invalidCitationCount,
+    medicalDiagnosisBlocked,
+  };
 }

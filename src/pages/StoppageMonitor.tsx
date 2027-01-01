@@ -21,6 +21,7 @@
 // precondición declarada al momento del stop-work.
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   OctagonAlert,
@@ -101,6 +102,7 @@ export function summarizeStoppageZkNodes(
 
 export function StoppageMonitor() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
 
   const CATEGORY_LABELS: Record<StoppageCategory, string> = {
     incidente_grave: t('stoppages.category.incidente_grave', 'Incidente grave'),
@@ -328,10 +330,26 @@ export function StoppageMonitor() {
             {zkSummary.total > 0 && (
               <div
                 data-testid="stoppage-zk-summary"
-                className="rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
+                className="flex flex-wrap items-center gap-2 rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
               >
-                <span className="font-bold text-primary-token">Trazabilidad ZK paralizaciones:</span>{' '}
-                {zkSummary.orders} órdenes · {zkSummary.resumptions} levantamientos
+                <span className="font-bold text-primary-token">Trazabilidad ZK paralizaciones:</span>
+                <button
+                  type="button"
+                  data-testid="stoppage-zk-action-orders"
+                  onClick={() => navigate('/corrective-actions')}
+                  className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+                >
+                  {zkSummary.orders} órdenes →
+                </button>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  data-testid="stoppage-zk-action-resumptions"
+                  onClick={() => navigate('/lessons')}
+                  className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+                >
+                  {zkSummary.resumptions} levantamientos →
+                </button>
               </div>
             )}
 

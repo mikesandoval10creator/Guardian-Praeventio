@@ -197,7 +197,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
   });
   it('keeps a normal completed POST alive through real HTTP provider completion',async()=>{
     vi.unstubAllGlobals();let path='';const upstream=createServer((req,res)=>{path=req.url??'';req.resume();req.once('end',()=>{res.writeHead(200,{'Content-Type':'application/json',Connection:'close'});res.end('{"choices":[{"message":{"content":"respuesta-sintetica"}}]}');});});await new Promise<void>(resolve=>upstream.listen(0,'127.0.0.1',resolve));const address=upstream.address();if(!address||typeof address==='string')throw new Error('No fixture listener');enableSelfHosted();process.env.AI_SELFHOSTED_BASE_URL=`http://127.0.0.1:${address.port}`;process.env.AI_PROVIDER_ACTIONS_SELFHOSTED='getSafetyAdvice';
-    try{const res=await request(buildApp()).post('/api/gemini').set(uid).send({action:'getSafetyAdvice',args:[{temp:0,uv:0}]});expect(res.status).toBe(200);expect(res.body).toEqual({result:'respuesta-sintetica'});expect(path).toBe('/v1/chat/completions');expect(H.record).toHaveBeenCalledOnce();expect(getAiProviderStats().selfhosted).toMatchObject({success:1,failure:0});}
+    try{const res=await request(buildApp()).post('/api/gemini').set(uid).send({action:'getSafetyAdvice',args:[{temp:0,uv:0}]});expect(res.status).toBe(200);expect(res.body).toMatchObject({result:'respuesta-sintetica'});expect(path).toBe('/v1/chat/completions');expect(H.record).toHaveBeenCalledOnce();expect(getAiProviderStats().selfhosted).toMatchObject({success:1,failure:0});}
     finally{upstream.closeAllConnections();await new Promise<void>(resolve=>upstream.close(()=>resolve()));}
   });
   it('does not start an opted-in Google fallback if the caller closes during its quota lookup',async()=>{
@@ -227,7 +227,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
   it('NO config → legacy Gemini dispatch, self-hosted endpoint never contacted (byte-identical)', async () => {
     const res = await send();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-gemini' });
+    expect(res.body).toMatchObject({ result: 'respuesta-gemini' });
     expect(H.chatHandler).toHaveBeenCalledWith('hola', 'ctx');
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -236,7 +236,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
     enableSelfHosted();
     const res = await send();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-selfhosted' });
+    expect(res.body).toMatchObject({ result: 'respuesta-selfhosted' });
     expect(H.chatHandler).not.toHaveBeenCalled();
     // The OpenAI-compatible endpoint received the chat-completions call.
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -258,7 +258,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
     process.env.AI_PROVIDER_ACTIONS_SELFHOSTED = 'queryBCN'; // different action
     const res = await send();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-gemini' });
+    expect(res.body).toMatchObject({ result: 'respuesta-gemini' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -268,7 +268,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
     fetchMock.mockRejectedValue(new TypeError('connect ECONNREFUSED'));
     const res = await send();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-gemini' });
+    expect(res.body).toMatchObject({ result: 'respuesta-gemini' });
     expect(H.chatHandler).toHaveBeenCalledWith('hola', 'ctx');
     // Self-hosted failure recorded on ITS key only — gemini key untouched.
     expect(geminiCircuit.getState(SELFHOSTED_CIRCUIT_KEY)).toBe('closed'); // 1 failure < threshold
@@ -309,7 +309,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
     }
     const res = await send();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-gemini' });
+    expect(res.body).toMatchObject({ result: 'respuesta-gemini' });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -400,7 +400,7 @@ describe('POST /api/gemini — provider layer (self-hosted routing)', () => {
     );
     const res = await send();
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-gemini' });
+    expect(res.body).toMatchObject({ result: 'respuesta-gemini' });
   });
 });
 
@@ -438,7 +438,7 @@ describe('POST /api/gemini — E1.2 tenant-scoped credentials', () => {
 
     const res = await sendAs('tenant-a');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-selfhosted' });
+    expect(res.body).toMatchObject({ result: 'respuesta-selfhosted' });
 
     // The call went to the TENANT's endpoint with the TENANT's model, not
     // the platform's.
@@ -477,7 +477,7 @@ describe('POST /api/gemini — E1.2 tenant-scoped credentials', () => {
 
     const res = await sendAs('tenant-without-key');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ result: 'respuesta-selfhosted' });
+    expect(res.body).toMatchObject({ result: 'respuesta-selfhosted' });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('http://platform.invalid/v1/chat/completions');
     expect(authHeader(init)).toContain('platform-key');

@@ -14,6 +14,12 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Activity, Clock, AlertCircle, Users, Target, TrendingDown } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
+import { useRiskEngine } from '../hooks/useRiskEngine';
+import type { RiskNode } from '../types';
+import {
+  resolveCanonicalKind,
+  resolveEffectiveCanonicalKind,
+} from '../services/zettelkasten/canonicalKindAlias';
 import { SafetyMetricsDashboard } from '../components/safetyMetrics/SafetyMetricsDashboard';
 import { SafetyTrendChartLazy } from '../components/safetyMetrics/SafetyTrendChartLazy';
 import { OperationalPressureGauge } from '../components/orgMetrics/OperationalPressureGauge';
@@ -40,10 +46,79 @@ function currentPeriod(): string {
   return `${now.getFullYear()}-${m}`;
 }
 
+export interface SafetyMetricsZkSummary {
+  total: number;
+  kpiRates: number;
+  mutualReports: number;
+  complianceIndicators: number;
+}
+
+const METRICS_KPI_RATE_KINDS = new Set([
+  'kpi-tasa-frecuencia',
+  'kpi-tasa-gravedad',
+  'kpi-tasa-accidentabilidad',
+  'diat',
+  'diep',
+]);
+
+const METRICS_MUTUAL_REPORT_KINDS = new Set([
+  'mutual-rate-cotizacion',
+  'denuncia-mutual',
+  'reporte-mensual-mutual',
+  'reporte-anual-superintendencia',
+]);
+
+const METRICS_COMPLIANCE_KPI_KINDS = new Set([
+  'kpi-cumplimiento-ipercs',
+  'kpi-cumplimiento-charlas',
+  'kpi-cumplimiento-inspecciones',
+  'compliance-category-status',
+  'weekly-digest-snapshot',
+]);
+
+export function summarizeSafetyMetricsZkNodes(
+  nodes: ReadonlyArray<RiskNode>,
+  projectId?: string,
+): SafetyMetricsZkSummary {
+  let kpiRates = 0;
+  let mutualReports = 0;
+  let complianceIndicators = 0;
+
+  for (const node of nodes) {
+    if (projectId && node.projectId !== projectId) continue;
+    const rawKind =
+      resolveEffectiveCanonicalKind(
+        typeof node.metadata?.canonicalKind === 'string' ? node.metadata.canonicalKind : undefined,
+        typeof node.metadata?.flowStage === 'string' ? node.metadata.flowStage : undefined,
+      ) ?? (typeof node.metadata?.sourceType === 'string' ? node.metadata.sourceType : undefined);
+    if (!rawKind) continue;
+    const kind = resolveCanonicalKind(rawKind);
+    if (METRICS_KPI_RATE_KINDS.has(kind)) {
+      kpiRates += 1;
+    } else if (METRICS_MUTUAL_REPORT_KINDS.has(kind)) {
+      mutualReports += 1;
+    } else if (METRICS_COMPLIANCE_KPI_KINDS.has(kind)) {
+      complianceIndicators += 1;
+    }
+  }
+
+  return {
+    total: kpiRates + mutualReports + complianceIndicators,
+    kpiRates,
+    mutualReports,
+    complianceIndicators,
+  };
+}
+
 export function SafetyMetrics() {
   const { t } = useTranslation();
   const { selectedProject } = useProject();
   const projectId = selectedProject?.id ?? null;
+  const { nodes: zkNodes = [] } = useRiskEngine();
+  const metricsZkSummary = useMemo(
+    () => summarizeSafetyMetricsZkNodes(zkNodes, projectId ?? undefined),
+    [zkNodes, projectId],
+  );
 
   const [period, setPeriod] = useState<string>(currentPeriod());
   const { data, loading, error, refetch } = useSafetyMetricsReport(projectId, period);
@@ -239,6 +314,32 @@ export function SafetyMetrics() {
           registrados de {selectedProject.name} y las horas-hombre trabajadas del período.
         </p>
       </header>
+
+      {metricsZkSummary.total > 0 && (
+        <div
+          data-testid="safety-metrics-zk-summary"
+          className="flex flex-wrap items-center gap-2 rounded-2xl border border-default-token bg-surface px-4 py-2.5 text-xs text-primary-token"
+        >
+          <span className="font-semibold">
+            Contexto ZK Métricas SST ({metricsZkSummary.total})
+          </span>
+          {metricsZkSummary.kpiRates > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Tasas/DIAT-DIEP: {metricsZkSummary.kpiRates}
+            </span>
+          )}
+          {metricsZkSummary.mutualReports > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              Mutual/SUSESO: {metricsZkSummary.mutualReports}
+            </span>
+          )}
+          {metricsZkSummary.complianceIndicators > 0 && (
+            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
+              KPIs cumplimiento: {metricsZkSummary.complianceIndicators}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* ── Period selector ──────────────────────────────────────────── */}
       <section className="flex flex-wrap items-end gap-3">

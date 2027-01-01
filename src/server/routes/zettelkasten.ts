@@ -78,6 +78,8 @@ import {
 import { getRelatedNodes, effectiveWeight } from '../../services/zettelkasten/edges.js';
 import {
   extractNeighborhood,
+  extractCausalChains,
+  CAUSAL_EDGE_TYPES,
   DEFAULT_NEIGHBORHOOD_MAX_DEPTH,
   DEFAULT_NEIGHBORHOOD_MAX_NODES,
 } from '../../services/zettelkasten/path.js';
@@ -959,14 +961,17 @@ const neighborhoodSchema = z.object({
   maxDepth: z.number().int().min(1).max(4).optional().default(DEFAULT_NEIGHBORHOOD_MAX_DEPTH),
   maxNodes: z.number().int().min(1).max(500).optional().default(DEFAULT_NEIGHBORHOOD_MAX_NODES),
   direction: z.enum(['both', 'outgoing', 'incoming']).optional().default('both'),
+  causalOnly: z.boolean().optional().default(false),
+  edgeTypes: z.array(z.string().min(1).max(64)).max(18).optional(),
 });
 
 router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (req, res) => {
   const callerUid = req.user?.uid;
   if (!callerUid) return res.status(401).json({ error: 'unauthorized' });
 
-  const { projectId, centerNodeId, maxDepth, maxNodes, direction } =
+  const { projectId, centerNodeId, maxDepth, maxNodes, direction, causalOnly, edgeTypes } =
     req.validated as z.infer<typeof neighborhoodSchema>;
+  const activeEdgeTypes = edgeTypes ?? (causalOnly ? [...CAUSAL_EDGE_TYPES] : undefined);
   const db = getFirestore();
 
   try {
@@ -1060,6 +1065,8 @@ router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (re
         direction,
         nodes: [],
         edges: [],
+        causalChains: [],
+        causalOnly,
         truncated: nodesTruncated || edgesTruncated,
         neighborhoodTruncated: false,
         nodesTruncated,
@@ -1072,7 +1079,7 @@ router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (re
     const now = Date.now();
     const typedEdges: Array<{ source: string; target: string; type: string }> = [];
     const typedPairs = new Set<string>();
-    const combinedLinks: Array<{ source: string; target: string }> = [];
+    const combinedLinks: Array<{ source: string; target: string; type?: string }> = [];
     const edgesById = new Map(projectEdgesPage.map((edge) => [edge.id, edge]));
 
     for (const e of edgesById.values()) {
@@ -1082,7 +1089,7 @@ router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (re
       const target = safeNodesByZkId.get(e.toNodeId)?.id;
       if (!source || !target || source === target) continue;
       typedEdges.push({ source, target, type: e.type });
-      combinedLinks.push({ source, target });
+      combinedLinks.push({ source, target, type: e.type });
       typedPairs.add(`${source}|${target}`);
       typedPairs.add(`${target}|${source}`);
     }
@@ -1100,7 +1107,12 @@ router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (re
       safeNodesByDocId.keys(),
       combinedLinks,
       centerNode.id,
-      { maxDepth, maxNodes, direction },
+      {
+        maxDepth,
+        maxNodes,
+        direction,
+        ...(activeEdgeTypes ? { edgeTypes: activeEdgeTypes } : {}),
+      },
     );
 
     const nodes = Array.from(neighborhood.nodeIds)
@@ -1110,8 +1122,24 @@ router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (re
       })
       .sort((a, b) => a.depth - b.depth);
 
+    const allowedEdgeTypeSet = activeEdgeTypes ? new Set(activeEdgeTypes) : null;
     const edges = typedEdges.filter(
-      (e) => neighborhood.nodeIds.has(e.source) && neighborhood.nodeIds.has(e.target),
+      (e) =>
+        neighborhood.nodeIds.has(e.source) &&
+        neighborhood.nodeIds.has(e.target) &&
+        (!allowedEdgeTypeSet || allowedEdgeTypeSet.has(e.type)),
+    );
+
+    const causalChains = extractCausalChains(
+      neighborhood.nodeIds,
+      edges,
+      centerNode.id,
+      {
+        maxDepth,
+        maxNodes,
+        direction,
+        edgeTypes: edgeTypes ?? CAUSAL_EDGE_TYPES,
+      },
     );
 
     return res.json({
@@ -1120,8 +1148,10 @@ router.post('/neighborhood', verifyAuth, validate(neighborhoodSchema), async (re
       maxDepth,
       maxNodes,
       direction,
+      causalOnly,
       nodes,
       edges,
+      causalChains,
       truncated: nodesTruncated || edgesTruncated || neighborhood.truncated,
       neighborhoodTruncated: neighborhood.truncated,
       nodesTruncated,

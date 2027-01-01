@@ -48,6 +48,15 @@ const mocks = vi.hoisted(() => ({
   submitEmergencyDelivery: vi.fn(),
   subscribeEmergencyDelivery: vi.fn(),
   deliveryUnsub: vi.fn(),
+  postEmergencyBrigadeAssignment: vi.fn(),
+  postEmergencyProtocol: vi.fn(),
+}));
+
+vi.mock('../services/emergency/emergencyWriteClient', () => ({
+  postEmergencyBrigadeAssignment: (...args: unknown[]) =>
+    mocks.postEmergencyBrigadeAssignment(...args),
+  postEmergencyProtocol: (...args: unknown[]) =>
+    mocks.postEmergencyProtocol(...args),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -151,6 +160,16 @@ describe('EmergencyGenerator — P1 life-safety fixes', () => {
     mocks.user = { uid: 'user-1', email: 'prev@praeventio.net', displayName: 'Prevencionista' };
     mocks.isOnline = true;
     mocks.setDoc.mockResolvedValue(undefined);
+    mocks.postEmergencyBrigadeAssignment.mockResolvedValue({
+      roleKey: 'jefe',
+      responsable: 'Carla Muñoz',
+      audited: true,
+    });
+    mocks.postEmergencyProtocol.mockResolvedValue({
+      id: 'proto-1',
+      documentId: 'doc-1',
+      audited: true,
+    });
     mocks.onSnapshot.mockImplementation(
       (_ref: unknown, onNext: (snap: SnapshotLike) => void) => {
         onNext({ exists: () => false, data: () => ({}) });
@@ -346,7 +365,7 @@ describe('EmergencyGenerator — P1 life-safety fixes', () => {
     expect(mocks.onSnapshotUnsub).toHaveBeenCalledTimes(1);
   });
 
-  it('shows honest empty state when brigade_config/assignments does not exist and saves via setDoc merge', async () => {
+  it('shows honest empty state when brigade_config/assignments does not exist and saves via audited brigade endpoint', async () => {
     render(<EmergencyGenerator />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Brigada' }));
@@ -360,11 +379,12 @@ describe('EmergencyGenerator — P1 life-safety fixes', () => {
     fireEvent.click(saveButtons[0]);
 
     await waitFor(() => {
-      expect(mocks.setDoc).toHaveBeenCalledWith(
-        { path: 'projects/proj-1/brigade_config/assignments' },
-        { jefe: 'Carla Muñoz' },
-        { merge: true },
-      );
+      expect(mocks.postEmergencyBrigadeAssignment).toHaveBeenCalledWith({
+        projectId: 'proj-1',
+        roleKey: 'jefe',
+        responsable: 'Carla Muñoz',
+      });
     });
+    expect(mocks.setDoc).not.toHaveBeenCalled();
   });
 });

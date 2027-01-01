@@ -35,9 +35,21 @@ declare global {
       keyId?: string;
     }
 
+    interface PraeventioAgentKey {
+      id: string;
+      tenantId: string;
+      ownerUid: string;
+      scopes: string[];
+      status: 'active' | 'paused';
+      dailyRequestCap: number;
+      dailyCostUsdCap: number;
+      ratePerMin: number;
+    }
+
     interface Request {
       user?: PraeventioAuthUser;
       b2dKey?: PraeventioB2dKey;
+      agentKey?: PraeventioAgentKey;
       // `validated` is set by `validate(schema)` to the parsed payload.
       // Typed as `unknown` so callers narrow with the schema's `z.infer<>`.
       validated?: unknown;

@@ -28,6 +28,16 @@ import { bindCallerCancellation } from '../middleware/callerCancellation.js';
 import { assertProjectMember, ProjectMembershipError } from '../../services/auth/projectMembership.js';
 import { isGeminiDegradedError } from '../../services/gemini/degraded.js';
 import { redactPromptForVertex } from '../../services/gemini/pii.js';
+import { evaluateOutputGuardrails } from '../../services/aiGuardrails/index.js';
+import {
+  BLACKLISTED_AI_ACTIONS,
+  BlacklistedAiActionError,
+  type AiResponseKind,
+} from '../../services/aiQuality/aiAuditLog.js';
+import {
+  consumeServerHumanDecision,
+  HumanDecisionError,
+} from '../services/humanDecisionStore.js';
 import { baselineEmergencyPlan } from '../../services/gemini/emergency.js';
 import {
   hasServerSlmFallback,
@@ -680,8 +690,36 @@ ${incidentBlock}
         }),
       );
 
+      const rawAnswer = result.text ?? '';
+      const groundedSources = incidentEvidence.citations.map((citation, idx) => ({
+        id: `incident-${idx + 1}`,
+        label: citation,
+      }));
+      const guarded = evaluateOutputGuardrails(rawAnswer, {
+        sources: groundedSources,
+        citationPolicy: 'optional',
+        strict: req.body?.strictGuardrails === true,
+      });
+      if (guarded.flagged || guarded.blocked) {
+        logger.warn('gemini.ask_guardian.guardrail_flagged', {
+          blocked: guarded.blocked,
+          reason: guarded.reason,
+          suspiciousCount: guarded.suspiciousCount,
+          invalidCitationCount: guarded.invalidCitationCount,
+          medicalDiagnosisBlocked: guarded.medicalDiagnosisBlocked,
+        });
+      }
+
       res.json({
-        response: result.text,
+        response: guarded.text,
+        guardrails: {
+          allow: guarded.allow,
+          blocked: guarded.blocked,
+          flagged: guarded.flagged,
+          reason: guarded.reason,
+          suspiciousCount: guarded.suspiciousCount,
+          invalidCitationCount: guarded.invalidCitationCount,
+        },
         // `searchRelevantContext` (ragService → safeNormativeQuery) now returns
         // EITHER a verified `[Fuente: ...]` snippet OR a canonical "no verified
         // info" message (never the old `'No se encontró...'` sentinel, and never
@@ -755,6 +793,36 @@ router.post('/gemini', verifyAuth,
   }
   if (JSON.stringify(args).length > MAX_GEMINI_ARGS_BYTES) {
     return res.status(413).json({ error: 'Payload too large' });
+  }
+
+  // AgentOS A2: Enforce server-verified, single-use humanDecision when a
+  // caller declares a blacklisted human-gated action kind. Never trust
+  // raw `req.body.humanDecision`.
+  const requestedGatedKind = req.body?.humanGatedKind;
+  if (
+    typeof requestedGatedKind === 'string' &&
+    BLACKLISTED_AI_ACTIONS.includes(requestedGatedKind as AiResponseKind)
+  ) {
+    const gateProjectId =
+      typeof req.body?.projectId === 'string' ? req.body.projectId : '';
+    const gateDecisionId =
+      typeof req.body?.decisionId === 'string' ? req.body.decisionId : undefined;
+    try {
+      await consumeServerHumanDecision(getFirestore(), {
+        decisionId: gateDecisionId,
+        projectId: gateProjectId,
+        kind: requestedGatedKind as AiResponseKind,
+        consumerUid: req.user?.uid ?? 'unknown',
+      });
+    } catch (err) {
+      if (err instanceof HumanDecisionError) {
+        return res.status(err.httpStatus).json({ error: err.code, message: err.message });
+      }
+      if (err instanceof BlacklistedAiActionError) {
+        return res.status(400).json({ error: err.message });
+      }
+      throw err;
+    }
   }
 
   // Sprint 19 / F-B11 — E2E_MODE deterministic mock (same gating as
@@ -861,7 +929,29 @@ router.post('/gemini', verifyAuth,
         return undefined;
       }
       if (attempt.status === 'ok') {
-        res.json({ result: attempt.text });
+        const guarded = evaluateOutputGuardrails(attempt.text, {
+          strict: req.body?.strictGuardrails === true,
+        });
+        if (guarded.flagged || guarded.blocked) {
+          logger.warn('gemini.dispatch.guardrail_flagged', {
+            action,
+            provider: 'selfhosted',
+            blocked: guarded.blocked,
+            reason: guarded.reason,
+          });
+        }
+        res.json({
+          result: guarded.text,
+          ...(guarded.blocked
+            ? { guardrailBlocked: true, guardrailReason: guarded.reason }
+            : {}),
+          guardrails: {
+            allow: guarded.allow,
+            blocked: guarded.blocked,
+            flagged: guarded.flagged,
+            reason: guarded.reason,
+          },
+        });
         // Same flat accounting as the Gemini path, at zero cost: the
         // per-tenant quota row still counts the request, the breaker
         // success is recorded on the isolated selfhosted key.
@@ -995,7 +1085,33 @@ router.post('/gemini', verifyAuth,
           sentryCapture(fallbackErr, { endpoint: '/api/gemini', tags: { action, phase: 'fallback-empty' } });
         }
       }
-      res.json({ result });
+      if (typeof result === 'string') {
+        const guarded = evaluateOutputGuardrails(result, {
+          strict: req.body?.strictGuardrails === true,
+        });
+        if (guarded.flagged || guarded.blocked) {
+          logger.warn('gemini.dispatch.guardrail_flagged', {
+            action,
+            provider: 'gemini',
+            blocked: guarded.blocked,
+            reason: guarded.reason,
+          });
+        }
+        res.json({
+          result: guarded.text,
+          ...(guarded.blocked
+            ? { guardrailBlocked: true, guardrailReason: guarded.reason }
+            : {}),
+          guardrails: {
+            allow: guarded.allow,
+            blocked: guarded.blocked,
+            flagged: guarded.flagged,
+            reason: guarded.reason,
+          },
+        });
+      } else {
+        res.json({ result });
+      }
       // Bucket X: post-call accounting. The whitelisted RPC layer does
       // not return per-call token usage, so we charge a flat estimate
       // based on serialized arg/result size. This is intentionally a

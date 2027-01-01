@@ -23,6 +23,7 @@ import {
 import { useFirebase } from '../contexts/FirebaseContext';
 import { useProject } from '../contexts/ProjectContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
+import { PreShiftCausalSynthesisPanel } from '../components/zettelkasten/PreShiftCausalSynthesisPanel';
 import type { RiskNode } from '../types';
 import {
   resolveCanonicalKind,
@@ -300,6 +301,12 @@ export function CriticalControlsView() {
             )}
           </div>
         )}
+
+        <PreShiftCausalSynthesisPanel
+          nodes={zkNodes}
+          projectId={selectedProject?.id}
+          testId="critical-controls-causal-synthesis"
+        />
 
         {/* Selector de categoría de riesgo. */}
         <section className="rounded-2xl border border-default-token bg-white dark:bg-zinc-900/60 p-4">

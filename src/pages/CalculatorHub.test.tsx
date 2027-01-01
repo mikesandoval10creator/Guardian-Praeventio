@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 //
-// Sprint 29 Bucket AA F-A — CalculatorHub integration tests.
+// Audit-P07 — CalculatorHub integration tests.
 //
-// Verifica para 3 calculadoras (gasDispersion, dikeHydrostatic, scaffoldWindSuction)
-// que un input válido por defecto genera output renderizado y que
-// writeNodesDebounced es llamado al menos 1 vez con el nodo persistible.
+// Verifica que:
+//   1. Montar CalculatorHub y cambiar entre los 5 tabs NO llama a
+//      writeNodesDebounced automáticamente (sin contaminación de nodos default).
+//   2. La persistencia ocurre únicamente tras acción explícita del usuario
+//      ("Registrar en grafo"), y se resetea si cambian los inputs.
+//   3. En modo invitado/demo (user: null) los botones quedan deshabilitados
+//      y nunca se encolan escrituras.
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup } from '@testing-library/react';
+import { render, cleanup, fireEvent } from '@testing-library/react';
 import { NodeType, type RiskNode } from '../types';
 
 // Mocks ────────────────────────────────────────────────────────────────────
@@ -72,71 +76,120 @@ afterEach(() => {
 function clickTab(container: HTMLElement, key: string) {
   const btn = container.querySelector<HTMLButtonElement>(`[data-testid="tab-${key}"]`);
   if (!btn) throw new Error(`tab ${key} not found`);
-  btn.click();
+  fireEvent.click(btn);
 }
 
-describe('CalculatorHub — gas dispersion calc', () => {
-  it('renders plumeflow-alert + plume zone nodes and persists via writeNodesDebounced', async () => {
+describe('CalculatorHub — Audit-P07 explicit persistence guard', () => {
+  it('does NOT auto-persist Bernoulli nodes on mount or across any tab switch', () => {
     const { container } = render(<CalculatorHub />);
-    // Default tab = atmospheres → GasDispersionCalc rendered with defaults
-    // that emit a critical node (releaseRate 0.5, IDLH 30, stab F, wind 10).
-    // The card has testid calc-card-EMERGENCY_PREPAREDNESS — but several calcs
-    // share that controlId; we instead look for the dispersion-specific input.
-    const rateInput = container.querySelector('[data-testid="gd-rate"]');
+    for (const tabKey of ['hydraulics', 'structural', 'aero', 'engineering', 'atmospheres']) {
+      clickTab(container, tabKey);
+    }
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CalculatorHub — gas dispersion calc', () => {
+  it('renders plumeflow-alert + plume zone nodes and persists ONLY after explicit click, resetting on input change', () => {
+    const { container, getByTestId } = render(<CalculatorHub />);
+    const rateInput = getByTestId('gd-rate') as HTMLInputElement;
     expect(rateInput).toBeTruthy();
 
-    // Allow effects to flush
-    await Promise.resolve();
-    expect(writeNodesDebouncedMock).toHaveBeenCalled();
-    // Flatten all persisted node batches across cards.
+    // No auto-persistence on mount
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+
+    const persistBtn = getByTestId('calc-persist-gas-dispersion') as HTMLButtonElement;
+    expect(persistBtn.disabled).toBe(false);
+    expect(persistBtn.textContent).toContain('Registrar en grafo');
+
+    fireEvent.click(persistBtn);
+    expect(writeNodesDebouncedMock).toHaveBeenCalledTimes(1);
     const types = writeNodesDebouncedMock.mock.calls.flatMap((c) =>
       Array.isArray(c[0]) ? c[0].map((n: { type?: string }) => n?.type) : [],
     );
     expect(types).toContain('plumeflow-alert');
     expect(types).toContain('gas-dispersion-plume');
     expect(types).toContain('plume-zone-orange');
+    expect(writeNodesDebouncedMock.mock.calls[0][1]).toEqual({ projectId: 'proj-test-1' });
+    expect(persistBtn.textContent).toContain('Registrado en grafo');
+
+    // Changing input resets persisted indicator without auto-writing
+    fireEvent.change(rateInput, { target: { value: '0.8' } });
+    expect(persistBtn.textContent).toContain('Registrar en grafo');
+    expect(writeNodesDebouncedMock).toHaveBeenCalledTimes(1);
+
+    // Prevent unused variable warning
+    expect(container).toBeTruthy();
   });
 });
 
 describe('CalculatorHub — dike hydrostatic calc', () => {
-  it('renders dike anomaly + piezometer nodes when piezometers under-read and persists', async () => {
-    writeNodesDebouncedMock.mockClear();
-    const { container } = render(<CalculatorHub />);
+  it('persists dike anomaly + piezometer nodes only after explicit click', () => {
+    const { container, getByTestId } = render(<CalculatorHub />);
     clickTab(container, 'hydraulics');
-    await Promise.resolve();
 
-    expect(container.querySelector('[data-testid="dk-rho"]')).toBeTruthy();
-    // Defaults emit a damflow-alert + piezometer-anomaly (depth1=10, p1=80kPa < ρgh).
+    expect(getByTestId('dk-rho')).toBeTruthy();
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+
+    fireEvent.click(getByTestId('calc-persist-dike'));
+    expect(writeNodesDebouncedMock).toHaveBeenCalledTimes(1);
     const types = writeNodesDebouncedMock.mock.calls.flatMap((c) =>
       Array.isArray(c[0]) ? c[0].map((n: { type?: string }) => n?.type) : [],
     );
     expect(types).toContain('damflow-alert');
     expect(types).toContain('piezometer-anomaly');
+    expect(writeNodesDebouncedMock.mock.calls[0][1]).toEqual({ projectId: 'proj-test-1' });
   });
 });
 
 describe('CalculatorHub — scaffold wind suction calc', () => {
-  it('renders uplift-alert node and persists once per render', async () => {
-    writeNodesDebouncedMock.mockClear();
-    const { container } = render(<CalculatorHub />);
+  it('persists uplift-alert node only after explicit click', () => {
+    const { container, getByTestId } = render(<CalculatorHub />);
     clickTab(container, 'structural');
-    await Promise.resolve();
 
-    expect(container.querySelector('[data-testid="sc-area"]')).toBeTruthy();
-    // Defaults: areaM2=50, cp=-1.5, wind=90 km/h → uplift-alert node emitted.
+    expect(getByTestId('sc-area')).toBeTruthy();
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+
+    fireEvent.click(getByTestId('calc-persist-scaffold'));
     const calls = writeNodesDebouncedMock.mock.calls
       .filter((c) => c[0]?.[0]?.type === 'uplift-alert');
-    expect(calls.length).toBeGreaterThanOrEqual(1);
+    expect(calls.length).toBe(1);
     expect(calls[0][1]).toEqual({ projectId: 'proj-test-1' });
   });
 });
 
-describe('CalculatorHub — guest/demo persistence guard', () => {
-  it('keeps calculations usable without queueing Zettelkasten writes', async () => {
-    firebaseContextMock.useFirebase.mockReturnValue({ user: null });
-    render(<CalculatorHub />);
-    await Promise.resolve();
+describe('CalculatorHub — engineering panels explicit persistence', () => {
+  it('does not auto-persist on engineering tab mount and persists only on button click', () => {
+    const { container } = render(<CalculatorHub />);
+    clickTab(container, 'engineering');
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
 
+    const panelButtons = container.querySelectorAll<HTMLButtonElement>('[data-testid^="panel-persist-"]');
+    expect(panelButtons.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(panelButtons[0]);
+    expect(writeNodesDebouncedMock).toHaveBeenCalledTimes(1);
+    expect(writeNodesDebouncedMock.mock.calls[0][1]).toEqual({ projectId: 'proj-test-1' });
+    expect(panelButtons[0].textContent).toContain('Registrado en grafo');
+  });
+});
+
+describe('CalculatorHub — guest/demo persistence guard', () => {
+  it('keeps calculations usable, disables persist buttons, and never queues writes', () => {
+    firebaseContextMock.useFirebase.mockReturnValue({ user: null });
+    const { container, getByTestId } = render(<CalculatorHub />);
+
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+    const gasBtn = getByTestId('calc-persist-gas-dispersion') as HTMLButtonElement;
+    expect(gasBtn.disabled).toBe(true);
+    fireEvent.click(gasBtn);
+    expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
+
+    clickTab(container, 'engineering');
+    const panelButtons = container.querySelectorAll<HTMLButtonElement>('[data-testid^="panel-persist-"]');
+    for (const btn of Array.from(panelButtons)) {
+      expect(btn.disabled).toBe(true);
+      fireEvent.click(btn);
+    }
     expect(writeNodesDebouncedMock).not.toHaveBeenCalled();
   });
 });

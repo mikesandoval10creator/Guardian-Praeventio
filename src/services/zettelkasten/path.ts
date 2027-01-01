@@ -147,9 +147,19 @@ export function reachableWithin<T extends PathNode>(
   return reached;
 }
 
+export const CAUSAL_EDGE_TYPES = [
+  "mitigates",
+  "causes",
+  "precedes",
+  "derived_from",
+  "physical_proximity",
+] as const;
+export const CAUSAL_EDGE_TYPE_SET: ReadonlySet<string> = new Set(CAUSAL_EDGE_TYPES);
+
 export interface NeighborhoodLink {
   source: string;
   target: string;
+  type?: string;
 }
 
 export interface NeighborhoodResult {
@@ -162,10 +172,34 @@ export interface NeighborhoodOptions {
   maxDepth?: number;
   maxNodes?: number;
   direction?: "both" | "outgoing" | "incoming";
+  edgeTypes?: ReadonlyArray<string>;
+}
+
+export interface CausalChainStep {
+  from: string;
+  to: string;
+  edgeType: string;
+  direction: "outgoing" | "incoming";
+}
+
+export interface CausalChain {
+  nodeIds: string[];
+  steps: CausalChainStep[];
+  depth: number;
+}
+
+export interface CausalChainOptions {
+  maxDepth?: number;
+  maxNodes?: number;
+  direction?: "both" | "outgoing" | "incoming";
+  edgeTypes?: ReadonlyArray<string>;
+  maxChains?: number;
 }
 
 export const DEFAULT_NEIGHBORHOOD_MAX_DEPTH = 2;
 export const DEFAULT_NEIGHBORHOOD_MAX_NODES = 250;
+export const DEFAULT_CAUSAL_CHAIN_MAX_DEPTH = 3;
+export const DEFAULT_CAUSAL_CHAIN_MAX_CHAINS = 25;
 
 /**
  * Bounded O(V + E) BFS neighborhood extraction around `centerId`.
@@ -187,6 +221,7 @@ export function extractNeighborhood(
   const maxDepth = Math.max(0, Math.floor(options?.maxDepth ?? DEFAULT_NEIGHBORHOOD_MAX_DEPTH));
   const maxNodes = Math.max(1, Math.floor(options?.maxNodes ?? DEFAULT_NEIGHBORHOOD_MAX_NODES));
   const direction = options?.direction ?? "both";
+  const allowedTypes = options?.edgeTypes ? new Set(options.edgeTypes) : null;
 
   const adj = new Map<string, string[]>();
   const pushAdj = (from: string, to: string) => {
@@ -196,8 +231,9 @@ export function extractNeighborhood(
   };
 
   for (const link of links) {
-    const { source, target } = link;
+    const { source, target, type } = link;
     if (source === target || !validIds.has(source) || !validIds.has(target)) continue;
+    if (allowedTypes && (!type || !allowedTypes.has(type))) continue;
     if (direction === "outgoing" || direction === "both") {
       pushAdj(source, target);
     }
@@ -246,10 +282,132 @@ export function extractZkNeighborhood<T extends PathNode>(
   const activeLinks: NeighborhoodLink[] = [];
   for (const e of edges) {
     if (effectiveWeight(e, now) > 0) {
-      activeLinks.push({ source: e.fromNodeId, target: e.toNodeId });
+      activeLinks.push({ source: e.fromNodeId, target: e.toNodeId, type: e.type });
     }
   }
   return extractNeighborhood(
+    nodes.map((n) => n.id),
+    activeLinks,
+    centerId,
+    options,
+  );
+}
+
+/**
+ * Extract bounded, deterministic causal chains rooted at `centerId`
+ * (e.g. control --mitigates--> risk --causes--> incident <--derived_from-- lesson).
+ * Pure, zero-IO, acyclic at path level.
+ */
+export function extractCausalChains(
+  nodeIds: Iterable<string>,
+  links: ReadonlyArray<NeighborhoodLink>,
+  centerId: string,
+  options?: CausalChainOptions,
+): CausalChain[] {
+  const validIds = nodeIds instanceof Set ? nodeIds : new Set(nodeIds);
+  if (!validIds.has(centerId)) return [];
+
+  const maxDepth = Math.max(0, Math.floor(options?.maxDepth ?? DEFAULT_CAUSAL_CHAIN_MAX_DEPTH));
+  const maxNodes = Math.max(1, Math.floor(options?.maxNodes ?? DEFAULT_NEIGHBORHOOD_MAX_NODES));
+  const maxChains = Math.max(1, Math.floor(options?.maxChains ?? DEFAULT_CAUSAL_CHAIN_MAX_CHAINS));
+  const direction = options?.direction ?? "both";
+  const allowedTypes = new Set(options?.edgeTypes ?? CAUSAL_EDGE_TYPES);
+
+  if (maxDepth === 0 || allowedTypes.size === 0) return [];
+
+  interface AdjStep {
+    to: string;
+    edgeType: string;
+    direction: "outgoing" | "incoming";
+  }
+
+  const adj = new Map<string, AdjStep[]>();
+  const pushAdj = (from: string, step: AdjStep) => {
+    const list = adj.get(from);
+    if (list) list.push(step);
+    else adj.set(from, [step]);
+  };
+
+  for (const link of links) {
+    const { source, target, type } = link;
+    if (source === target || !validIds.has(source) || !validIds.has(target)) continue;
+    if (!type || !allowedTypes.has(type)) continue;
+    if (direction === "outgoing" || direction === "both") {
+      pushAdj(source, { to: target, edgeType: type, direction: "outgoing" });
+    }
+    if (direction === "incoming" || direction === "both") {
+      pushAdj(target, { to: source, edgeType: type, direction: "incoming" });
+    }
+  }
+
+  const visitedNodes = new Set<string>([centerId]);
+  const chains: CausalChain[] = [];
+  // BFS queue entries: [pathNodeIds, pathSteps].
+  const queue: Array<[string[], CausalChainStep[]]> = [[[centerId], []]];
+  let head = 0;
+
+  while (head < queue.length) {
+    const [pathNodes, pathSteps] = queue[head++];
+    const current = pathNodes[pathNodes.length - 1];
+    let extended = false;
+
+    if (pathSteps.length < maxDepth) {
+      const nextSteps = adj.get(current) ?? [];
+      for (const step of nextSteps) {
+        if (pathNodes.includes(step.to)) continue;
+        if (!visitedNodes.has(step.to) && visitedNodes.size >= maxNodes) continue;
+        visitedNodes.add(step.to);
+        extended = true;
+        queue.push([
+          [...pathNodes, step.to],
+          [
+            ...pathSteps,
+            {
+              from: current,
+              to: step.to,
+              edgeType: step.edgeType,
+              direction: step.direction,
+            },
+          ],
+        ]);
+      }
+    }
+
+    if (!extended && pathSteps.length > 0) {
+      chains.push({
+        nodeIds: pathNodes,
+        steps: pathSteps,
+        depth: pathSteps.length,
+      });
+    }
+  }
+
+  chains.sort(
+    (a, b) =>
+      b.depth - a.depth ||
+      a.nodeIds.join(">").localeCompare(b.nodeIds.join(">")),
+  );
+  return chains.slice(0, maxChains);
+}
+
+/**
+ * Convenience wrapper over `extractCausalChains` for `ZkEdge[]` collections.
+ * Filters out expired / inactive edges (`effectiveWeight(edge, now) <= 0`).
+ */
+export function extractZkCausalChains<T extends PathNode>(
+  nodes: ReadonlyArray<T>,
+  edges: ReadonlyArray<ZkEdge>,
+  centerId: string,
+  options?: CausalChainOptions & { now?: number },
+): CausalChain[] {
+  const now = options?.now ?? Date.now();
+  const activeLinks: NeighborhoodLink[] = [];
+  for (const e of edges) {
+    if (effectiveWeight(e, now) > 0) {
+      activeLinks.push({ source: e.fromNodeId, target: e.toNodeId, type: e.type });
+    }
+  }
+  return extractCausalChains(
     nodes.map((n) => n.id),
     activeLinks,
     centerId,

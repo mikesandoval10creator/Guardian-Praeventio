@@ -29,6 +29,11 @@ import {
   type B2dScope,
 } from '../../services/b2d/apiKeyService.js';
 import { checkQuotaLimit } from '../../services/observability/quotaTracker.js';
+import {
+  verifyAgentKey,
+  checkAgentQuotaLimit,
+  recordAgentMinuteHit,
+} from '../../services/agentQuota/agentQuotaService.js';
 import { logger } from '../../utils/logger.js';
 
 /** Express request augmentation — attached after a successful auth pass. */
@@ -71,6 +76,74 @@ export function b2dAuth(requiredScope: B2dScope) {
       record.scopes.includes(requiredScope) || record.scopes.includes('suite.all');
     if (!hasScope) {
       return res.status(403).json({ error: 'scope_required', required: requiredScope });
+    }
+
+    // Optional per-agent identity (`x-agent-key: agk_*`) — isolates runaway
+    // agents at their own ceiling BEFORE touching the tenant/human quota.
+    const rawAgentKey = req.header('x-agent-key')?.trim();
+    if (rawAgentKey) {
+      let agentRecord;
+      try {
+        agentRecord = await verifyAgentKey(rawAgentKey);
+      } catch (err) {
+        logger.error('[b2dAuth] verifyAgentKey threw', { error: (err as Error)?.message });
+        return res.status(500).json({ error: 'auth_check_failed' });
+      }
+      if (!agentRecord) {
+        return res.status(401).json({ error: 'invalid_agent_key' });
+      }
+      if (agentRecord.status !== 'active') {
+        return res.status(403).json({ error: 'agent_key_paused' });
+      }
+      if (agentRecord.tenantId !== record.customerId) {
+        return res.status(403).json({ error: 'agent_tenant_mismatch' });
+      }
+      const agentHasScope =
+        agentRecord.scopes.includes(requiredScope) ||
+        agentRecord.scopes.includes('suite.all');
+      if (!agentHasScope) {
+        return res.status(403).json({ error: 'agent_scope_required', required: requiredScope });
+      }
+      let agentQuota;
+      try {
+        agentQuota = await checkAgentQuotaLimit(agentRecord);
+      } catch (err) {
+        logger.error('[b2dAuth] checkAgentQuotaLimit threw', { error: (err as Error)?.message });
+        return res.status(500).json({ error: 'quota_check_failed' });
+      }
+      if (!agentQuota.allowed) {
+        res.setHeader('X-Agent-RateLimit-Limit', String(agentRecord.dailyRequestCap));
+        res.setHeader(
+          'X-Agent-RateLimit-Remaining',
+          String(Math.max(0, agentRecord.dailyRequestCap - agentQuota.usage.requests)),
+        );
+        return res.status(429).json({
+          error: 'agent_quota_exceeded',
+          reason: agentQuota.reason,
+          agentKeyId: agentRecord.id,
+        });
+      }
+      try {
+        await recordAgentMinuteHit(agentRecord.id);
+      } catch (err) {
+        logger.error('[b2dAuth] recordAgentMinuteHit threw', { error: (err as Error)?.message });
+        return res.status(500).json({ error: 'quota_check_failed' });
+      }
+      res.setHeader('X-Agent-RateLimit-Limit', String(agentRecord.dailyRequestCap));
+      res.setHeader(
+        'X-Agent-RateLimit-Remaining',
+        String(Math.max(0, agentRecord.dailyRequestCap - agentQuota.usage.requests)),
+      );
+      req.agentKey = {
+        id: agentRecord.id,
+        tenantId: agentRecord.tenantId,
+        ownerUid: agentRecord.ownerUid,
+        scopes: agentRecord.scopes,
+        status: agentRecord.status,
+        dailyRequestCap: agentRecord.dailyRequestCap,
+        dailyCostUsdCap: agentRecord.dailyCostUsdCap,
+        ratePerMin: agentRecord.ratePerMin,
+      };
     }
 
     // Quota gate (per-customer, per-day).

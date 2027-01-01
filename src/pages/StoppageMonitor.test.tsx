@@ -27,6 +27,11 @@ import { StoppageMonitor, summarizeStoppageZkNodes } from './StoppageMonitor';
 import type { Stoppage } from '../services/stoppage/stoppageEngine';
 import { NodeType, type RiskNode } from '../types';
 
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (_k: string, fb?: unknown) =>
@@ -276,7 +281,15 @@ describe('<StoppageMonitor /> declare hardening', () => {
 
     render(<StoppageMonitor />);
     expect(screen.getByTestId('stoppage-zk-summary')).toHaveTextContent(
-      'Trazabilidad ZK paralizaciones: 2 órdenes · 1 levantamientos',
+      'Trazabilidad ZK paralizaciones:2 órdenes →·1 levantamientos →',
     );
+
+    mockNavigate.mockReset();
+    fireEvent.click(screen.getByTestId('stoppage-zk-action-orders'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/corrective-actions');
+
+    fireEvent.click(screen.getByTestId('stoppage-zk-action-resumptions'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/lessons');
+    expect(mockNavigate).toHaveBeenCalledTimes(2);
   });
 });
