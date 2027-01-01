@@ -116,6 +116,15 @@ const firebaseWrites = vi.hoisted(() => ({
   addDoc: vi.fn(async () => ({ id: 'new-doc' })),
   setDoc: vi.fn(async () => undefined),
   updateDoc: vi.fn(async () => undefined),
+  postEmergencyChatMessage: vi.fn(async () => ({ id: 'chat-doc', audited: true })),
+  postEmergencyWorkerSafety: vi.fn(async () => ({ workerId: 'w-1', status: 'safe' as const, audited: true })),
+}));
+
+vi.mock('../services/emergency/emergencyWriteClient', () => ({
+  postEmergencyChatMessage: (...args: unknown[]) =>
+    (firebaseWrites.postEmergencyChatMessage as (...a: unknown[]) => unknown)(...args),
+  postEmergencyWorkerSafety: (...args: unknown[]) =>
+    (firebaseWrites.postEmergencyWorkerSafety as (...a: unknown[]) => unknown)(...args),
 }));
 
 vi.mock('../services/firebase', () => ({
@@ -192,6 +201,8 @@ beforeEach(() => {
   mockRiskNodes = [];
   firebaseWrites.addDoc.mockReset().mockResolvedValue({ id: 'new-doc' });
   firebaseWrites.setDoc.mockReset().mockResolvedValue(undefined);
+  firebaseWrites.postEmergencyChatMessage.mockReset().mockResolvedValue({ id: 'chat-doc', audited: true });
+  firebaseWrites.postEmergencyWorkerSafety.mockReset().mockResolvedValue({ workerId: 'w-1', status: 'safe', audited: true });
   firebaseWrites.updateDoc.mockReset().mockResolvedValue(undefined);
   mockFirebaseState.isAdmin = true;
   mockFirebaseState.userRole = 'supervisor';
@@ -413,8 +424,8 @@ describe('<EmergenciaAvanzada /> — Audit-P21 roll-call, write errors, and proj
     expect(screen.getByTestId('rollcall-unknown-count').textContent).toContain('0');
   });
 
-  it('markWorker includes activationEventId and surfaces visible alert when setDoc rejects', async () => {
-    firebaseWrites.setDoc.mockRejectedValueOnce(new Error('permission-denied'));
+  it('markWorker includes activationEventId and surfaces visible alert when audited safety endpoint rejects', async () => {
+    firebaseWrites.postEmergencyWorkerSafety.mockRejectedValueOnce(new Error('permission-denied'));
     collectionData.set('projects/p1/emergency_events', [{
       id: 'event-active-9',
       type: 'Incendio',
@@ -436,15 +447,12 @@ describe('<EmergenciaAvanzada /> — Audit-P21 roll-call, write errors, and proj
       screen.getByRole('button', { name: 'Marcar a Carlos como seguro' }).click();
     });
 
-    expect(firebaseWrites.setDoc).toHaveBeenCalledWith(
-      expect.objectContaining({ __path: 'projects/p1/emergency_safety/w-1' }),
-      expect.objectContaining({
-        workerId: 'w-1',
-        status: 'safe',
-        activationEventId: 'event-active-9',
-      }),
-      { merge: true },
-    );
+    expect(firebaseWrites.postEmergencyWorkerSafety).toHaveBeenCalledWith({
+      projectId: 'p1',
+      workerId: 'w-1',
+      status: 'safe',
+      activationEventId: 'event-active-9',
+    });
 
     await waitFor(() => {
       expect(screen.getByTestId('mark-worker-error')).toBeInTheDocument();
@@ -453,8 +461,8 @@ describe('<EmergenciaAvanzada /> — Audit-P21 roll-call, write errors, and proj
     expect(screen.getByText('Carlos')).toBeInTheDocument();
   });
 
-  it('sendMessage surfaces visible error alert and preserves chat input when addDoc rejects', async () => {
-    firebaseWrites.addDoc.mockRejectedValueOnce(new Error('network-failed'));
+  it('sendMessage surfaces visible error alert and preserves chat input when audited chat endpoint rejects', async () => {
+    firebaseWrites.postEmergencyChatMessage.mockRejectedValueOnce(new Error('network-failed'));
     collectionData.set('projects/p1/emergency_events', [{
       id: 'event-chat-1',
       type: 'Sismo',

@@ -10,7 +10,7 @@
 //   - assertProjectMember
 //   - auditServerEvent (server-sourced audit_logs)
 
-import { Router, type Request } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
@@ -21,10 +21,43 @@ import {
   assertProjectMember,
   ProjectMembershipError,
 } from '../../services/auth/projectMembership.js';
-import {
-  rejectAgentHeaderOnEmergency,
-  rejectAgentIdentityOnEmergency,
-} from './emergency.js';
+import { logger } from '../../utils/logger.js';
+
+const AGENT_BEARER_PREFIX_RE = /^Bearer\s+(?:agk_|pk_)/i;
+
+function rejectAgentHeaderOnEmergency(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const hasAgentKeyHeader = Boolean(req.headers['x-agent-key']);
+  if (hasAgentKeyHeader || AGENT_BEARER_PREFIX_RE.test(authHeader)) {
+    logger.warn('emergency.agent_token_blocked', { path: req.path });
+    res.status(403).json({ error: 'agent_forbidden_on_emergency_route' });
+    return;
+  }
+  next();
+}
+
+function rejectAgentIdentityOnEmergency(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  const u = req.user as
+    | { isAgent?: boolean; agentKeyId?: string; tokenType?: string }
+    | undefined;
+  if (u?.isAgent === true || Boolean(u?.agentKeyId) || u?.tokenType === 'agent') {
+    logger.warn('emergency.agent_identity_blocked', {
+      path: req.path,
+      agentKeyId: u?.agentKeyId ?? null,
+    });
+    res.status(403).json({ error: 'agent_forbidden_on_emergency_route' });
+    return;
+  }
+  next();
+}
 
 export const emergencyWriteLimiterKey = (req: Request): string =>
   req.user?.uid || ipKeyGenerator(req.ip ?? '') || '__emergency_write_limiter_no_uid__';

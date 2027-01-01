@@ -25,7 +25,11 @@ import { useTranslation } from 'react-i18next';
 import { useUniversalKnowledge } from '../contexts/UniversalKnowledgeContext';
 import { useRiskEngine } from '../hooks/useRiskEngine';
 import { calculateDynamicEvacuationRoute, generateEmergencyPlan } from '../services/geminiService';
-import { db, collection, addDoc, serverTimestamp, query, orderBy, limit, where } from '../services/firebase';
+import { orderBy, limit, where } from '../services/firebase';
+import {
+  postEmergencyMessage,
+  postEmergencyPlan,
+} from '../services/emergency/emergencyWriteClient';
 import { useFirestoreCollection } from '../hooks/useFirestoreCollection';
 import { NodeType, type RiskNode } from '../types';
 import {
@@ -468,16 +472,12 @@ export function Evacuation() {
     setSavingPlan(true);
     setSaveError(null);
     try {
-      const docRef = await addDoc(
-        collection(db, `projects/${selectedProject.id}/emergency_plans`),
-        {
-          title: `Plan de Emergencia - ${new Date().toLocaleDateString()}`,
-          content: emergencyPlan,
-          createdAt: serverTimestamp(),
-          projectId: selectedProject.id,
-          status: 'active',
-        },
-      );
+      const docRef = await postEmergencyPlan({
+        projectId: selectedProject.id,
+        title: `Plan de Emergencia - ${new Date().toLocaleDateString()}`,
+        content: emergencyPlan,
+        status: 'active',
+      });
 
       // Create Risk Node
       await addNode({
@@ -512,11 +512,11 @@ export function Evacuation() {
       logger.error('Evacuation: auto seismic trigger failed', { err }),
     );
     if (pid) {
-      addDoc(collection(db, `projects/${pid}/emergency_messages`), {
+      postEmergencyMessage({
+        projectId: pid,
         type: 'seismic_auto',
         magnitude: criticalAlert.magnitude,
         place: criticalAlert.place,
-        triggeredAt: serverTimestamp(),
         source: 'useSeismicMonitor',
       }).catch((err) => logger.error('Evacuation: seismic emergency_messages write failed', { err }));
     }

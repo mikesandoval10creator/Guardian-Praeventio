@@ -16,9 +16,13 @@ import { useSeismicMonitor, Earthquake } from "../hooks/useSeismicMonitor";
 import { useFirestoreCollection } from "../hooks/useFirestoreCollection";
 import { useRiskEngine } from "../hooks/useRiskEngine";
 import {
-  db, serverTimestamp, collection, addDoc,
-  doc, setDoc, onSnapshot, query, orderBy, limit, where,
+  db, collection,
+  onSnapshot, query, orderBy, limit, where,
 } from "../services/firebase";
+import {
+  postEmergencyChatMessage,
+  postEmergencyWorkerSafety,
+} from "../services/emergency/emergencyWriteClient";
 import { Worker, type RiskNode } from "../types";
 import { isSupervisorRole } from "../types/roles";
 import { ConfirmDialog } from "../components/shared/ConfirmDialog";
@@ -509,11 +513,11 @@ export function EmergenciaAvanzada() {
     setSendingMsg(true);
     setChatSendError(null);
     try {
-      await addDoc(collection(db, `projects/${selectedProject.id}/emergency_chat`), {
+      await postEmergencyChatMessage({
+        projectId: selectedProject.id,
         text: chatInput.trim(),
         sender: user.displayName ?? user.email ?? 'Usuario',
         senderRole: isAdmin ? 'Administrador' : 'Trabajador',
-        createdAt: serverTimestamp(),
       });
       setChatInput('');
     } catch (err) {
@@ -532,16 +536,12 @@ export function EmergenciaAvanzada() {
     // A failed roll-call write must not throw out of the click handler,
     // and must surface an honest alert without hiding the roll-call list.
     try {
-      await setDoc(
-        doc(db, `projects/${selectedProject.id}/emergency_safety`, workerId),
-        {
-          workerId,
-          status,
-          confirmedAt: serverTimestamp(),
-          ...(activeEmergency?.id ? { activationEventId: activeEmergency.id } : {}),
-        },
-        { merge: true },
-      );
+      await postEmergencyWorkerSafety({
+        projectId: selectedProject.id,
+        workerId,
+        status,
+        ...(activeEmergency?.id ? { activationEventId: activeEmergency.id } : {}),
+      });
     } catch (err) {
       logger.error('EmergenciaAvanzada: markWorker failed', { workerId, err });
       setMarkWorkerError(humanErrorMessage(err));
