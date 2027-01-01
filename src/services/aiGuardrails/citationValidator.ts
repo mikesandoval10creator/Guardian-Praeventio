@@ -21,7 +21,7 @@
 // Types
 // ────────────────────────────────────────────────────────────────────────
 
-import type { CitationPolicy } from './versionedPrompts.ts';
+import type { CitationPolicy } from './versionedPrompts.js';
 
 /**
  * Una source provista al LLM como parte del grounding context. Cualquier

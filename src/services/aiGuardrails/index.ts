@@ -22,7 +22,7 @@ export {
   UnknownPromptError,
   type VersionedPrompt,
   type CitationPolicy,
-} from './versionedPrompts.ts';
+} from './versionedPrompts.js';
 
 export {
   validateResponse,
@@ -32,7 +32,7 @@ export {
   type CitationValidationResult,
   type MissingCitation,
   type InvalidCitation,
-} from './citationValidator.ts';
+} from './citationValidator.js';
 
 export {
   guardAgainstHallucination,
@@ -40,13 +40,16 @@ export {
   type HallucinationGuardResult,
   type SuspiciousSentence,
   type SuspicionTrigger,
-} from './hallucinationGuard.ts';
+} from './hallucinationGuard.js';
 
 export {
   runWithGuardrails,
+  evaluateOutputGuardrails,
   renderPromptBody,
   findUnresolvedPlaceholders,
   GUARDRAIL_FALLBACK_TEXT,
   type RunWithGuardrailsInput,
   type RunWithGuardrailsResult,
-} from './runWithGuardrails.ts';
+  type OutputGuardrailOptions,
+  type OutputGuardrailEvaluation,
+} from './runWithGuardrails.js';

@@ -66,6 +66,12 @@ import {
 import { scalarRouteParams } from "../http/scalarRouteParams.js";
 import type { RiskNodePayload } from '../../services/zettelkasten/types.js';
 import { serverWriteNodes } from '../services/serverZkNodeWriter.js';
+import {
+  isAgentCaller,
+  recordServerHumanDecision,
+  consumeServerHumanDecision,
+  HumanDecisionError,
+} from '../services/humanDecisionStore.js';
 
 
 const router = Router();
@@ -213,6 +219,7 @@ router.post(
 
 const assertHumanGatedSchema = z.object({
   kind: z.enum(AI_RESPONSE_KINDS),
+  decisionId: z.string().min(1).max(128).optional(),
   humanDecision: humanDecisionSchema.optional(),
 });
 
@@ -226,9 +233,27 @@ router.post(
     const body = req.body as z.infer<typeof assertHumanGatedSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
     try {
-      assertHumanGatedAction(body.kind, body.humanDecision);
-      return res.json({ ok: true });
+      if (!BLACKLISTED_AI_ACTIONS.includes(body.kind)) {
+        assertHumanGatedAction(body.kind, body.humanDecision);
+        return res.json({ ok: true });
+      }
+      // AgentOS A2: NEVER trust client-supplied body.humanDecision for
+      // blacklisted actions. Require a server-recorded single-use decisionId.
+      const verified = await consumeServerHumanDecision(getFirestore(), {
+        decisionId: body.decisionId,
+        projectId,
+        kind: body.kind,
+        consumerUid: callerUid,
+      });
+      return res.json({
+        ok: true,
+        decisionId: verified.decisionId,
+        decidedByUid: verified.decidedByUid,
+      });
     } catch (err) {
+      if (err instanceof HumanDecisionError) {
+        return res.status(err.httpStatus).json({ error: err.code, message: err.message });
+      }
       if (err instanceof BlacklistedAiActionError) {
         return res.status(400).json({ error: err.message });
       }
@@ -257,9 +282,25 @@ router.post(
     const { projectId } = scalarRouteParams(req.params);
     const body = req.body as z.infer<typeof recordHumanDecisionSchema>;
     if (!(await guard(callerUid, projectId, res))) return undefined;
+    if (isAgentCaller(req)) {
+      return res.status(403).json({ error: 'agent_cannot_record_human_decision' });
+    }
     try {
       const entry = recordHumanDecision(body.entry, body.decision);
-      return res.json({ entry });
+      const persisted = await recordServerHumanDecision(getFirestore(), {
+        projectId,
+        kind: body.entry.kind,
+        entryId: body.entry.id,
+        decidedByUid: callerUid,
+        decidedByRole: req.user?.role ?? null,
+        followed: body.decision.followed,
+        overrideReason: body.decision.overrideReason,
+      });
+      return res.json({
+        entry,
+        decisionId: persisted.decisionId,
+        expiresAt: persisted.expiresAt,
+      });
     } catch (err) {
       logger.error?.('aiQuality.recordHumanDecision.error', err);
       captureRouteError(err, 'aiQuality.recordHumanDecision');
