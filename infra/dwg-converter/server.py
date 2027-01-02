@@ -22,6 +22,7 @@
 #   at the network layer, and the token is rotated on a Sprint cadence.
 
 import hashlib
+import hmac
 import logging
 import os
 import subprocess
@@ -69,7 +70,8 @@ def _check_bearer() -> bool:
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         return False
-    return auth[len("Bearer "):] == EXPECTED_TOKEN
+    presented = auth[len("Bearer "):]
+    return hmac.compare_digest(presented, EXPECTED_TOKEN)
 
 
 # ---------------------------------------------------------------------------

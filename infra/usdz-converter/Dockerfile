@@ -83,6 +83,13 @@ ENV PATH=/usr/local/usd/bin:$PATH
 COPY server.py glb_to_usdz.py /app/
 WORKDIR /app
 
+# Audit-2026-12-16 P1: drop root privileges before serving untrusted GLB files.
+RUN groupadd --system appuser \
+ && useradd --system --gid appuser --create-home --home-dir /home/appuser --shell /usr/sbin/nologin appuser \
+ && chown -R appuser:appuser /app
+
+USER appuser
+
 # Cloud Run injects PORT; default to 8080 for local docker run.
 ENV PORT=8080
 EXPOSE 8080

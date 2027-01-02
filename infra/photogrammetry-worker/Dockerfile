@@ -71,7 +71,12 @@ COPY poisson-mesh.py /app/poisson-mesh.py
 COPY ply-to-glb.py /app/ply-to-glb.py
 COPY server.py /app/server.py
 
-RUN chmod +x /app/run-pipeline.sh
+RUN chmod +x /app/run-pipeline.sh \
+ && groupadd --system appuser \
+ && useradd --system --gid appuser --create-home --home-dir /home/appuser --shell /usr/sbin/nologin appuser \
+ && chown -R appuser:appuser /app
+
+USER appuser
 
 # Cloud Run injects PORT (default 8080).
 ENV PORT=8080
