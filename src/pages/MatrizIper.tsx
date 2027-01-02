@@ -20,6 +20,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { Grid3x3, Loader2, Save } from 'lucide-react';
 import { IperMatrixCard } from '../components/protocols/IperMatrixCard';
 import { RiskMatrix5x5Lazy } from '../components/riskMatrix/RiskMatrix5x5Lazy';
@@ -160,6 +161,7 @@ const INITIAL_INPUT: IperInput = { probability: 3, severity: 3 };
 
 export function MatrizIper() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { selectedProject } = useProject();
   const { user } = useFirebase();
   const projectId = selectedProject?.id ?? null;
@@ -278,9 +280,30 @@ export function MatrizIper() {
           <span className="font-black uppercase tracking-wider text-primary-token">
             Grafo ZK IPER:
           </span>
-          <span>Evaluaciones/Hallazgos: {zkSummary.iperNodes}</span>
-          <span>Controles/Bowtie: {zkSummary.controls}</span>
-          <span>Normativas: {zkSummary.normatives}</span>
+          <button
+            type="button"
+            data-testid="matriz-iper-zk-action-findings"
+            onClick={() => navigate('/findings')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            Evaluaciones/Hallazgos: {zkSummary.iperNodes} →
+          </button>
+          <button
+            type="button"
+            data-testid="matriz-iper-zk-action-controls"
+            onClick={() => navigate('/critical-controls')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            Controles/Bowtie: {zkSummary.controls} →
+          </button>
+          <button
+            type="button"
+            data-testid="matriz-iper-zk-action-normatives"
+            onClick={() => navigate('/normatives')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            Normativas: {zkSummary.normatives} →
+          </button>
         </div>
       )}
 
