@@ -182,16 +182,21 @@ describe('GET /api/events/stream — streaming, Last-Event-ID, heartbeat & SIGTE
 
   it('streams thin events, forwards Last-Event-ID, emits heartbeats, and unsubscribes on closeAllEventsStreams()', async () => {
     const unsubscribeMock = vi.fn();
-    let capturedLastEventId: string | null = null;
-    let capturedAllowedTypes: ReadonlySet<string> | null = null;
+    const captured: {
+      lastEventId: string | null;
+      allowedTypes: ReadonlySet<string> | null;
+    } = {
+      lastEventId: null,
+      allowedTypes: null,
+    };
 
     const subscribeProjectEvents: SubscribeProjectEventsFn = ({
       lastEventId,
       allowedTypes,
       onEvent,
     }) => {
-      capturedLastEventId = lastEventId;
-      capturedAllowedTypes = allowedTypes;
+      captured.lastEventId = lastEventId;
+      captured.allowedTypes = allowedTypes;
 
       const sampleEvent: ThinSystemEvent = {
         eventId: 'evt-202',
@@ -258,8 +263,8 @@ describe('GET /api/events/stream — streaming, Last-Event-ID, heartbeat & SIGTE
       expect(body).toContain('"resourceId":"fnd-7"');
       expect(body).toContain(': heartbeat');
 
-      expect(capturedLastEventId).toBe('evt-201');
-      expect(capturedAllowedTypes?.has('finding.updated')).toBe(true);
+      expect(captured.lastEventId).toBe('evt-201');
+      expect(captured.allowedTypes?.has('finding.updated')).toBe(true);
       expect(unsubscribeMock).toHaveBeenCalledTimes(1);
       expect(getActiveEventsStreamCount()).toBe(0);
     } finally {

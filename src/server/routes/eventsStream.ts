@@ -321,6 +321,10 @@ function createFirestoreEventSubscriber(
   };
 }
 
+const defaultAuthMiddleware: RequestHandler = (req, res, next) => {
+  void verifyAuth(req, res, next);
+};
+
 /**
  * Factory for the authenticated SSE events router (GET /stream).
  * Supports dependency injection for hermetic unit and Supertest suites.
@@ -329,14 +333,17 @@ export function createEventsStreamRouter(
   deps: EventsStreamRouterDeps = {},
 ): Router {
   const router = Router();
-  const authMiddleware: RequestHandler = deps.authMiddleware ?? verifyAuth;
+  const authMiddleware: RequestHandler = deps.authMiddleware ?? defaultAuthMiddleware;
   const getDb = deps.getDb ?? (() => getFirestore() as unknown as MinimalProjectsDb);
   const assertMember = deps.assertMember ?? assertProjectMember;
   const subscribeProjectEvents =
     deps.subscribeProjectEvents ??
     createFirestoreEventSubscriber(() => getFirestore());
   const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS;
-  const safeRetryMs = Math.max(0, Math.floor(Number(deps.retryMs ?? DEFAULT_RETRY_MS) || DEFAULT_RETRY_MS));
+  const safeRetryMs = Math.max(
+    0,
+    Math.floor(Number(deps.retryMs ?? DEFAULT_RETRY_MS) || DEFAULT_RETRY_MS),
+  );
 
   // Guard 1 (runs BEFORE auth): reject any auth credential passed in the URL
   // querystring so tokens never leak into Cloud Run access logs or proxies.
