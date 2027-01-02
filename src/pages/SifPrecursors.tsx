@@ -11,6 +11,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { Skull, Loader2, AlertTriangle } from 'lucide-react';
 import { SIFAlert, type SIFAlertItem } from '../components/sif/SIFAlert';
 import { useProject } from '../contexts/ProjectContext';
@@ -95,6 +96,7 @@ export function summarizeSifPrecursorsZkNodes(
 
 export function SifPrecursors() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { selectedProject } = useProject();
   const projectId = selectedProject?.id ?? null;
   const { nodes: zkNodes = [] } = useRiskEngine();
@@ -170,19 +172,34 @@ export function SifPrecursors() {
             Contexto ZK SIF ({sifZkSummary.total})
           </span>
           {sifZkSummary.precursors > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Precursores/SIF: {sifZkSummary.precursors}
-            </span>
+            <button
+              type="button"
+              data-testid="sif-precursors-zk-action-precursors"
+              onClick={() => navigate('/critical-controls')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Precursores/SIF: {sifZkSummary.precursors} →
+            </button>
           )}
           {sifZkSummary.highEnergyEvents > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Eventos alta energía: {sifZkSummary.highEnergyEvents}
-            </span>
+            <button
+              type="button"
+              data-testid="sif-precursors-zk-action-high-energy"
+              onClick={() => navigate('/incident-flow')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Eventos alta energía: {sifZkSummary.highEnergyEvents} →
+            </button>
           )}
           {sifZkSummary.stopWorkActions > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Stop Work/Paralizaciones: {sifZkSummary.stopWorkActions}
-            </span>
+            <button
+              type="button"
+              data-testid="sif-precursors-zk-action-stop-work"
+              onClick={() => navigate('/stoppages')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Stop Work/Paralizaciones: {sifZkSummary.stopWorkActions} →
+            </button>
           )}
         </div>
       )}
