@@ -22,8 +22,12 @@ const H = vi.hoisted(() => ({
   apply: vi.fn(),
   verify: vi.fn(),
   release: vi.fn(),
+  navigate: vi.fn(),
 }));
 
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => H.navigate,
+}));
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: H.selectedProject }),
 }));
@@ -96,6 +100,7 @@ beforeEach(() => {
   H.riskNodes = [];
   H.loading = false;
   H.refetch.mockReset();
+  H.navigate.mockReset();
   H.create.mockReset().mockResolvedValue({ application: makeApp() });
   H.apply.mockReset().mockResolvedValue({ application: makeApp() });
   H.verify.mockReset().mockResolvedValue({ application: makeApp() });
@@ -187,6 +192,14 @@ describe('LOTO page', () => {
     const strip = screen.getByTestId('loto-zk-summary');
     expect(strip.textContent).toContain('Permisos LOTO: 2');
     expect(strip.textContent).toContain('Autorizaciones AT/MT: 1');
+
+    fireEvent.click(screen.getByTestId('loto-zk-action-permits'));
+    expect(H.navigate).toHaveBeenLastCalledWith('/work-permits');
+
+    fireEvent.click(screen.getByTestId('loto-zk-action-hv-auths'));
+    expect(H.navigate).toHaveBeenLastCalledWith('/critical-controls');
+
+    expect(H.navigate).toHaveBeenCalledTimes(2);
   });
 });
 

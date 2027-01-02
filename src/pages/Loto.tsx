@@ -10,6 +10,7 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { Lock, Plus, Loader2, AlertTriangle, ShieldCheck } from 'lucide-react';
 
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -81,6 +82,7 @@ export function summarizeLotoZkNodes(
 
 export function Loto() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
   const { nodes } = useRiskEngine();
@@ -254,8 +256,22 @@ export function Loto() {
                 <span className="font-black uppercase tracking-wider text-primary-token">
                   Grafo ZK LOTO:
                 </span>
-                <span>Permisos LOTO: {zkSummary.lotoPermits}</span>
-                <span>Autorizaciones AT/MT: {zkSummary.hvElectricalAuths}</span>
+                <button
+                  type="button"
+                  data-testid="loto-zk-action-permits"
+                  onClick={() => navigate('/work-permits')}
+                  className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+                >
+                  Permisos LOTO: {zkSummary.lotoPermits} →
+                </button>
+                <button
+                  type="button"
+                  data-testid="loto-zk-action-hv-auths"
+                  onClick={() => navigate('/critical-controls')}
+                  className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+                >
+                  Autorizaciones AT/MT: {zkSummary.hvElectricalAuths} →
+                </button>
               </div>
             )}
 
