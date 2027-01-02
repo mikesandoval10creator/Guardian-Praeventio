@@ -19,6 +19,7 @@
 // campos PDCA poblados desde el origen y pasan through sin cambios.
 
 import { useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { humanErrorMessage } from '../lib/humanError';
 import { useTranslation } from 'react-i18next';
 import { ListChecks, WifiOff } from 'lucide-react';
@@ -194,6 +195,7 @@ export function summarizeCorrectiveActionsZkNodes(
 
 export function CorrectiveActions() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
@@ -342,19 +344,34 @@ export function CorrectiveActions() {
             Contexto ZK CAPA ({capaZkSummary.total})
           </span>
           {capaZkSummary.capaPlans > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Planes/Eficacia: {capaZkSummary.capaPlans}
-            </span>
+            <button
+              type="button"
+              data-testid="corrective-actions-zk-action-capa-plans"
+              onClick={() => navigate('/lessons')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Planes/Eficacia: {capaZkSummary.capaPlans} →
+            </button>
           )}
           {capaZkSummary.findings > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Hallazgos IPER/Auditoría: {capaZkSummary.findings}
-            </span>
+            <button
+              type="button"
+              data-testid="corrective-actions-zk-action-findings"
+              onClick={() => navigate('/matriz-iper')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Hallazgos IPER/Auditoría: {capaZkSummary.findings} →
+            </button>
           )}
           {capaZkSummary.investigations > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Causas raíz/Investigaciones: {capaZkSummary.investigations}
-            </span>
+            <button
+              type="button"
+              data-testid="corrective-actions-zk-action-investigations"
+              onClick={() => navigate('/root-cause')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Causas raíz/Investigaciones: {capaZkSummary.investigations} →
+            </button>
           )}
         </div>
       )}
