@@ -22,6 +22,11 @@ import { WorkPermits, summarizeWorkPermitZkNodes } from './WorkPermits';
 import type { WorkPermit } from '../services/workPermits/workPermitEngine';
 import { NodeType, type RiskNode } from '../types';
 
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
+
 vi.mock('../services/firebase', () => ({
   auth: { currentUser: { uid: 'auth-user-123' } },
 }));
@@ -140,6 +145,7 @@ function makePermit(overrides: Partial<WorkPermit> = {}): WorkPermit {
 
 beforeEach(() => {
   mockSelectedProject = null;
+  mockNavigate.mockReset();
   mockIsOnline = true;
   mockZkNodes = [];
   mockResp = {
@@ -423,5 +429,19 @@ describe('<WorkPermits /> page wrapper (Fase F.15)', () => {
     expect(screen.getByTestId('work-permits-zk-summary')).toHaveTextContent(
       'Trazabilidad ZK permisos: 1 emitidos · 1 revocados · 1 vencidos · 2 tipificados',
     );
+
+    fireEvent.click(screen.getByTestId('work-permits-zk-action-issued'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/pts');
+
+    fireEvent.click(screen.getByTestId('work-permits-zk-action-revoked'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/stoppages');
+
+    fireEvent.click(screen.getByTestId('work-permits-zk-action-expired'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/corrective-actions');
+
+    fireEvent.click(screen.getByTestId('work-permits-zk-action-typed'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/critical-controls');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(4);
   });
 });
