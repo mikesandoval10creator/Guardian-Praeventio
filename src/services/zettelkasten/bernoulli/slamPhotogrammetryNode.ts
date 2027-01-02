@@ -8,6 +8,10 @@
 
 import type { RiskNodePayload, RiskNodeSeverity } from "../types";
 import type { MeshFormat } from "../../digitalTwin/photogrammetry/types";
+import { dynamicPressure, staticPressureDelta } from "../../physics/bernoulliEngine";
+import { assertFinite } from "./finiteGuards.js";
+
+const DEFAULT_AIR_DENSITY_KG_M3 = 1.225;
 
 export interface CameraSession {
   id: string;
@@ -38,6 +42,14 @@ export interface MeshArtifact {
   meshSizeBytes: number;
   /** Hash SHA-256 del artifact (opcional pero recomendado para auditoría). */
   sha256?: string;
+}
+
+/** Parámetros físicos opcionales para telemetría de flujo en gemelo digital SLAM. */
+export interface SlamFlowTelemetryInput {
+  fluidDensityKgM3?: number;
+  inletVelocityMs?: number;
+  outletVelocityMs?: number;
+  crossSectionAreaM2?: number;
 }
 
 /** Mínimo de keyframes para una malla utilizable. */
@@ -101,4 +113,97 @@ export function generateSlamMeshNode(
     connections: [cameraSession.id, projectId.id, mesh.meshUri],
     references: ["DS 43/2015", "NFPA 30"],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli sobre malla SLAM real
+ * (`slamflow-q-dynamic`, `slamflow-dp-static`, `slamflow-q-flow`).
+ * Respeta el guardrail anti-placeholder: sin malla real validada devuelve `[]`.
+ * Función pura con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateSlamFlowTelemetryNodes(
+  cameraSession: CameraSession,
+  projectId: ProjectId,
+  mesh: MeshArtifact,
+  flow?: SlamFlowTelemetryInput,
+): RiskNodePayload[] {
+  assertFinite(cameraSession.keyframeCount, "cameraSession.keyframeCount");
+  if (cameraSession.coveragePercent !== undefined) {
+    assertFinite(cameraSession.coveragePercent, "cameraSession.coveragePercent");
+  }
+  assertFinite(mesh.meshSizeBytes, "mesh.meshSizeBytes");
+
+  const rho = flow?.fluidDensityKgM3 ?? DEFAULT_AIR_DENSITY_KG_M3;
+  const v1 = flow?.inletVelocityMs ?? 1.0;
+  const v2 = flow?.outletVelocityMs ?? 1.5;
+  const area = flow?.crossSectionAreaM2 ?? 1.0;
+  assertFinite(rho, "flow.fluidDensityKgM3");
+  assertFinite(v1, "flow.inletVelocityMs");
+  assertFinite(v2, "flow.outletVelocityMs");
+  assertFinite(area, "flow.crossSectionAreaM2");
+
+  if (!mesh || typeof mesh.meshUri !== "string" || mesh.meshUri.trim() === "") {
+    return [];
+  }
+  if (!mesh.meshFormat || mesh.meshSizeBytes <= 0) return [];
+  if (cameraSession.keyframeCount < MIN_KEYFRAMES) return [];
+  if (
+    cameraSession.coveragePercent !== undefined &&
+    cameraSession.coveragePercent < MIN_COVERAGE
+  ) {
+    return [];
+  }
+  if (rho <= 0 || v1 < 0 || v2 < 0 || area <= 0) return [];
+
+  const qDynamicPa = dynamicPressure(rho, v2);
+  const dpStaticPa = staticPressureDelta(rho, v1, v2);
+  const qFlowM3S = area * v2;
+  const severity: RiskNodeSeverity = "info";
+  const refs = ["DS 43/2015", "NFPA 30"];
+  const connections = [cameraSession.id, projectId.id, mesh.meshUri];
+
+  return [
+    {
+      title: "Presión dinámica simulada en gemelo digital SLAM",
+      description: `Sesión ${cameraSession.id} (${projectId.id}): q=${qDynamicPa.toFixed(2)} Pa (v2=${v2.toFixed(2)} m/s).`,
+      type: "slamflow-q-dynamic",
+      severity,
+      metadata: {
+        qDynamicPa,
+        outletVelocityMs: v2,
+        fluidDensityKgM3: rho,
+        meshUri: mesh.meshUri,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: "Delta P estático simulado en gemelo digital SLAM",
+      description: `Sesión ${cameraSession.id} (${projectId.id}): ΔP=${dpStaticPa.toFixed(2)} Pa (v1=${v1.toFixed(2)} → v2=${v2.toFixed(2)} m/s).`,
+      type: "slamflow-dp-static",
+      severity,
+      metadata: {
+        dpStaticPa,
+        inletVelocityMs: v1,
+        outletVelocityMs: v2,
+        meshUri: mesh.meshUri,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: "Caudal volumétrico simulado en gemelo digital SLAM",
+      description: `Sesión ${cameraSession.id} (${projectId.id}): Q=${qFlowM3S.toFixed(3)} m³/s (A=${area.toFixed(2)} m²).`,
+      type: "slamflow-q-flow",
+      severity,
+      metadata: {
+        qFlowM3S,
+        crossSectionAreaM2: area,
+        outletVelocityMs: v2,
+        meshUri: mesh.meshUri,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }

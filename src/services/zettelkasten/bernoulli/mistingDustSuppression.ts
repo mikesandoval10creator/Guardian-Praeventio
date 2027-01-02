@@ -2,7 +2,8 @@
 // A.2 — Sistema de supresión de polvo (misting Venturi PM2.5 / sílice).
 
 import type { RiskNodePayload, RiskNodeSeverity } from '../types';
-import { venturiFlowRate } from '../../physics/bernoulliEngine';
+import { dynamicPressure, venturiFlowRate } from '../../physics/bernoulliEngine';
+import { assertFinite } from './finiteGuards.js';
 
 const AIR_DENSITY_KG_M3 = 1.225; // NIST sea-level air, 15°C
 /** Tamaño máximo de gota efectivo contra PM2.5 según ISO 14644 (50 µm). */
@@ -82,4 +83,79 @@ export function generateMistingNode(
     connections: [injector.id],
     references: ['DS 132/2004', 'DS 594 Art. 65', 'ISO 14644'],
   };
+}
+
+/**
+ * Z2 — Emite los 3 nodos canónicos de telemetría Bernoulli para misting Venturi
+ * (`misting-q-dynamic`, `misting-dp-static`, `misting-q-flow`). Función pura
+ * con validación `assertFinite` (Audit-P07: sin persistencia automática).
+ */
+export function generateMistingTelemetryNodes(
+  injector: MistingInjector,
+  water: WaterSupply,
+  airSupply: AirSupply,
+): RiskNodePayload[] {
+  assertFinite(injector.inletAreaM2, 'injector.inletAreaM2');
+  assertFinite(injector.throatAreaM2, 'injector.throatAreaM2');
+  assertFinite(injector.deltaPPa, 'injector.deltaPPa');
+  assertFinite(water.flowRateM3S, 'water.flowRateM3S');
+  assertFinite(water.pressurePa, 'water.pressurePa');
+  assertFinite(airSupply.availableFlowM3S, 'airSupply.availableFlowM3S');
+
+  if (injector.throatAreaM2 <= 0 || injector.inletAreaM2 <= injector.throatAreaM2) return [];
+  if (injector.deltaPPa < 0 || water.flowRateM3S <= 0) return [];
+
+  const qFlowM3S = venturiFlowRate(
+    injector.inletAreaM2,
+    injector.throatAreaM2,
+    injector.deltaPPa,
+    AIR_DENSITY_KG_M3,
+  );
+  const throatVelocityMs = qFlowM3S / injector.throatAreaM2;
+  const qDynamicPa = dynamicPressure(AIR_DENSITY_KG_M3, throatVelocityMs);
+  const dpStaticPa = injector.deltaPPa;
+  const severity: RiskNodeSeverity = airSupply.availableFlowM3S < qFlowM3S ? 'high' : 'info';
+  const refs = ['DS 132/2004', 'DS 594 Art. 65', 'ISO 14644'];
+  const connections = [injector.id];
+
+  return [
+    {
+      title: 'Presión dinámica en garganta Venturi de misting',
+      description: `Inyector ${injector.id}: q=${qDynamicPa.toFixed(1)} Pa (v_garganta=${throatVelocityMs.toFixed(1)} m/s).`,
+      type: 'misting-q-dynamic',
+      severity,
+      metadata: {
+        qDynamicPa,
+        throatVelocityMs,
+        airDensityKgM3: AIR_DENSITY_KG_M3,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Delta P estático en inyector de misting',
+      description: `Inyector ${injector.id}: ΔP=${dpStaticPa.toFixed(1)} Pa (agua ${(water.pressurePa / 1000).toFixed(1)} kPa).`,
+      type: 'misting-dp-static',
+      severity,
+      metadata: {
+        dpStaticPa,
+        waterPressurePa: water.pressurePa,
+      },
+      connections,
+      references: refs,
+    },
+    {
+      title: 'Caudal volumétrico de aire en misting Venturi',
+      description: `Inyector ${injector.id}: Q_req=${(qFlowM3S * 1000).toFixed(2)} L/s vs disponible ${(airSupply.availableFlowM3S * 1000).toFixed(2)} L/s.`,
+      type: 'misting-q-flow',
+      severity,
+      metadata: {
+        qFlowM3S,
+        availableFlowM3S: airSupply.availableFlowM3S,
+        waterFlowRateM3S: water.flowRateM3S,
+      },
+      connections,
+      references: refs,
+    },
+  ];
 }

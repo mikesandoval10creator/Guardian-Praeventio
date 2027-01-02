@@ -1,0 +1,66 @@
+# AgentOS A5 — Two-lane AI evaluation workflow.
+#   Lane 1 (deterministic-eval-gate): $0 cost, blocking on AI-related PRs.
+#   Lane 2 (live-eval-suite): budgeted Gemini live run (nightly / manual / same-repo PR with secret).
+
+name: AI Golden Evals
+
+on:
+  pull_request:
+    paths:
+      - 'src/services/gemini/**'
+      - 'src/services/aiGuardrails/**'
+      - 'src/config/aiModels.ts'
+      - 'evals/**'
+      - 'src/__tests__/evals/**'
+      - '.github/workflows/ai-evals.yml'
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      run_live:
+        description: 'Run live Gemini eval suite (Lane 2)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-eval-gate:
+    name: Lane 1 — Deterministic Golden Eval Gate ($0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.1'
+          cache: 'npm'
+      - run: npm install -g npm@12 && npm ci --ignore-scripts
+      - run: npx vitest run src/__tests__/evals/goldenEvalGate.test.ts
+
+  live-eval-suite:
+    name: Lane 2 — Live Gemini Eval Suite (budgeted)
+    needs: deterministic-eval-gate
+    if: >-
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.run_live != false) ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      EVAL_MODEL: 'gemini-2.5-flash'
+      EVAL_MAX_COST_USD: '0.50'
+      EVAL_CASE_TIMEOUT_MS: '15000'
+      EVAL_MIN_PASS_RATE: '0.95'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.1'
+          cache: 'npm'
+      - run: npm install -g npm@12 && npm ci --ignore-scripts
+      - name: Run budgeted live eval suite (skip gracefully if key unset)
+        run: npx tsx evals/runLiveEvals.ts

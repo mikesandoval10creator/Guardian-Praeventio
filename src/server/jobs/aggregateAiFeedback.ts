@@ -14,14 +14,61 @@
 // (`aggregateFeedbackItems`) so this job and the route share the same
 // shape contract.
 
+import { createHash } from 'node:crypto';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import {
   aggregateFeedbackItems,
   isoWeek,
+  redactPII,
   type FeedbackItem,
   type FeedbackSummary,
 } from '../routes/aiFeedback.js';
 import { tracedAsync } from '../../services/observability/tracing.js';
+
+export const EVAL_CANDIDATES_COLLECTION = 'eval_candidates';
+
+export interface EvalCandidateRecord {
+  candidateId: string;
+  week: string;
+  domain: string | null;
+  anonymizedRationale: string | null;
+  source: 'ai_feedback_downvote';
+  status: 'pending_review';
+  promotedAt: string;
+}
+
+/**
+ * Pure flywheel helper (AgentOS A5): promotes anonymized `down` votes into
+ * candidate regression eval records BEFORE the 7-day TTL expires raw feedback.
+ * Drops `tenantId`, `uid`, and redacts RUT/email/phone from rationales.
+ */
+export function extractEvalCandidatesFromFeedback(
+  items: ReadonlyArray<FeedbackItem>,
+  opts: { tenantId: string; week: string; promotedAtIso: string },
+): EvalCandidateRecord[] {
+  const candidates: EvalCandidateRecord[] = [];
+  for (const item of items) {
+    if (item.vote !== 'down') continue;
+    const digest = createHash('sha256')
+      .update(`${opts.tenantId}::${item.messageId}`)
+      .digest('hex')
+      .slice(0, 16);
+    const anonymizedRationale =
+      item.rationale && item.rationale.trim().length > 0
+        ? redactPII(item.rationale).text
+        : null;
+    candidates.push({
+      candidateId: `cand-${opts.week}-${digest}`,
+      week: opts.week,
+      domain: item.domain ?? null,
+      anonymizedRationale,
+      source: 'ai_feedback_downvote',
+      status: 'pending_review',
+      promotedAt: opts.promotedAtIso,
+    });
+  }
+  return candidates;
+}
 
 type FirestoreFactory = () => Firestore;
 
@@ -37,6 +84,7 @@ export interface AggregateResult {
   tenantsProcessed: number;
   summariesWritten: number;
   totalItems: number;
+  evalCandidatesPromoted: number;
   week: string;
   summaries: FeedbackSummary[];
 }
@@ -75,7 +123,9 @@ async function aggregateAiFeedbackInner(
 
   let summariesWritten = 0;
   let totalItems = 0;
+  let evalCandidatesPromoted = 0;
   const summaries: FeedbackSummary[] = [];
+  const promotedAtIso = now.toISOString();
 
   for (const tenantRef of tenantsSnap) {
     const tenantId = tenantRef.id;
@@ -110,14 +160,29 @@ async function aggregateAiFeedbackInner(
       .doc(week)
       .collection('tenants')
       .doc(tenantId)
-      .set({ ...summary, generatedAt: now.toISOString() }, { merge: true });
+      .set({ ...summary, generatedAt: promotedAtIso }, { merge: true });
     summariesWritten += 1;
+
+    // AgentOS A5 flywheel: promote anonymized `down` votes before 7-day TTL.
+    const candidates = extractEvalCandidatesFromFeedback(items, {
+      tenantId,
+      week,
+      promotedAtIso,
+    });
+    for (const candidate of candidates) {
+      await db
+        .collection(EVAL_CANDIDATES_COLLECTION)
+        .doc(candidate.candidateId)
+        .set(candidate, { merge: true });
+      evalCandidatesPromoted += 1;
+    }
   }
 
   return {
     tenantsProcessed: tenantsSnap.length,
     summariesWritten,
     totalItems,
+    evalCandidatesPromoted,
     week,
     summaries,
   };
