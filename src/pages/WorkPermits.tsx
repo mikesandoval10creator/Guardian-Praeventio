@@ -22,6 +22,7 @@
 import { randomId } from '../utils/randomId';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import { ShieldCheck, WifiOff, Plus, X } from 'lucide-react';
 import { useProject } from '../contexts/ProjectContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -119,6 +120,7 @@ const STATUS_FILTERS: ReadonlyArray<{ status: StatusFilter; labelKey: string; la
 
 export function WorkPermits() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
@@ -348,10 +350,44 @@ export function WorkPermits() {
       {projectId && zkSummary.total > 0 && (
         <div
           data-testid="work-permits-zk-summary"
-          className="rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
+          className="flex flex-wrap items-center gap-1.5 rounded-xl border border-default-token bg-surface px-4 py-2.5 text-xs text-secondary-token"
         >
           <span className="font-bold text-primary-token">Trazabilidad ZK permisos:</span>{' '}
-          {zkSummary.issued} emitidos · {zkSummary.revoked} revocados · {zkSummary.expired} vencidos · {zkSummary.typed} tipificados
+          <button
+            type="button"
+            data-testid="work-permits-zk-action-issued"
+            onClick={() => navigate('/pts')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-2.5 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            {zkSummary.issued} emitidos
+          </button>
+          {' · '}
+          <button
+            type="button"
+            data-testid="work-permits-zk-action-revoked"
+            onClick={() => navigate('/stoppages')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-2.5 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            {zkSummary.revoked} revocados
+          </button>
+          {' · '}
+          <button
+            type="button"
+            data-testid="work-permits-zk-action-expired"
+            onClick={() => navigate('/corrective-actions')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-2.5 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            {zkSummary.expired} vencidos
+          </button>
+          {' · '}
+          <button
+            type="button"
+            data-testid="work-permits-zk-action-typed"
+            onClick={() => navigate('/critical-controls')}
+            className="min-h-11 rounded-full border border-default-token bg-elevated px-2.5 py-1 text-secondary-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+          >
+            {zkSummary.typed} tipificados
+          </button>
         </div>
       )}
 

@@ -43,6 +43,11 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
+
 let mockSelectedProject: { id: string; name: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
@@ -119,6 +124,7 @@ function makeIperZkNode(
 
 beforeEach(() => {
   mockSelectedProject = null;
+  mockNavigate.mockReset();
   mockUser = { uid: 'u1', email: 'u1@test.com' };
   mockHook = { nodes: [], loading: false, error: null, refetch: vi.fn() };
   mockZkNodes = [];
@@ -281,6 +287,17 @@ describe('<MatrizIper /> ZK summary receiver', () => {
     expect(strip.textContent).toContain('Evaluaciones/Hallazgos: 2');
     expect(strip.textContent).toContain('Controles/Bowtie: 1');
     expect(strip.textContent).toContain('Normativas: 1');
+
+    fireEvent.click(screen.getByTestId('matriz-iper-zk-action-findings'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/findings');
+
+    fireEvent.click(screen.getByTestId('matriz-iper-zk-action-controls'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/critical-controls');
+
+    fireEvent.click(screen.getByTestId('matriz-iper-zk-action-normatives'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/normatives');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(3);
   });
 
   it('summarizeMatrizIperZkNodes returns zeros without projectId and ignores unrelated kinds', () => {

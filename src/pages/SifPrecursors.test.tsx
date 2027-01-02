@@ -22,8 +22,14 @@ let mockSelectedProject: { id: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+const mockNavigate = vi.fn();
+let mockZkNodes: unknown[] = [];
+
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
 vi.mock('../hooks/useRiskEngine', () => ({
-  useRiskEngine: () => ({ nodes: [] }),
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 
 type Pending = { data: { precursors: SIFAlertItem[] } | null; loading: boolean; error: Error | null; refetch: () => void };
@@ -56,6 +62,8 @@ function precursor(over: Partial<SIFAlertItem> = {}): SIFAlertItem {
 beforeEach(() => {
   vi.clearAllMocks();
   mockSelectedProject = { id: 'proj-1' };
+  mockZkNodes = [];
+  mockNavigate.mockReset();
   mockPending = { data: { precursors: [] }, loading: false, error: null, refetch };
   recordSifExecutiveReview.mockResolvedValue(undefined);
   recordSifMandanteNotification.mockResolvedValue(undefined);
@@ -108,5 +116,26 @@ describe('<SifPrecursors />', () => {
     render(<SifPrecursors />);
     fireEvent.click(screen.getByTestId('sif-review-sif-1'));
     await waitFor(() => expect(screen.getByTestId('sifPage.feedback').textContent).toMatch(/no tienes permiso/i));
+  });
+
+  it('Z4: franja ZK SIF navega a controles críticos, flujo de incidentes y paralizaciones', () => {
+    mockZkNodes = [
+      { id: 'n1', projectId: 'proj-1', metadata: { canonicalKind: 'sif-precursor' } },
+      { id: 'n2', projectId: 'proj-1', metadata: { canonicalKind: 'fall-from-height' } },
+      { id: 'n3', projectId: 'proj-1', metadata: { canonicalKind: 'stop-work-issued' } },
+    ];
+    render(<SifPrecursors />);
+    expect(screen.getByTestId('sif-precursors-zk-summary')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('sif-precursors-zk-action-precursors'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/critical-controls');
+
+    fireEvent.click(screen.getByTestId('sif-precursors-zk-action-high-energy'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/incident-flow');
+
+    fireEvent.click(screen.getByTestId('sif-precursors-zk-action-stop-work'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/stoppages');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(3);
   });
 });
