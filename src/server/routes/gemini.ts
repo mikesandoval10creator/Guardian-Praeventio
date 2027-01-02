@@ -23,6 +23,7 @@ import { createGeminiClient } from '../../services/ai/geminiClientFactory.js';
 import { z } from 'zod';
 import { verifyAuth } from '../middleware/verifyAuth.js';
 import { validate } from '../middleware/validate.js';
+import { idempotencyKey } from '../middleware/idempotencyKey.js';
 import { auditServerEvent } from '../middleware/auditLog.js';
 import { bindCallerCancellation } from '../middleware/callerCancellation.js';
 import { assertProjectMember, ProjectMembershipError } from '../../services/auth/projectMembership.js';
@@ -499,6 +500,7 @@ const askGuardianSchema = z.object({
 router.post(
   '/ask-guardian',
   verifyAuth,
+  idempotencyKey({ requiredForAgents: true, routeLabel: '/api/ask-guardian' }),
   geminiGlobalDailyLimiter,
   geminiLimiter,
   validate(askGuardianSchema),
@@ -775,6 +777,7 @@ const aiRpcOnly = (limiter: RequestHandler): RequestHandler => (req, res, next) 
 
 // Gemini API Proxy
 router.post('/gemini', verifyAuth,
+  idempotencyKey({ requiredForAgents: true, routeLabel: '/api/gemini' }),
   (req, res, next) => NETWORK_SYNC_ACTIONS.has(req.body?.action)
     ? networkSyncLimiter(req, res, next)
     : next(),
@@ -1212,6 +1215,7 @@ const streamBodySchema = z.object({
 router.post(
   '/gemini/stream',
   verifyAuth,
+  idempotencyKey({ requiredForAgents: true, routeLabel: '/api/gemini/stream' }),
   geminiGlobalDailyLimiter,
   geminiLimiter,
   validate(streamBodySchema),
