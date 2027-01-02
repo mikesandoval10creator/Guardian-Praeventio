@@ -145,7 +145,10 @@ describe('A9 Fase 2 — deliverThinWebhook & dead-letter routing', () => {
   });
 
   it('delivers signed canonical JSON on 200 OK without dead-lettering', async () => {
-    const fetchMock = vi.fn(async () => new Response('ok', { status: 200 }));
+    const fetchMock = vi.fn(
+      async (_input: string | URL | Request, _init?: RequestInit) =>
+        new Response('ok', { status: 200 }),
+    );
     const dlqMock = vi.fn();
 
     const res = await deliverThinWebhook({
@@ -163,8 +166,8 @@ describe('A9 Fase 2 — deliverThinWebhook & dead-letter routing', () => {
     expect(res.deadLettered).toBe(false);
     expect(dlqMock).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    const headers = init.headers as Record<string, string>;
+    const init = fetchMock.mock.calls[0]?.[1];
+    const headers = (init?.headers ?? {}) as Record<string, string>;
     expect(headers['X-Praeventio-Signature']).toMatch(/^v1=[0-9a-f]{64}$/);
     expect(headers['X-Praeventio-Event-Id']).toBe('evt-9001');
   });
