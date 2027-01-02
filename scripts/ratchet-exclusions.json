@@ -10,6 +10,11 @@
       "path": "src/services/zettelkasten/edgeStoreFirestore.ts",
       "reason": "public_api",
       "note": "Store de aristas (lo leen los endpoints y el MCP). Contrato, no hueco."
+    },
+    {
+      "path": "src/services/zettelkasten/artemisTestMap.ts",
+      "reason": "public_api",
+      "note": "API publica §6-bis para el indice de pruebas Artemis (lo consume scripts/gen-artemis-zk-map.ts y las suites de test). Contrato, no hueco."
     }
   ]
 }
