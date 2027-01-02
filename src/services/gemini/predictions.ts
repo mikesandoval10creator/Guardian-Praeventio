@@ -22,6 +22,16 @@ import { createGeminiClient } from '../ai/geminiClientFactory.js';
 import { parseGeminiJson } from './parsing';
 import { AI_MODEL_FAST } from '../../config/aiModels';
 import { getGeminiApiKey } from '../ai/geminiApiKey.js';
+import {
+  normalizePredictiveForecast,
+  normalizeSafetyForecast,
+  normalizeAccidentPredictions,
+  normalizeSiteMapDensity,
+  type PredictiveForecastDto,
+  type SafetyForecastDto,
+  type AccidentPredictionsDto,
+  type SiteMapDensityDto,
+} from '../../lib/aiForecast';
 
 
 export const generateRealisticIoTEvent = async (context: string) => {
@@ -62,7 +72,7 @@ export const generateRealisticIoTEvent = async (context: string) => {
   return parseGeminiJson(response);
 };
 
-export const generatePredictiveForecast = async (projectName: string, context: string, weatherContext?: string) => {
+export const generatePredictiveForecast = async (projectName: string, context: string, weatherContext?: string): Promise<PredictiveForecastDto> => {
   const apiKey = getGeminiApiKey();
   if (!apiKey) throw new Error("GEMINI_API_KEY is not configured");
 
@@ -127,10 +137,10 @@ export const generatePredictiveForecast = async (projectName: string, context: s
     }
   });
 
-  return parseGeminiJson(response);
+  return normalizePredictiveForecast(parseGeminiJson(response));
 };
 
-export const forecastSafetyEvents = async (nodesContext: string, historicalData?: string) => {
+export const forecastSafetyEvents = async (nodesContext: string, historicalData?: string): Promise<SafetyForecastDto> => {
   const apiKey = getGeminiApiKey();
   if (!apiKey) throw new Error("GEMINI_API_KEY is not configured");
 
@@ -173,10 +183,10 @@ export const forecastSafetyEvents = async (nodesContext: string, historicalData?
     }
   });
 
-  return parseGeminiJson(response);
+  return normalizeSafetyForecast(parseGeminiJson(response));
 };
 
-export const predictAccidents = async (nodesContext: string, telemetryContext: string) => {
+export const predictAccidents = async (nodesContext: string, telemetryContext: string): Promise<AccidentPredictionsDto> => {
   const apiKey = getGeminiApiKey();
   if (!apiKey) throw new Error("GEMINI_API_KEY is not configured");
 
@@ -218,10 +228,10 @@ export const predictAccidents = async (nodesContext: string, telemetryContext: s
     }
   });
 
-  return parseGeminiJson(response);
+  return normalizeAccidentPredictions(parseGeminiJson(response));
 };
 
-export const analyzeSiteMapDensity = async (nodesContext: string, workersContext: string, assetsContext: string) => {
+export const analyzeSiteMapDensity = async (nodesContext: string, workersContext: string, assetsContext: string): Promise<SiteMapDensityDto> => {
   const apiKey = getGeminiApiKey();
   if (!apiKey) throw new Error("GEMINI_API_KEY is not configured");
 
@@ -266,5 +276,5 @@ export const analyzeSiteMapDensity = async (nodesContext: string, workersContext
     }
   });
 
-  return parseGeminiJson(response);
+  return normalizeSiteMapDensity(parseGeminiJson(response));
 };

@@ -4,6 +4,16 @@ import { apiAuthHeaders } from '../lib/apiAuth';
 import { logger } from '../utils/logger';
 import type { SafetyVisualSpec, SafetyVisualResult } from './gemini/imageGen';
 import { normalizeSafetyCapsule, type SafetyCapsuleDto } from '../lib/safetyCapsule';
+import {
+  normalizePredictiveForecast,
+  normalizeSafetyForecast,
+  normalizeAccidentPredictions,
+  normalizeSiteMapDensity,
+  type PredictiveForecastDto,
+  type SafetyForecastDto,
+  type AccidentPredictionsDto,
+  type SiteMapDensityDto,
+} from '../lib/aiForecast';
 
 export interface GeminiCallOptions { readonly signal?: AbortSignal }
 
@@ -122,13 +132,17 @@ export const syncBatchToNetwork = async (operations: any[]) => {
 };
 export const generateCompensatoryExercises = async (fatigue: number, posture: number, attention: number) => callGeminiAPI('generateCompensatoryExercises', [fatigue, posture, attention]);
 export const analyzeBioImage = async (base64Image: string) => callGeminiAPI('analyzeBioImage', [base64Image]);
-export const generatePredictiveForecast = async (projectName: string, context: string, weatherContext?: string) => callGeminiAPI('generatePredictiveForecast', [projectName, context, weatherContext]);
+export const generatePredictiveForecast = async (projectName: string, context: string, weatherContext?: string): Promise<PredictiveForecastDto> =>
+  normalizePredictiveForecast(await callGeminiAPI('generatePredictiveForecast', [projectName, context, weatherContext]));
 export const generateOperationalTasks = async (normativeTitle: string, normativeDescription: string): Promise<string[]> => callGeminiAPI('generateOperationalTasks', [normativeTitle, normativeDescription]);
 export const generateEmergencyPlanJSON = async (scenario: string, description: string, normative: string, industry?: string) => callGeminiAPI('generateEmergencyPlanJSON', [scenario, description, normative, industry]);
-export const forecastSafetyEvents = async (nodesContext: string, historicalData?: string) => callGeminiAPI('forecastSafetyEvents', [nodesContext, historicalData]);
+export const forecastSafetyEvents = async (nodesContext: string, historicalData?: string): Promise<SafetyForecastDto> =>
+  normalizeSafetyForecast(await callGeminiAPI('forecastSafetyEvents', [nodesContext, historicalData]));
 export const analyzeRiskNetwork = async (nodesContext: string) => callGeminiAPI('analyzeRiskNetwork', [nodesContext]);
-export const predictAccidents = async (nodesContext: string, telemetryContext: string) => callGeminiAPI('predictAccidents', [nodesContext, telemetryContext]);
-export const analyzeSiteMapDensity = async (nodesContext: string, workersContext: string, assetsContext: string) => callGeminiAPI('analyzeSiteMapDensity', [nodesContext, workersContext, assetsContext]);
+export const predictAccidents = async (nodesContext: string, telemetryContext: string): Promise<AccidentPredictionsDto> =>
+  normalizeAccidentPredictions(await callGeminiAPI('predictAccidents', [nodesContext, telemetryContext]));
+export const analyzeSiteMapDensity = async (nodesContext: string, workersContext: string, assetsContext: string): Promise<SiteMapDensityDto> =>
+  normalizeSiteMapDensity(await callGeminiAPI('analyzeSiteMapDensity', [nodesContext, workersContext, assetsContext]));
 export const generateTrainingQuiz = async (topic: string, description: string) => callGeminiAPI('generateTrainingQuiz', [topic, description]);
 export const validateRiskImageClick = async (imageBase64: string, x: number, y: number, width: number, height: number, gameContext: string = '') => callGeminiAPI('validateRiskImageClick', [imageBase64, x, y, width, height, gameContext]);
 export const calculateDynamicEvacuationRoute = async (activeEmergencies: any[], workers: any[], machinery: any[], userBlockedAreas: string[] = [], originCoords?: { lat: number; lng: number }) => callGeminiAPI('calculateDynamicEvacuationRoute', [activeEmergencies, workers, machinery, userBlockedAreas, originCoords]);
