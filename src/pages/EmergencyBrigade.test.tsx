@@ -60,8 +60,15 @@ const mockAddResource = vi.fn();
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+const mockNavigate = vi.fn();
+let mockZkNodes: unknown[] = [];
+
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
+
 vi.mock('../hooks/useRiskEngine', () => ({
-  useRiskEngine: () => ({ nodes: [] }),
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 vi.mock('../hooks/useOnlineStatus', () => ({
   useOnlineStatus: () => mockIsOnline,
@@ -185,6 +192,8 @@ function gapSnapshot() {
 
 beforeEach(() => {
   mockSelectedProject = null;
+  mockZkNodes = [];
+  mockNavigate.mockReset();
   mockIsOnline = true;
   mockHookData = null;
   mockHookLoading = false;
@@ -301,5 +310,27 @@ describe('<EmergencyBrigade /> page wrapper (§74-78)', () => {
     expect(args[0]).toBe('p-1');
     expect(args[1].location).toBe('Sala eléctrica B');
     expect(args[1].kind).toBe('extinguisher');
+  });
+
+  it('Z4: franja ZK Brigada navega a emergencia avanzada, evacuación y emergencia', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockZkNodes = [
+      { id: 'n1', projectId: 'p-1', metadata: { canonicalKind: 'rescue-team-dispatched' } },
+      { id: 'n2', projectId: 'p-1', metadata: { canonicalKind: 'simulacro-evacuacion' } },
+      { id: 'n3', projectId: 'p-1', metadata: { canonicalKind: 'evacuation-triggered' } },
+    ];
+    render(<EmergencyBrigade />);
+    expect(screen.getByTestId('emergency-brigade-zk-summary')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('emergency-brigade-zk-action-dispatches'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/emergencia-avanzada');
+
+    fireEvent.click(screen.getByTestId('emergency-brigade-zk-action-drills'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/evacuation');
+
+    fireEvent.click(screen.getByTestId('emergency-brigade-zk-action-emergencies'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/emergency');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(3);
   });
 });
