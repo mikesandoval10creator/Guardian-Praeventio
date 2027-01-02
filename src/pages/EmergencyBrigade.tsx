@@ -22,6 +22,7 @@
 // usuario: nunca empujar a APIs gubernamentales).
 
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { humanErrorMessage } from '../lib/humanError';
 import { isTrainingValid } from '../services/emergencyBrigade/trainingValidity';
 import { useTranslation } from 'react-i18next';
@@ -638,6 +639,7 @@ export function summarizeEmergencyBrigadeZkNodes(
 
 export function EmergencyBrigade() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { selectedProject } = useProject();
   const isOnline = useOnlineStatus();
   const projectId = selectedProject?.id ?? null;
@@ -832,19 +834,34 @@ export function EmergencyBrigade() {
             Contexto ZK Brigada ({brigadeZkSummary.total})
           </span>
           {brigadeZkSummary.dispatchesResources > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Despachos/Recursos: {brigadeZkSummary.dispatchesResources}
-            </span>
+            <button
+              type="button"
+              data-testid="emergency-brigade-zk-action-dispatches"
+              onClick={() => navigate('/emergencia-avanzada')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Despachos/Recursos: {brigadeZkSummary.dispatchesResources} →
+            </button>
           )}
           {brigadeZkSummary.drillsPlans > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Simulacros/Planes: {brigadeZkSummary.drillsPlans}
-            </span>
+            <button
+              type="button"
+              data-testid="emergency-brigade-zk-action-drills"
+              onClick={() => navigate('/evacuation')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Simulacros/Planes: {brigadeZkSummary.drillsPlans} →
+            </button>
           )}
           {brigadeZkSummary.activeEmergencies > 0 && (
-            <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-              Activaciones emergencia: {brigadeZkSummary.activeEmergencies}
-            </span>
+            <button
+              type="button"
+              data-testid="emergency-brigade-zk-action-emergencies"
+              onClick={() => navigate('/emergency')}
+              className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+            >
+              Activaciones emergencia: {brigadeZkSummary.activeEmergencies} →
+            </button>
           )}
         </div>
       )}
