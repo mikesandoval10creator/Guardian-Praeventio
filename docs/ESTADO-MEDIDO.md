@@ -15,8 +15,8 @@
 | --- | --- | --- |
 | Huérfanos (construido, sin montar) | 3 | `connectivity-ratchet` |
 | Componentes fantasma (importados, no renderizados) | 13 | `render-ratchet` |
-| Routers de backend | 221 | `router-test-ratchet` |
-| Routers con test conductual real | 221 | `router-test-ratchet` |
+| Routers de backend | 222 | `router-test-ratchet` |
+| Routers con test conductual real | 222 | `router-test-ratchet` |
 | Routers sin cobertura conductual | 0 | `router-test-ratchet` |
 | Usos de `as any` | 146 | `any-ratchet` |
 

@@ -22,12 +22,10 @@ import {
 
 function fakeAuth(uid = 'user-123') {
   return (req: Request, _res: Response, next: NextFunction) => {
-    req.user = { uid };
+    (req as Request & { user: { uid: string } }).user = { uid };
     next();
   };
 }
-
-const passthroughLimiter = (_req: Request, _res: Response, next: NextFunction) => next();
 
 const noopDb: MinimalProjectsDb = {
   collection: () => ({
@@ -107,7 +105,6 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth(),
-        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents: vi.fn(() => () => undefined),
@@ -127,7 +124,6 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth(),
-        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents: vi.fn(() => () => undefined),
@@ -147,7 +143,6 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth('outsider-uid'),
-        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => {
           throw new ProjectMembershipError('not a member');
@@ -167,7 +162,6 @@ describe('GET /api/events/stream — security & validation gates', () => {
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth(),
-        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents: vi.fn(() => () => undefined),
@@ -217,7 +211,6 @@ describe('GET /api/events/stream — streaming, Last-Event-ID, heartbeat & SIGTE
       '/api/events',
       createEventsStreamRouter({
         authMiddleware: fakeAuth('member-1'),
-        rateLimitMiddleware: passthroughLimiter,
         getDb: () => noopDb,
         assertMember: vi.fn(async () => undefined),
         subscribeProjectEvents,

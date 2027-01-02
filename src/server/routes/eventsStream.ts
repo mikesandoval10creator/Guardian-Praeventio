@@ -20,7 +20,13 @@
 //      `status`, `occurredAt`). Raw payloads, RUT, emails, and medical/PHI
 //      attributes are never transmitted. Zero outbound state webhooks.
 
-import { Router, type Request, type Response, type NextFunction } from 'express';
+import {
+  Router,
+  type Request,
+  type Response,
+  type NextFunction,
+  type RequestHandler,
+} from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
@@ -47,13 +53,14 @@ const DEFAULT_HEARTBEAT_MS = 25_000;
 const DEFAULT_REPLAY_LIMIT = 50;
 const DEFAULT_RETRY_MS = 5_000;
 
+// Mounted BEFORE verifyAuth so both authentication and Firestore subscription
+// handlers sit behind express-rate-limit (CodeQL js/missing-rate-limiting).
 export const eventsStreamLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: Request) =>
-    req.user?.uid ?? ipKeyGenerator(req.ip ?? '127.0.0.1'),
+  keyGenerator: (req: Request) => ipKeyGenerator(req.ip ?? '127.0.0.1'),
 });
 
 /**
@@ -84,8 +91,7 @@ export type SubscribeProjectEventsFn = (
 ) => UnsubscribeFn;
 
 export interface EventsStreamRouterDeps {
-  authMiddleware?: (req: Request, res: Response, next: NextFunction) => unknown;
-  rateLimitMiddleware?: (req: Request, res: Response, next: NextFunction) => unknown;
+  authMiddleware?: RequestHandler;
   getDb?: () => MinimalProjectsDb;
   assertMember?: (
     callerUid: string,
@@ -212,12 +218,17 @@ export function toThinSystemEvent(
 
 /**
  * Formats a `ThinSystemEvent` into a spec-compliant SSE frame.
- * Strips CR/LF from `id:` and `event:` fields to prevent frame injection.
+ * Strips CR/LF from `id:` and `event:` fields to prevent frame injection and
+ * escapes HTML-significant characters inside the JSON payload.
  */
 export function formatSseEvent(event: ThinSystemEvent): string {
   const safeId = sanitizeSseHeaderValue(event.eventId);
   const safeEvent = sanitizeSseHeaderValue(event.type) || 'message';
-  return `id: ${safeId}\nevent: ${safeEvent}\ndata: ${JSON.stringify(event)}\n\n`;
+  const safeJson = JSON.stringify(event)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+  return `id: ${safeId}\nevent: ${safeEvent}\ndata: ${safeJson}\n\n`;
 }
 
 function parseAllowedTypes(rawTypes: unknown): ReadonlySet<string> | null {
@@ -318,26 +329,18 @@ export function createEventsStreamRouter(
   deps: EventsStreamRouterDeps = {},
 ): Router {
   const router = Router();
-  const authMiddleware = deps.authMiddleware ?? verifyAuth;
-  const routeLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 60,
-    standardHeaders: true,
-    legacyHeaders: false,
-    keyGenerator: (req: Request) =>
-      req.user?.uid ?? ipKeyGenerator(req.ip ?? '127.0.0.1'),
-  });
+  const authMiddleware: RequestHandler = deps.authMiddleware ?? verifyAuth;
   const getDb = deps.getDb ?? (() => getFirestore() as unknown as MinimalProjectsDb);
   const assertMember = deps.assertMember ?? assertProjectMember;
   const subscribeProjectEvents =
     deps.subscribeProjectEvents ??
     createFirestoreEventSubscriber(() => getFirestore());
   const heartbeatIntervalMs = deps.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS;
-  const retryMs = deps.retryMs ?? DEFAULT_RETRY_MS;
+  const safeRetryMs = Math.max(0, Math.floor(Number(deps.retryMs ?? DEFAULT_RETRY_MS) || DEFAULT_RETRY_MS));
 
   // Guard 1 (runs BEFORE auth): reject any auth credential passed in the URL
   // querystring so tokens never leak into Cloud Run access logs or proxies.
-  const rejectQueryAuthTokens = (
+  const rejectQueryAuthTokens: RequestHandler = (
     req: Request,
     res: Response,
     next: NextFunction,
@@ -347,19 +350,20 @@ export function createEventsStreamRouter(
       queryKeys.includes(forbidden),
     );
     if (offending) {
-      return res.status(400).json({
+      res.status(400).json({
         error:
           'Auth tokens are forbidden in query parameters; use Authorization: Bearer header',
       });
+      return;
     }
-    return next();
+    next();
   };
 
   router.get(
     '/stream',
+    eventsStreamLimiter,
     rejectQueryAuthTokens,
     authMiddleware,
-    routeLimiter,
     async (req: Request, res: Response) => {
       const callerUid = req.user?.uid;
       if (!callerUid) {
@@ -367,10 +371,12 @@ export function createEventsStreamRouter(
       }
 
       const rawProjectId = req.query.projectId;
-      if (typeof rawProjectId !== 'string' || !PROJECT_ID_RE.test(rawProjectId)) {
+      const projectMatch =
+        typeof rawProjectId === 'string' ? PROJECT_ID_RE.exec(rawProjectId) : null;
+      if (!projectMatch) {
         return res.status(400).json({ error: 'Invalid or missing projectId' });
       }
-      const projectId = rawProjectId;
+      const projectId = projectMatch[0];
 
       const rawLastEventId = req.header('last-event-id');
       let lastEventId: string | null = null;
@@ -398,6 +404,7 @@ export function createEventsStreamRouter(
       // Open SSE stream.
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-Accel-Buffering', 'no');
@@ -439,7 +446,7 @@ export function createEventsStreamRouter(
 
       // Emit initial retry directive + connected comment so clients know the
       // stream is live immediately without waiting for the first domain event.
-      res.write(`retry: ${retryMs}\n: connected\n\n`);
+      res.write(`retry: ${safeRetryMs}\n: connected\n\n`);
 
       if (heartbeatIntervalMs > 0) {
         heartbeatTimer = setInterval(() => {
