@@ -10,7 +10,7 @@
 // The page, the HCA catalog engine and <BarrierAnalysisCard /> are real code.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { CriticalControlsView } from './CriticalControlsView';
 import type { FailureLibrarySummaryResponse } from '../hooks/useControlComparator';
 
@@ -46,8 +46,15 @@ let mockSelectedProject: { id: string; name: string } | null = null;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+const mockNavigate = vi.fn();
+let mockZkNodes: unknown[] = [];
+
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
+
 vi.mock('../hooks/useRiskEngine', () => ({
-  useRiskEngine: () => ({ nodes: [] }),
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 
 vi.mock('../contexts/FirebaseContext', () => ({
@@ -82,6 +89,8 @@ const loaded = (data: FailureLibrarySummaryResponse | null): SummaryState => ({
 
 beforeEach(() => {
   mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+  mockZkNodes = [];
+  mockNavigate.mockReset();
   mockSummary = loaded(null);
 });
 
@@ -138,5 +147,27 @@ describe('<CriticalControlsView /> failure-mode library panel', () => {
     expect(
       screen.queryByTestId('critical-controls.failure-library.content'),
     ).not.toBeInTheDocument();
+  });
+
+  it('Z4: franja ZK Controles Críticos navega a matriz IPER, EPP y auditorías', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockZkNodes = [
+      { id: 'n1', projectId: 'p-1', metadata: { canonicalKind: 'engineering-control' } },
+      { id: 'n2', projectId: 'p-1', metadata: { canonicalKind: 'epp-helmet' } },
+      { id: 'n3', projectId: 'p-1', metadata: { canonicalKind: 'auditoria-externa' } },
+    ];
+    render(<CriticalControlsView />);
+    expect(screen.getByTestId('critical-controls-zk-summary')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('critical-controls-zk-action-engineering'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/matriz-iper');
+
+    fireEvent.click(screen.getByTestId('critical-controls-zk-action-epp'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/epp');
+
+    fireEvent.click(screen.getByTestId('critical-controls-zk-action-kpis'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/audits');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(3);
   });
 });

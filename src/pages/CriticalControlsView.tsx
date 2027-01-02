@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import {
   Shield,
   CheckCircle2,
@@ -162,6 +163,7 @@ export function summarizeCriticalControlsZkNodes(
 // Plan 2026-05-24 §Fase B.6 batch2 — i18n sweep CriticalControlsView.
 export function CriticalControlsView() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { user } = useFirebase();
   const { selectedProject } = useProject();
   const { nodes: zkNodes = [] } = useRiskEngine();
@@ -285,19 +287,34 @@ export function CriticalControlsView() {
               Contexto ZK Controles Críticos ({controlsZkSummary.total})
             </span>
             {controlsZkSummary.engineeringControls > 0 && (
-              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-                Ingeniería/Mantención: {controlsZkSummary.engineeringControls}
-              </span>
+              <button
+                type="button"
+                data-testid="critical-controls-zk-action-engineering"
+                onClick={() => navigate('/matriz-iper')}
+                className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+              >
+                Ingeniería/Mantención: {controlsZkSummary.engineeringControls} →
+              </button>
             )}
             {controlsZkSummary.eppBarriers > 0 && (
-              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-                Barreras EPP: {controlsZkSummary.eppBarriers}
-              </span>
+              <button
+                type="button"
+                data-testid="critical-controls-zk-action-epp"
+                onClick={() => navigate('/epp')}
+                className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+              >
+                Barreras EPP: {controlsZkSummary.eppBarriers} →
+              </button>
             )}
             {controlsZkSummary.complianceKpis > 0 && (
-              <span className="rounded-full bg-elevated px-2.5 py-0.5 text-muted-token">
-                KPIs/Auditoría: {controlsZkSummary.complianceKpis}
-              </span>
+              <button
+                type="button"
+                data-testid="critical-controls-zk-action-kpis"
+                onClick={() => navigate('/audits')}
+                className="min-h-11 rounded-full border border-default-token bg-elevated px-3 py-1 text-muted-token hover:text-primary-token hover:border-sky-500/40 focus:outline-none focus:ring-2 focus:ring-sky-500/40 transition-colors"
+              >
+                KPIs/Auditoría: {controlsZkSummary.complianceKpis} →
+              </button>
             )}
           </div>
         )}

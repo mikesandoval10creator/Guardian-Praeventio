@@ -13,7 +13,7 @@
 // the test is hermetic — no Firestore, no fetch.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { CorrectiveActions } from './CorrectiveActions';
 
 vi.mock('react-i18next', () => ({
@@ -56,8 +56,15 @@ let mockReopened: StatusMock;
 vi.mock('../contexts/ProjectContext', () => ({
   useProject: () => ({ selectedProject: mockSelectedProject }),
 }));
+const mockNavigate = vi.fn();
+let mockZkNodes: unknown[] = [];
+
+vi.mock('react-router-dom', () => ({
+  useNavigate: () => mockNavigate,
+}));
+
 vi.mock('../hooks/useRiskEngine', () => ({
-  useRiskEngine: () => ({ nodes: [] }),
+  useRiskEngine: () => ({ nodes: mockZkNodes }),
 }));
 vi.mock('../hooks/useOnlineStatus', () => ({
   useOnlineStatus: () => mockIsOnline,
@@ -75,6 +82,8 @@ vi.mock('../hooks/useCorrectiveActions', () => ({
 
 beforeEach(() => {
   mockSelectedProject = null;
+  mockZkNodes = [];
+  mockNavigate.mockReset();
   mockIsOnline = true;
   const empty = { data: null, loading: false, error: null };
   mockOpen = empty;
@@ -214,5 +223,28 @@ describe('<CorrectiveActions /> page wrapper (Fase F.4)', () => {
     render(<CorrectiveActions />);
     expect(screen.getByTestId('corrective-actions-error')).toBeInTheDocument();
     expect(screen.getByText(/conectar con el servidor/i)).toBeInTheDocument();
+  });
+
+  it('Z4: franja ZK CAPA navega a lecciones, matriz IPER y causa raíz', () => {
+    mockSelectedProject = { id: 'p-1', name: 'Faena Norte' };
+    mockOpen = { data: { actions: [] }, loading: false, error: null };
+    mockZkNodes = [
+      { id: 'n1', projectId: 'p-1', metadata: { canonicalKind: 'plan-accion-correctivo' } },
+      { id: 'n2', projectId: 'p-1', metadata: { canonicalKind: 'iper-finding' } },
+      { id: 'n3', projectId: 'p-1', metadata: { canonicalKind: 'investigacion-causa-raiz' } },
+    ];
+    render(<CorrectiveActions />);
+    expect(screen.getByTestId('corrective-actions-zk-summary')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('corrective-actions-zk-action-capa-plans'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/lessons');
+
+    fireEvent.click(screen.getByTestId('corrective-actions-zk-action-findings'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/matriz-iper');
+
+    fireEvent.click(screen.getByTestId('corrective-actions-zk-action-investigations'));
+    expect(mockNavigate).toHaveBeenLastCalledWith('/root-cause');
+
+    expect(mockNavigate).toHaveBeenCalledTimes(3);
   });
 });
