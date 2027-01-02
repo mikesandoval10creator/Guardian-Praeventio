@@ -15,6 +15,7 @@
 # 0008 for the rationale shared with the DWG service.
 
 import hashlib
+import hmac
 import logging
 import os
 import subprocess
@@ -62,7 +63,8 @@ def _check_bearer() -> bool:
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         return False
-    return auth[len("Bearer "):] == EXPECTED_TOKEN
+    presented = auth[len("Bearer "):]
+    return hmac.compare_digest(presented, EXPECTED_TOKEN)
 
 
 # ---------------------------------------------------------------------------

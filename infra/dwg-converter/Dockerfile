@@ -54,6 +54,13 @@ RUN apt-get update && apt-get install -y \
 COPY server.py /app/
 WORKDIR /app
 
+# Audit-2026-12-16 P1: drop root privileges before serving untrusted DWG files.
+RUN groupadd --system appuser \
+ && useradd --system --gid appuser --create-home --home-dir /home/appuser --shell /usr/sbin/nologin appuser \
+ && chown -R appuser:appuser /app
+
+USER appuser
+
 # Cloud Run injects PORT; default to 8080 for local docker run.
 ENV PORT=8080
 EXPOSE 8080
