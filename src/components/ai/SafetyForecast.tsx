@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useUniversalKnowledge } from '../../contexts/UniversalKnowledgeContext';
 import { forecastSafetyEvents } from '../../services/geminiService';
+import { normalizeSafetyForecast, type SafetyForecastDto } from '../../lib/aiForecast';
 import { Card } from '../shared/Card';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { cacheAIResponse, getCachedAIResponse } from '../../utils/pwa-offline';
@@ -20,7 +21,7 @@ import { logger } from '../../utils/logger';
 
 export function SafetyForecast() {
   const { nodes, environment } = useUniversalKnowledge();
-  const [forecast, setForecast] = useState<any>(null);
+  const [forecast, setForecast] = useState<SafetyForecastDto | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const isOnline = useOnlineStatus();
 
@@ -30,7 +31,7 @@ export function SafetyForecast() {
       try {
         const cached = await getCachedAIResponse('safety-forecast');
         if (cached) {
-          setForecast(cached);
+          setForecast(normalizeSafetyForecast(cached));
         }
       } catch (e) {
         logger.error('Error loading cached forecast', e);
@@ -55,7 +56,7 @@ export function SafetyForecast() {
       logger.error('Error running forecast:', error);
       const cached = await getCachedAIResponse('safety-forecast');
       if (cached) {
-        setForecast(cached);
+        setForecast(normalizeSafetyForecast(cached));
       }
     } finally {
       setIsLoading(false);
@@ -156,7 +157,7 @@ export function SafetyForecast() {
             <div className="space-y-6">
               <h3 className="text-[10px] font-black text-zinc-500 uppercase tracking-widest">Línea de Tiempo Crítica</h3>
               <div className="space-y-4">
-                {forecast.diasCriticos.map((day: any, i: number) => (
+                {forecast.diasCriticos.map((day, i: number) => (
                   <motion.div 
                     key={i}
                     initial={{ opacity: 0, x: 20 }}
