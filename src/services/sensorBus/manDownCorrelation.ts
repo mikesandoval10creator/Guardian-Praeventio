@@ -113,6 +113,21 @@ export interface EvaluateManDownOptions {
 // Engine
 // ────────────────────────────────────────────────────────────────────────
 
+function isDeviceScopedKind(kind: SensorKind): boolean {
+  return kind === 'ble_proximity' || kind === 'battery';
+}
+
+/**
+ * True when an identifier represents an unscoped local-device publisher:
+ * either the canonical `LOCAL_DEVICE_UID` sentinel (set by `publishSensorEvent`)
+ * or an absent/empty runtime value (`null`, `undefined`, `''`) produced by
+ * battery/BLE publishers that emit directly to the bus outside the bridge
+ * (Etapa 9A #12 — Hy3-architect-oleada-1).
+ */
+function isLocalDeviceScope(id: string | null | undefined): boolean {
+  return id === LOCAL_DEVICE_UID || id === null || id === undefined || id === '';
+}
+
 function ageMs(r: SensorReading, now: Date): number {
   return now.getTime() - new Date(r.at).getTime();
 }
@@ -153,21 +168,28 @@ export function evaluateManDownEvidence(
 ): ManDownEvidence {
   const workerEvents = options.workerUid
     ? events.filter(
-        (e) => e.workerUid === options.workerUid || e.workerUid === LOCAL_DEVICE_UID,
+        (e) =>
+          e.workerUid === options.workerUid ||
+          e.workerUid === LOCAL_DEVICE_UID ||
+          (isDeviceScopedKind(e.kind) && isLocalDeviceScope(e.workerUid)),
       )
     : events;
-  const projects = new Set(workerEvents
-    .filter((e) => e.projectId !== LOCAL_DEVICE_UID)
-    .map((e) => e.projectId));
-  const projectId = options.projectId === undefined && projects.size === 1
-    ? projects.values().next().value
-    : options.projectId;
+  const projects = new Set(
+    workerEvents
+      .filter((e) => !isLocalDeviceScope(e.projectId))
+      .map((e) => e.projectId),
+  );
+  const projectId =
+    options.projectId === undefined && projects.size === 1
+      ? projects.values().next().value
+      : options.projectId;
   if (!projectId || projectId === LOCAL_DEVICE_UID) return { level: 'none', reasons: [] };
-  const scoped = workerEvents.filter((e) =>
-    e.projectId === projectId || (
-      e.projectId === LOCAL_DEVICE_UID && e.workerUid === LOCAL_DEVICE_UID &&
-      (e.kind === 'ble_proximity' || e.kind === 'battery')
-    ),
+  const scoped = workerEvents.filter(
+    (e) =>
+      e.projectId === projectId ||
+      (isDeviceScopedKind(e.kind) &&
+        isLocalDeviceScope(e.projectId) &&
+        isLocalDeviceScope(e.workerUid)),
   );
 
   const impact = latestOf(scoped, 'fall', now, IMPACT_EVIDENCE_WINDOW_MS);
