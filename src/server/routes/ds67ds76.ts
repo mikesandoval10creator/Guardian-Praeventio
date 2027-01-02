@@ -107,12 +107,23 @@ export async function resolveComplianceCountry(
   if (projectId) {
     const projSnap = await fs.collection('projects').doc(projectId).get();
     const projData = projSnap.exists ? (projSnap.data() as Record<string, unknown>) : undefined;
-    const explicit = parseCountryField(projData);
-    if (explicit) return explicit;
-    const coords = extractCoords(projData);
-    if (coords) {
-      const resolved = await countryFromCoordsAsync(coords.lat, coords.lng);
-      if (resolved) return resolved;
+    // Audit-2026-12-16 P1 (Etapa 11 #5): enforce tenant ownership on
+    // projects/{projectId}. Never trust country/coords from a project owned by
+    // another tenant (or missing tenantId), preventing cross-tenant jurisdiction
+    // bypass and metadata oracle.
+    if (projData && projData.tenantId === tenantId) {
+      const explicit = parseCountryField(projData);
+      if (explicit) return explicit;
+      const coords = extractCoords(projData);
+      if (coords) {
+        const resolved = await countryFromCoordsAsync(coords.lat, coords.lng);
+        if (resolved) return resolved;
+      }
+    } else if (projData) {
+      logger.warn('compliance_country_cross_tenant_project_ignored', {
+        tenantId,
+        projectId,
+      });
     }
   }
 
@@ -682,7 +693,7 @@ router.get('/ds76/:formId/sign-challenge', verifyAuth, async (req, res) => {
     // Oleada 2 — auditar generacion de challenge para trazabilidad del
     // intento de firma. Junto con el audit del POST /sign, permite
     // reconstruir el flow completo de firma y detectar challenges
-    // emitidos pero nunca consumidos.
+    // emitidos pero nunca consumidos (posible DoS o abandono).
     const auditOk = await auditServerEvent(req, 'compliance.ds76_challenge_issued', 'compliance', {
       tenantId,
       formId: scalarRouteParams(req.params).formId,
